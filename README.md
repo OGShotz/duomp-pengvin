@@ -62,6 +62,7 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Chat** | Enter |
 | **Go to your friend** | F3 twice, or Teleport to friend in the menu |
 | **Mark a spot** | F2 |
+| **Names and health bars** | In the menu: always, only when someone is over 100 m away, or off. It counts on your PC only |
 | **Same car paint and tuning** | Off at first. The host turns it on in the menu, and it counts for everyone |
 
 **If the clipboard doesn't work**, use the files in `<your mods folder>/.pengvin/data/duomp/`:
@@ -70,6 +71,8 @@ To update, close the game and unpack the new version over the old one. To remove
 - Joining: save your friend's code as `friend-code.txt`, then choose Join with copied code
 
 ## Playing the host's story
+
+Rather stay in your own story? Choose **Join with: my own save** in the menu before you join. Missions and some places may not match then.
 
 As on Windows, the host's newest story save goes to whoever joins, if they don't have it yet. A box says when it has arrived. Then:
 
