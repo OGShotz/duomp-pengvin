@@ -31,6 +31,7 @@ pub mod events;
 mod rounds;
 mod gone;
 mod late;
+mod marks;
 mod scheme;
 mod helpers;
 mod known;
@@ -65,7 +66,7 @@ fn went_in(n: usize) {
     GUARDS[n / 64].fetch_or(1 << (n % 64), Relaxed);
 }
 
-const NAMES: [&str; 129] = [
+const NAMES: [&str; 131] = [
     "no object to ask", "part update", "part place", "list walk", "menu opens", "menu eases", "scripts", "focus", "camera",
     "aim without a gun", "entering", "health", "part link", "part kind", "part near", "held object", "vehicle piece", "missing list",
     "model part", "linked object", "component pool", "seating", "crash camera", "wheel rim", "gone owner",
@@ -93,6 +94,7 @@ const NAMES: [&str; 129] = [
     "round begun", "round done", "last round begun", "last round done", "first round begun", "first round done",
     "pose parts exchanged", "event gone", "freed object held", "part without a shape", "answer for a free place",
     "freed object walked", "freed object walked, large",
+    "damage list's end", "damage list got shorter",
 ];
 const SCRIPTS: usize = 6;
 const SHOW_GUNS: usize = 25;
@@ -604,6 +606,7 @@ fn sites(b: usize, data: usize) -> Vec<Site> {
     all.extend(scheme::sites(b, data));
     all.extend(gone::sites(b, data));
     all.extend(late::sites(b, data));
+    all.extend(marks::sites(b, data));
     all
 }
 
