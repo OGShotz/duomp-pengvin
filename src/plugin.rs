@@ -3170,8 +3170,17 @@ fn set_clipboard(text: &str) -> bool {
 }
 
 unsafe extern "C" fn on_key(vk: u32, down: i32, _: *mut c_void) {
-    if let Some(p) = Press::read(vk, down != 0)
-        && let Ok(mut keys) = KEYS.lock()
+    if let Some(p) = Press::read(vk, down != 0) {
+        #[cfg(target_os = "linux")]
+        if crate::linux::typed::instead_of(&p) {
+            return;
+        }
+        press(p);
+    }
+}
+
+pub fn press(p: Press) {
+    if let Ok(mut keys) = KEYS.lock()
         && keys.len() < 64
     {
         keys.push_back(p);
@@ -3227,6 +3236,8 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
         spent::end();
         #[cfg(target_os = "linux")]
         KEEPS.store(a.menu.open || a.chat.typing(), Relaxed);
+        #[cfg(target_os = "linux")]
+        TYPES.store(a.chat.typing(), Relaxed);
     });
     if let Err(e) = catch_unwind(round) {
         let why = e.downcast_ref::<String>().map(String::as_str).or(e.downcast_ref::<&str>().copied()).unwrap_or("unknown");
@@ -3248,6 +3259,7 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
 /// Linux: gets everything ready as the mod is loaded, before any of the game runs. `dir` is for Duomp's own files.
 #[cfg(target_os = "linux")]
 pub fn begin(dir: PathBuf) {
+    crate::linux::saves_at_start(&dir);
     let app = App::new(dir);
     let log = app.log.clone();
     let _ = game::LOG.set(log.clone());
@@ -3256,6 +3268,9 @@ pub fn begin(dir: PathBuf) {
     }
     if app.set.guards {
         crate::patch::start(&log);
+        if app.set.run_in_menus {
+            crate::unpaused::start(&log);
+        }
     } else {
         log("guards: switched off in online.ini");
     }
@@ -3294,6 +3309,13 @@ pub fn between() {
 /// Linux: whether the menu or the chat has the keyboard, so that the game doesn't get the keys too.
 #[cfg(target_os = "linux")]
 static KEEPS: AtomicBool = AtomicBool::new(false);
+/// Linux: whether the chat is open.
+#[cfg(target_os = "linux")]
+static TYPES: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+pub fn types() -> bool {
+    TYPES.load(Relaxed)
+}
 #[cfg(target_os = "linux")]
 pub fn keeps_keys() -> bool {
     KEEPS.load(Relaxed)

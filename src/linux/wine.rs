@@ -10,6 +10,14 @@ pub fn line() -> Option<String> {
     Some(format!("linux: native, for Pengvin, desktop {}", is("XDG_CURRENT_DESKTOP").as_deref().unwrap_or("?")))
 }
 
+/// This isn't Windows' own program under Wine, so nothing has to be done around that.
+pub fn on() -> bool {
+    false
+}
+pub fn write(_: usize, _: &[u8]) -> bool {
+    false
+}
+
 pub fn keep_code(dir: &Path, code: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let file = dir.join(MINE);

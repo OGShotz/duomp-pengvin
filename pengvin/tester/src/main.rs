@@ -163,6 +163,79 @@ mod linux {
         *OBSERVER.lock().unwrap() = Some(f);
         1
     }
+    // What Windows has for frames, as the game would find it.
+    static FRAMES: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
+    extern "win64" fn module(name: *const std::ffi::c_char) -> usize {
+        if unsafe { CStr::from_ptr(name) } == c"ntdll.dll" { 0x7700 } else { 0 }
+    }
+    extern "win64" fn place(module: usize, name: *const std::ffi::c_char) -> usize {
+        assert_eq!(module, 0x7700);
+        match unsafe { CStr::from_ptr(name) }.to_str().unwrap() {
+            "RtlAddFunctionTable" => add_frames as *const () as usize,
+            "RtlLookupFunctionEntry" => find_frame as *const () as usize,
+            "RtlVirtualUnwind" => leave_frame as *const () as usize,
+            _ => 0,
+        }
+    }
+    extern "win64" fn add_frames(list: usize, n: u32, base: usize) -> u8 {
+        FRAMES.lock().unwrap().push((list, n as usize, base));
+        1
+    }
+    extern "win64" fn find_frame(pc: usize, from: *mut usize, _: usize) -> usize {
+        for (list, n, base) in FRAMES.lock().unwrap().iter() {
+            for at in (0..*n).map(|i| list + i * 12) {
+                let [a, b] = unsafe { (at as *const [u32; 2]).read() }.map(|x| x as usize + base);
+                if (a..b).contains(&pc) {
+                    unsafe { *from = *base };
+                    return at;
+                }
+            }
+        }
+        0
+    }
+    /// By what the entry says: first what was pushed last. Only the two kinds that Duomp's frames have.
+    extern "win64" fn leave_frame(_: u32, base: usize, _: usize, entry: usize, r: *mut u64, _: usize, _: usize, _: usize) -> usize {
+        unsafe {
+            let info = base + (entry as *const u32).add(2).read() as usize;
+            let b = std::slice::from_raw_parts(info as *const u8, 4 + 2 * 2);
+            assert_eq!((b[0] & 7, b[2]), (1, 2), "an entry with two codes");
+            let mut sp = *r.add(0x98 / 8) as usize;
+            for code in b[4..].chunks(2) {
+                match code[1] & 15 {
+                    2 => sp += usize::from(code[1] >> 4) * 8 + 8,
+                    0 => {
+                        assert_eq!(code[1] >> 4, 6, "rsi");
+                        *r.add(0xA8 / 8) = (sp as *const u64).read();
+                        sp += 8;
+                    }
+                    k => panic!("code {k}"),
+                }
+            }
+            *r.add(0xF8 / 8) = (sp as *const u64).read();
+            *r.add(0x98 / 8) = sp as u64 + 8;
+        }
+        0
+    }
+
+    // Letters, for whoever asks. On this keyboard the key of the O gives an ö, so it shows whose letters are used.
+    static TYPED: Mutex<Option<Vec<u32>>> = Mutex::new(None);
+    unsafe extern "C" fn want_text(_: usize, on: bool) {
+        *TYPED.lock().unwrap() = on.then(Vec::new);
+    }
+    unsafe extern "C" fn drain(_: usize, out: *mut u32, cap: usize) -> usize {
+        let mut t = TYPED.lock().unwrap();
+        let Some(t) = t.as_mut() else { return 0 };
+        let n = t.len().min(cap);
+        t.drain(..n).enumerate().for_each(|(i, c)| unsafe { *out.add(i) = c });
+        n
+    }
+    fn type_key(vk: u8) {
+        let c = if vk == b'O' { 'ö' } else { char::from(vk).to_ascii_lowercase() };
+        if let Some(t) = TYPED.lock().unwrap().as_mut() {
+            t.push(c.into());
+        }
+    }
+
     extern "C" fn key_down(_: u8) -> bool {
         false
     }
@@ -200,6 +273,14 @@ mod linux {
         // Holding on to a task: its own beginning, then the number of the hold goes in the holder.
         put(0x381_A110, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x89, 0xD7, 0xC7, 0x01, 0x12, 0, 0, 0x80, 0x48, 0x83, 0xC4, 0x38, 0x5B, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5E, 0x41, 0x5F, 0xC3]);
         put(0x205_D410, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x39, 0x00, 0x48, 0x83, 0xC4, 0x28, 0x5B, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5E, 0x41, 0x5F, 0xC3]);
+        // The game's list of what it uses of Windows.
+        let four = |at: usize, n: u32| put(at, &n.to_le_bytes());
+        let eight = |at: usize, n: usize| put(at, &n.to_le_bytes());
+        (four(0x3C, 0x100), four(0x100, 0x4550), four(0x100 + 24 + 112 + 8, 0x400));
+        (four(0x400, 0x500), four(0x40C, 0x600), four(0x410, 0x700));
+        (eight(0x500, 1 << 63 | 5), eight(0x508, 0x800), eight(0x510, 0x840));
+        (put(0x802, b"GetModuleHandleA\0"), put(0x842, b"GetProcAddress\0"));
+        (eight(0x708, module as *const () as usize), eight(0x710, place as *const () as usize));
         // The running script, which knows the kind of task that ends with a person as number 41.
         let mut records = vec![0u8; 136 * 2];
         records[136 + 0x10..][..8].copy_from_slice(&0x50C4_00F3_3D4A_0D55u64.to_le_bytes());
@@ -246,6 +327,8 @@ mod linux {
                 addr_of_mut!((*h).memory_ext.register_script_observer).write(observe);
                 addr_of_mut!((*h).input.is_key_down).write(key_down);
                 addr_of_mut!((*h).programs.run).write(run);
+                addr_of_mut!((*h).input_ext.set_want_text).write(want_text);
+                addr_of_mut!((*h).input_ext.drain_typed).write(drain);
                 let so = CString::new(own.join("libduomp.so").to_str().unwrap()).unwrap();
                 let lib = libc::dlopen(so.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
                 assert!(!lib.is_null(), "{}", CStr::from_ptr(libc::dlerror()).to_string_lossy());
@@ -285,7 +368,15 @@ mod linux {
         }
         fn key(&self, vk: u8) -> bool {
             let kept = unsafe {
+                // The letter may come before the key or after it.
+                let before = vk & 1 == 0;
+                if before {
+                    type_key(vk);
+                }
                 let kept = self.0.on_key.unwrap()(0, vk, true, 0, 0);
+                if !before {
+                    type_key(vk);
+                }
                 self.0.on_key.unwrap()(0, vk, false, 0, 0);
                 kept
             };
@@ -308,13 +399,44 @@ mod linux {
         LOG.lock().unwrap().iter().any(|d| d.contains(what))
     }
 
+    const HOSTS: &[u8] = b"the host's story";
+
+    /// Where a player's own saves are, as Pengvin has them.
+    fn slot(room: &Path, who: &str) -> PathBuf {
+        let hash = "SARC0001".bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        room.join(format!("{who}-home/PengVIn/saves/7952987A/saves/000900000000BEEF/00000000-0000-0000-0000-00007952987a/SARC0001~{hash:016x}"))
+    }
+    fn save(room: &Path, who: &str, text: &[u8]) {
+        let v = slot(room, who).join("v1");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join("0"), text).unwrap();
+        fs::write(v.join("blobs"), 1u32.to_le_bytes()).unwrap();
+        let words = ["SARC0001", "SARC0001", "Save Game Data"];
+        fs::write(v.join("manifest"), words.iter().flat_map(|w| [&(w.len() as u32).to_le_bytes()[..], w.as_bytes()].concat()).collect::<Vec<u8>>()).unwrap();
+    }
+
+    /// The friend starts their game again: the host's story is there, and their own is kept beside it.
+    fn again(own: &Path, room: &Path) {
+        let game = Loaded::new(own, &room.join("friend"));
+        let at = slot(room, "friend");
+        assert_eq!(fs::read(at.join("v2/0")).expect("the host's save is in"), HOSTS);
+        assert_eq!(fs::read(at.join("v1/0")).unwrap(), b"the friend's story");
+        assert!(!room.join("friend/saves-job.bin").exists());
+        game.until("the mod runs again", 10, || logged("Duomp ready"));
+        println!("TESTER again: the host's story is in place");
+        unsafe { game.0.shutdown.unwrap()(0) };
+    }
+
     fn play(who: &str, own: &Path, room: &Path) {
         let data = room.join(who);
         fs::create_dir_all(&data).unwrap();
-        fs::write(data.join("online.ini"), format!("name={who}\n")).unwrap();
+        fs::write(data.join("online.ini"), format!("name={who}\nrun_in_menus=1\n")).unwrap();
+        // With one of another system the rest is done by hand: only whether they meet is looked at.
+        let alone = std::env::var_os("TESTER_ALONE").is_some();
         let code = room.join("host/my-code.txt");
         let game = Loaded::new(own, &data);
         game.until("the mod runs", 10, || logged("Duomp ready"));
+        assert!(logged("the way out of framed code is found"), "guards with a frame can be put in");
         assert!(!game.key(0x75), "F6 itself goes to the game too: the menu was shut");
         game.until("the menu is there", 5, || shown("DUOMP") && shown("Create game"));
         if who == "host" {
@@ -332,18 +454,35 @@ mod linux {
             game.key(0x28);
             game.key(0x0D);
         }
-        game.until("connected", 60, || shown("Connected") || logged("Connected"));
+        game.until("connected", if alone { 1500 } else { 60 }, || shown("Connected") || logged("Connected"));
         game.key(0x75);
         game.until("the friend is made here", 40, || !MADE.lock().unwrap().is_empty());
         let made = MADE.lock().unwrap()[0];
+        if alone {
+            // Theirs walks in circles around whoever it hears of.
+            let mine = if who == "host" { [100.0f32, 200.0] } else { [104.0, 203.0] };
+            game.until("the friend walks around this player", 60, || PLACES.lock().unwrap().get(&made).is_some_and(|p| (p[0] - mine[0]).abs() < 8.0 && (p[1] - mine[1]).abs() < 8.0));
+            game.frames(1200);
+            assert!(shown("WindowsBot") || logged("WindowsBot"), "their name: {:?}", DRAWN.lock().unwrap());
+            assert!(!logged("stopped by an error"), "the mod stopped itself");
+            unsafe { game.0.shutdown.unwrap()(0) };
+            println!("TESTER {who}: all good with the Windows version");
+            return;
+        }
         // The friend stands 5 m away and can't have been put anywhere else.
         let own = if who == "host" { [104.0f32, 203.0] } else { [100.0, 200.0] };
         game.until("the friend is where they are", 20, || PLACES.lock().unwrap().get(&made).is_some_and(|p| (p[0] - own[0]).abs() < 1.0 && (p[1] - own[1]).abs() < 1.0));
+        if who == "friend" {
+            game.until("the host's story came", 60, || data.join("saves-job.bin").exists());
+            game.until("and that is told", 10, || shown("host's story") || shown("start it again"));
+            println!("  shown: {:?}", DRAWN.lock().unwrap());
+            game.key(0x0D); // reads that and goes on
+        }
         // Chat: Enter, a word, Enter.
         game.key(0x0D);
         "HELLO".bytes().chain(who.to_uppercase().bytes()).for_each(|b| { game.key(b); });
         game.key(0x0D);
-        let theirs = if who == "host" { "hellofriend" } else { "hellohost" };
+        let theirs = if who == "host" { "hellöfriend" } else { "hellöhöst" };
         game.until("the friend's words are there", 20, || shown(theirs));
         game.frames(120);
         assert!(!logged("stopped by an error"), "the mod stopped itself");
@@ -359,13 +498,23 @@ mod linux {
     pub fn main() {
         let args: Vec<String> = std::env::args().collect();
         if let [_, who, own, room] = &args[..] {
+            if who == "again" {
+                return again(Path::new(own), Path::new(room));
+            }
             return play(who, Path::new(own), Path::new(room));
         }
         let own = fs::canonicalize(PathBuf::from(&args[1])).unwrap();
         let room = std::env::temp_dir().join(format!("duomp-try-{}", std::process::id()));
         fs::create_dir_all(&room).unwrap();
-        let mut both: Vec<_> = ["host", "friend"].iter().map(|who| Command::new("/proc/self/exe").arg(who).arg(&own).arg(&room).spawn().unwrap()).collect();
+        save(&room, "host", HOSTS);
+        save(&room, "friend", b"the friend's story");
+        let start = |who: &str| {
+            let home = room.join(format!("{}-home", if who == "host" { "host" } else { "friend" }));
+            Command::new("/proc/self/exe").arg(who).arg(&own).arg(&room).env("XDG_DATA_HOME", &home).env("XDG_CONFIG_HOME", &home).spawn().unwrap()
+        };
+        let mut both = ["host", "friend"].map(start);
         let good = both.iter_mut().map(|p| p.wait().unwrap().success()).fold(true, |a, b| a && b);
+        let good = good && start("again").wait().unwrap().success();
         let _ = fs::remove_dir_all(&room);
         println!("TESTER both: {}", if good { "all good" } else { "FAILED" });
         std::process::exit((!good).into());

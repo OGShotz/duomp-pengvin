@@ -65,8 +65,14 @@ const YES: u8 = 0;
 const UNTIL: u8 = 4;
 const REFUSED: u8 = 8;
 const GIVEN: u8 = 12;
+#[cfg(not(target_os = "linux"))]
 const TICKS: u32 = 0x7FFE_0320;
+#[cfg(not(target_os = "linux"))]
 const TICK_IS: u32 = 0x7FFE_0004;
+/// Linux: that page of Windows isn't there. A thread of ours writes the time beside the rest instead, so a yes of a
+/// Duomp that stopped runs out here too.
+#[cfg(target_os = "linux")]
+const CLOCK: u8 = 16;
 const GOOD_MS: u64 = 1000;
 const PAGE: usize = 0x1000;
 const LOOK_MS: f64 = 500.0;
@@ -99,8 +105,13 @@ fn stub(data: usize, menu: usize, map: usize, lock: usize, back: usize) -> Vec<u
     c.extend(data.to_le_bytes());
     c.extend([0x80, 0x78, YES, 0]); // cmp byte [rax+YES], 0
     pass.push(hop(&mut c, 0x74));
-    c.extend([0x8B, 0x14, 0x25]); // mov edx, [TICKS]
-    c.extend(TICKS.to_le_bytes());
+    #[cfg(not(target_os = "linux"))]
+    {
+        c.extend([0x8B, 0x14, 0x25]); // mov edx, [TICKS]
+        c.extend(TICKS.to_le_bytes());
+    }
+    #[cfg(target_os = "linux")]
+    c.extend([0x8B, 0x50, CLOCK]); // mov edx, [rax+CLOCK]
     c.extend([0x2B, 0x50, UNTIL]); // sub edx, [rax+UNTIL]
     pass.push(hop(&mut c, 0x79)); // jns: over
     c.extend([0x80, 0xF9, 1]); // cmp cl, 1: the kind that stops the game
@@ -139,6 +150,8 @@ fn lay(make: impl FnOnce(usize) -> Vec<u8>) -> Option<usize> {
         let (code, mut old) = (make(at + PAGE), 0);
         assert!(code.len() <= PAGE);
         std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+        #[cfg(target_os = "linux")]
+        run_clock(at + PAGE);
         (VirtualProtect(at as _, PAGE, PAGE_EXECUTE_READ, &mut old) != 0 && FlushInstructionCache(GetCurrentProcess(), at as _, PAGE) != 0).then_some(at)
     }
 }
@@ -165,16 +178,44 @@ pub fn start(log: &crate::link::Log) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn ticks() -> u32 {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed().as_millis() as u32
+}
+
+/// Keeps the time in a data page. The thread asks for nothing of the game's and ends with it.
+#[cfg(target_os = "linux")]
+fn run_clock(data: usize) {
+    let write = move || {
+        // SAFETY: our own page, kept for as long as the game runs; the code only reads this.
+        unsafe { ((data + CLOCK as usize) as *mut u32).write_volatile(ticks()) }
+    };
+    write();
+    let _ = std::thread::Builder::new().name("duomp-clock".into()).spawn(move || loop {
+        write();
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn good_for() -> u32 {
+    GOOD_MS as u32
+}
+
+#[cfg(not(target_os = "linux"))]
 fn ticks() -> u32 {
     // SAFETY: Windows has this page in every process, readable.
     unsafe { (TICKS as usize as *const u32).read_volatile() }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn good_for() -> u32 {
     // SAFETY: as above.
     in_ticks(unsafe { (TICK_IS as usize as *const u32).read_volatile() })
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn in_ticks(tick_is: u32) -> u32 {
     if tick_is == 0 { 64 } else { ((GOOD_MS << 24) / u64::from(tick_is)).clamp(1, 1000) as u32 }
 }
@@ -396,7 +437,7 @@ impl Unpaused {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -496,7 +537,7 @@ mod tests {
     #[test]
     fn a_yes_is_good_for_a_second_whatever_a_tick_is() {
         assert_eq!([0x0FA0_0000, 1 << 24, 0, 1, u32::MAX].map(in_ticks), [64, 1000, 64, 1000, 3]);
-        assert!(crate::wine::on() || good_for() == 64);
+        assert!(crate::wine::on() || good_for() == if cfg!(target_os = "linux") { 1000 } else { 64 });
     }
 
     #[test]

@@ -5,27 +5,35 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_INCREMENTAL: 0
+  GH_TOKEN: ${{ github.token }}
 jobs:
   test:
-    runs-on: ubuntu-22.04 # an older glibc, so it runs on more systems
-    timeout-minutes: 30
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
-      - uses: actions/cache@v4
+      - id: kept
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             target
           key: test-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            test-
-            linux-
+          restore-keys: test-
       - name: Look for mistakes
         run: cargo check --lib --bin duomp-net 2>&1 | tee check.txt; exit ${PIPESTATUS[0]}
       - name: Look for mistakes in the pretend game
         run: cargo check -p tester -p duomp-win --tests 2>&1; cargo check --lib --tests 2>&1
       - name: Test
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
         run: |
           cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-fail-fast 2>&1 | tail -150; ok=${PIPESTATUS[0]}
           [ $ok = 0 ] && exit 0
@@ -34,14 +42,21 @@ jobs:
           "$t" --list --format terse | sed -n 's/: test$//p' > names.txt
           export t; xargs -P 4 -I{} sh -c 'timeout 90 "$t" --exact "{}" > "one-$$.txt" 2>&1; r=$?; [ $r = 0 ] || { echo "ALONE {} ended with $r"; grep -A4 panicked "one-$$.txt"; }; true' < names.txt
           exit $ok
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
 
   linux:
     runs-on: ubuntu-22.04 # an older glibc, so it runs on more systems
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -50,6 +65,15 @@ jobs:
           restore-keys: linux-
       - name: Build
         run: cargo build --release --lib --bin duomp-net 2>&1 | tee build.txt; exit ${PIPESTATUS[0]}
+      - name: Build the pretend game
+        run: cargo build --release -p tester 2>&1 | tail -30; exit ${PIPESTATUS[0]}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
       - name: Pack
         run: |
           mkdir -p out/duomp
@@ -65,8 +89,88 @@ jobs:
         with:
           name: duomp-pengvin
           path: duomp-pengvin-0.4.7.tar.gz*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tester
+          path: target/release/tester
+          retention-days: 3
       - name: Try the finished mod in a pretend game, two players over the internet
         run: |
-          cargo build --release -p tester 2>&1 | tail -30
           rm -rf try && mkdir try && tar -C try -xzf duomp-pengvin-0.4.7.tar.gz
           timeout 300 target/release/tester try/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}
+
+  # The original for Windows, unchanged, and this one, each on its own kind of system: both host, both join.
+  with-windows-linux-side:
+    needs: linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{duomp-pengvin,tester}"
+          merge-multiple: true
+      - name: Host a game
+        run: |
+          chmod +x tester; tar -xzf duomp-pengvin-0.4.7.tar.gz; mkdir -p hosting joining/host
+          TESTER_ALONE=1 nohup ./tester host duomp hosting > hosting.txt 2>&1 &
+          for i in $(seq 60); do [ -s hosting/host/my-code.txt ] && break; sleep 1; done
+          mkdir code; cp hosting/host/my-code.txt code/code.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: code-linux
+          path: code/code.txt
+          retention-days: 1
+      - name: Join the one on Windows
+        run: |
+          for i in $(seq 100); do gh run download ${{ github.run_id }} -R ${{ github.repository }} -n code-windows -D theirs 2>/dev/null && break; sleep 10; done
+          cp theirs/code.txt joining/host/my-code.txt
+          TESTER_ALONE=1 timeout 200 ./tester friend duomp joining 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+      - name: Whether the one on Windows joined here
+        if: always()
+        run: |
+          for i in $(seq 60); do grep -q 'all good with the Windows version' hosting.txt && break; sleep 5; done
+          tail -60 hosting.txt; grep 'all good with the Windows version' hosting.txt
+
+  with-windows-windows-side:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6c91fd665c7b6a59f7c35f2dcb47d81a077bfe65 # Duomp 0.4.7 as its makers published it
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/release/duomp-bot.exe
+          key: windows-bot-6c91fd6
+      - name: Build
+        run: "[ -f target/release/duomp-bot.exe ] || cargo build --release --bin duomp-bot 2>&1 | tail -5; ls -l target/release/duomp-bot.exe"
+      - uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: target/release/duomp-bot.exe
+          key: windows-bot-6c91fd6
+      - name: Host a game
+        run: |
+          BOT_NAME=WindowsBot nohup target/release/duomp-bot.exe host own.bin > hosting.txt 2>&1 &
+          for i in $(seq 60); do grep -q '^CODE ' hosting.txt && break; sleep 1; done
+          mkdir code; sed -n 's/^CODE //p' hosting.txt | head -1 | tr -d '\r\n' > code/code.txt; [ -s code/code.txt ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: code-windows
+          path: code/code.txt
+          retention-days: 1
+      - name: Join the one on Linux
+        run: |
+          for i in $(seq 150); do gh run download ${{ github.run_id }} -R ${{ github.repository }} -n code-linux -D theirs 2>/dev/null && break; sleep 10; done
+          BOT_NAME=WindowsBot timeout 90 target/release/duomp-bot.exe join "$(cat theirs/code.txt)" > joined.txt 2>&1 || true
+          grep -vE '^CODE' joined.txt | tail -25
+          grep -E 'connected true .* heard [1-9]' joined.txt | tail -1 | sed 's/^/TESTER windows joined linux: /' | grep TESTER
+      - name: Whether the one on Linux joined here
+        if: always()
+        run: |
+          for i in $(seq 24); do grep -qE 'connected true .* heard [1-9]' hosting.txt && break; sleep 5; done
+          grep -vE '^CODE' hosting.txt | tail -15
+          grep -E 'connected true .* heard [1-9]' hosting.txt | tail -1 | sed 's/^/TESTER linux joined windows: /' | grep TESTER

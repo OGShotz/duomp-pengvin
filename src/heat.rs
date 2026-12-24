@@ -20,7 +20,11 @@ const TAG: u32 = 0x6B14_18B5;
 const COUNTS_AT: usize = 0xC0;
 const LEVEL_AT: usize = 0xD0;
 const RECORD: usize = 0xD8;
+#[cfg(not(target_os = "linux"))]
 const LIMIT: usize = 8 << 30;
+/// Linux: the game's memory is anywhere a program can have some.
+#[cfg(target_os = "linux")]
+const LIMIT: usize = 1 << 47;
 const PAGE: usize = 0x1000;
 const PAGES: usize = 256;
 const MOST: usize = 32;
@@ -90,12 +94,23 @@ fn find(from: usize, to: usize, found: &mut Vec<usize>) {
 }
 
 fn look(at: usize, n: usize, found: &mut Vec<usize>) {
-    let Some(b) = world::bytes(at, n) else { return };
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let Some(mut b) = world::bytes(at, n) else { return };
     for o in levels_in(&b) {
         let Some(r) = (at + o).checked_sub(LEVEL_AT) else { continue };
+        #[cfg(target_os = "linux")]
+        if (b.as_ptr() as usize..b.as_ptr() as usize + n).contains(&r) {
+            continue;
+        }
         if found.len() < MOST && !found.contains(&r) && world::bytes(r, RECORD).is_some_and(|b| level(&b).is_some()) {
             found.push(r);
         }
+    }
+    // Linux: the copy is in memory that is looked through too, and must not be found there later.
+    #[cfg(target_os = "linux")]
+    {
+        b.fill(0);
+        std::hint::black_box(&b);
     }
 }
 

@@ -12,6 +12,8 @@
 //!   preview_copy.rs and downtown.rs there), and so does this.
 //! - The internet: Pengvin takes it away from the game, so what goes over it is a program of its own
 //!   ([`remote`], `duomp-net`), which a mod may start when its mod.toml says so.
+//! - Guards that sit around one of the game's functions tell Windows how to get out of them, for errors that are
+//!   thrown inside. So they do here: Pengvin has those functions of Windows for the game ([`pe`]).
 //! - Changes to the game's code go in as the mod is loaded, before any of the game runs.
 
 pub(crate) mod boot;
@@ -19,10 +21,13 @@ pub(crate) mod c;
 #[path = "clip.rs"]
 pub mod clipboard;
 use clipboard as clip;
+mod keeps;
+pub use keeps::{at_start as saves_at_start, title_dir};
+pub(crate) mod pe;
 pub mod remote;
+pub(crate) mod typed;
 pub(crate) mod update;
 pub(crate) mod wine;
-pub(crate) mod heat;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -107,6 +112,16 @@ core::arch::global_asm!(
 );
 unsafe extern "C" {
     fn duomp_both_kinds();
+}
+
+/// Calls a function that takes whole numbers only, eight at most. `None` when it failed.
+///
+/// # Safety
+/// The function is there and takes these.
+pub(crate) unsafe fn call_plain(at: usize, with: &[u64]) -> Option<u64> {
+    let (mut back, mut signal) = (0u64, 0u32);
+    // SAFETY: by the caller; Pengvin copies the numbers.
+    host().filter(|h| with.len() <= 8 && unsafe { (h.memory.call_win64)(at, with.as_ptr(), with.len(), &mut back, &mut signal) }).map(|_| back)
 }
 
 /// Calls a function of the game, or the signal it failed with.
@@ -540,11 +555,13 @@ unsafe extern "C" fn tick(_: usize, _: u32, _: f64, player: bool) {
         if STATE.load(Relaxed) != RUNS {
             return;
         }
+        typed::pass_on();
         let round = ROUND.lock().unwrap_or_else(|e| e.into_inner()).map(|r| r.0);
         if let Some(round) = round {
             // SAFETY: Duomp's own, on the script's thread as it wants to be called.
             unsafe { round(std::ptr::null_mut()) };
         }
+        typed::want(crate::plugin::types());
         let new = std::mem::take(&mut *DRAWING.lock().unwrap_or_else(|e| e.into_inner()));
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = new;
     });

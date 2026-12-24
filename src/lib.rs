@@ -54,10 +54,8 @@ mod safely;
 mod starts;
 #[cfg(any(windows, target_os = "linux"))]
 mod game;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod heat;
-#[cfg(target_os = "linux")]
-use linux::heat;
 #[cfg(any(windows, target_os = "linux"))]
 mod paint;
 #[cfg(any(windows, target_os = "linux"))]

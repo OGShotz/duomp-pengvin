@@ -28,6 +28,75 @@ fn copy(from: usize, to: &mut [u8]) -> bool {
     unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) == to.len() as isize }
 }
 
+/// The process's memory as the system lists it.
+mod pieces {
+    use std::cell::RefCell;
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    use crate::Win32::System::ProcessStatus::PSAPI_WORKING_SET_EX_BLOCK;
+
+    #[derive(Clone, Copy)]
+    pub struct Piece {
+        pub from: usize,
+        pub to: usize,
+        pub there: bool,
+        pub readable: bool,
+        pub writable: bool,
+        /// Memory and nothing else: no file, no device.
+        pub own: bool,
+    }
+
+    fn line(l: &str) -> Option<Piece> {
+        let mut words = l.split_ascii_whitespace();
+        let (from, to) = words.next()?.split_once('-')?;
+        let may = words.next()?.as_bytes();
+        let name = words.nth(3).unwrap_or("");
+        Some(Piece {
+            from: usize::from_str_radix(from, 16).ok()?, to: usize::from_str_radix(to, 16).ok()?, there: true, readable: may[0] == b'r', writable: may[..2] == *b"rw",
+            own: name.is_empty() || name == "[heap]" || name.starts_with("[anon") || name.starts_with("/memfd:"),
+        })
+    }
+
+    const FOR: Duration = Duration::from_millis(500);
+    thread_local!(static LIST: RefCell<Option<(Instant, Vec<Piece>)>> = const { RefCell::new(None) });
+
+    pub fn at(at: usize) -> Option<Piece> {
+        LIST.with_borrow_mut(|list| {
+            if list.as_ref().is_none_or(|l| l.0.elapsed() > FOR) {
+                let all = std::fs::read_to_string("/proc/self/maps").ok()?.lines().filter_map(line).collect();
+                *list = Some((Instant::now(), all));
+            }
+            let all = &list.as_ref()?.1;
+            let i = all.partition_point(|p| p.to <= at);
+            let next = *all.get(i)?;
+            if next.from <= at {
+                return Some(next);
+            }
+            let from = if i == 0 { 0 } else { all[i - 1].to };
+            Some(Piece { from, to: next.from, there: false, readable: false, writable: false, own: false })
+        })
+    }
+
+    /// For pages that follow each other.
+    pub fn present<'a>(list: impl Iterator<Item = (usize, &'a mut PSAPI_WORKING_SET_EX_BLOCK)>) -> bool {
+        static MAP: OnceLock<Option<File>> = OnceLock::new();
+        let map = MAP.get_or_init(|| File::open("/proc/self/pagemap").ok()).as_ref();
+        let mut list: Vec<_> = list.collect();
+        let Some(first) = list.first().map(|l| l.0 >> 12) else { return true };
+        let mut said = vec![0u8; list.len() * 8];
+        let known = map.is_some_and(|m| m.read_exact_at(&mut said, first as u64 * 8).is_ok());
+        for (i, (at, to)) in list.iter_mut().enumerate() {
+            debug_assert_eq!(*at >> 12, first + i);
+            // The highest bit: in memory. Where the system doesn't say, it is looked at: every read is checked.
+            to.Flags = usize::from(!known || said[i * 8 + 7] & 0x80 != 0);
+        }
+        true
+    }
+}
+
 pub mod Win32 {
     pub mod Foundation {
         pub type HANDLE = *mut core::ffi::c_void;
@@ -47,6 +116,18 @@ pub mod Win32 {
                     }
                     ok.into()
                 }
+                /// The system checks the place and fails the call when it is gone or may not be written.
+                pub unsafe fn WriteProcessMemory(_: HANDLE, at: *const c_void, from: *const c_void, n: usize, put: *mut usize) -> i32 {
+                    let local = libc::iovec { iov_base: from.cast_mut(), iov_len: n };
+                    let remote = libc::iovec { iov_base: at.cast_mut(), iov_len: n };
+                    // SAFETY: our own process, and the caller's bytes.
+                    let did = unsafe { libc::process_vm_writev(libc::getpid(), &local, 1, &remote, 1, 0) };
+                    if !put.is_null() {
+                        // SAFETY: the caller's number.
+                        unsafe { *put = did.max(0) as usize };
+                    }
+                    (did == n as isize).into()
+                }
                 /// Nothing to do: this kind of processor sees changed code by itself.
                 pub unsafe fn FlushInstructionCache(_: HANDLE, _: *const c_void, _: usize) -> i32 {
                     1
@@ -57,6 +138,10 @@ pub mod Win32 {
             use core::ffi::c_void;
             pub const MEM_COMMIT: u32 = 0x1000;
             pub const MEM_RESERVE: u32 = 0x2000;
+            pub const MEM_FREE: u32 = 0x10000;
+            pub const MEM_PRIVATE: u32 = 0x20000;
+            pub const MEM_MAPPED: u32 = 0x40000;
+            pub const PAGE_NOACCESS: u32 = 1;
             pub const PAGE_READONLY: u32 = 2;
             pub const PAGE_READWRITE: u32 = 4;
             pub const PAGE_EXECUTE_READ: u32 = 0x20;
@@ -69,6 +154,36 @@ pub mod Win32 {
                     PAGE_EXECUTE_READWRITE => libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
                     _ => libc::PROT_NONE,
                 }
+            }
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct MEMORY_BASIC_INFORMATION {
+                pub BaseAddress: *mut c_void,
+                pub AllocationBase: *mut c_void,
+                pub AllocationProtect: u32,
+                pub PartitionId: u16,
+                pub RegionSize: usize,
+                pub State: u32,
+                pub Protect: u32,
+                pub Type: u32,
+            }
+            /// The piece of memory an address is in, as the system lists them now, or was a moment ago: whoever goes
+            /// through all of them asks thousands of times. What is read there has to be checked in any case.
+            pub unsafe fn VirtualQuery(at: *const c_void, out: *mut MEMORY_BASIC_INFORMATION, _: usize) -> usize {
+                let Some(p) = crate::pieces::at(at as usize) else { return 0 };
+                let (state, kind) = match (p.there, p.own) {
+                    (false, _) => (MEM_FREE, 0),
+                    (true, true) => (MEM_COMMIT, MEM_PRIVATE),
+                    (true, false) => (MEM_COMMIT, MEM_MAPPED),
+                };
+                let may = if p.writable { PAGE_READWRITE } else if p.readable { PAGE_READONLY } else { PAGE_NOACCESS };
+                // SAFETY: the caller's room for one.
+                unsafe {
+                    out.write(MEMORY_BASIC_INFORMATION {
+                        BaseAddress: p.from as _, AllocationBase: p.from as _, AllocationProtect: may, PartitionId: 0, RegionSize: p.to - p.from, State: state, Protect: may, Type: kind,
+                    });
+                }
+                size_of::<MEMORY_BASIC_INFORMATION>()
             }
             /// New memory anywhere: that is all Duomp asks for. Only set aside, it can't be touched.
             pub unsafe fn VirtualAlloc(_: *const c_void, n: usize, how: u32, kind: u32) -> *mut c_void {
@@ -89,8 +204,39 @@ pub mod Win32 {
                 }
             }
         }
+        pub mod ProcessStatus {
+            use super::super::Foundation::HANDLE;
+            use core::ffi::c_void;
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub union PSAPI_WORKING_SET_EX_BLOCK {
+                pub Flags: usize,
+            }
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct PSAPI_WORKING_SET_EX_INFORMATION {
+                pub VirtualAddress: *mut c_void,
+                pub VirtualAttributes: PSAPI_WORKING_SET_EX_BLOCK,
+            }
+            /// Only the lowest bit is told: whether the page is there, and not on the disk or never touched.
+            pub unsafe fn K32QueryWorkingSetEx(_: HANDLE, list: *mut c_void, bytes: u32) -> i32 {
+                let n = bytes as usize / size_of::<PSAPI_WORKING_SET_EX_INFORMATION>();
+                // SAFETY: the caller's list of this size.
+                let list = unsafe { std::slice::from_raw_parts_mut(list.cast::<PSAPI_WORKING_SET_EX_INFORMATION>(), n) };
+                crate::pieces::present(list.iter_mut().map(|one| (one.VirtualAddress as usize, &mut one.VirtualAttributes))).into()
+            }
+        }
         pub mod Threading {
             use super::super::Foundation::HANDLE;
+            pub const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+            pub unsafe fn GetCurrentThread() -> HANDLE {
+                -2isize as HANDLE
+            }
+            /// Only for the thread that asks, and only down.
+            pub unsafe fn SetThreadPriority(_: HANDLE, to: i32) -> i32 {
+                // SAFETY: plain calls.
+                unsafe { (to < 0 && libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10) == 0).into() }
+            }
             pub unsafe fn GetCurrentProcess() -> HANDLE {
                 -1isize as HANDLE
             }
@@ -188,6 +334,27 @@ fn letter(vk: u32, shift: bool, capitals: bool) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn memory_is_listed_as_it_is() {
+        use super::Win32::System::{Memory::*, ProcessStatus::*, Threading::GetCurrentProcess};
+        let page = 0x1000usize;
+        // SAFETY: our own memory and questions about it.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), 8 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
+            (at as *mut u8).add(3 * page).write_volatile(1);
+            let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            assert_ne!(VirtualQuery((at + page) as _, &mut m, size_of::<MEMORY_BASIC_INFORMATION>()), 0);
+            assert!(m.BaseAddress as usize <= at && m.BaseAddress as usize + m.RegionSize >= at + 8 * page);
+            assert_eq!((m.State, m.Protect, m.Type), (MEM_COMMIT, PAGE_READWRITE, MEM_PRIVATE));
+            let mut list: [PSAPI_WORKING_SET_EX_INFORMATION; 8] = std::mem::zeroed();
+            list.iter_mut().enumerate().for_each(|(i, l)| l.VirtualAddress = (at + i * page) as _);
+            assert_eq!(K32QueryWorkingSetEx(GetCurrentProcess(), list.as_mut_ptr().cast(), size_of_val(&list) as u32), 1);
+            assert_eq!(list.map(|l| l.VirtualAttributes.Flags & 1), [0, 0, 0, 1, 0, 0, 0, 0]);
+            assert_ne!(VirtualQuery(8 as _, &mut m, size_of::<MEMORY_BASIC_INFORMATION>()), 0);
+            assert_eq!(m.State, MEM_FREE);
+        }
+    }
+
     use super::Win32::System::{Diagnostics::Debug::*, Memory::*, Threading::*};
     use super::*;
 

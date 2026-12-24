@@ -7,7 +7,7 @@ fn main() {
     use std::time::{Duration, Instant};
 
     use duomp::link::{Link, Order, Role};
-    use duomp::wire::{FromNet, ToNet, status_bytes};
+    use duomp::wire::{FromNet, Saves, ToNet, saves_bytes, status_bytes};
 
     let Some(token) = std::env::args().nth(1).and_then(|t| u64::from_str_radix(&t, 16).ok()) else {
         eprintln!("Duomp starts this by itself. There is nothing to do with it by hand");
@@ -24,13 +24,18 @@ fn main() {
         }
     });
     let (say, lines) = mpsc::channel::<String>();
-    let role = match orders.recv() {
-        Ok(ToNet::Host(identity)) => Role::Host { identity: identity.into() },
-        Ok(ToNet::Join(code)) => Role::Join { code },
-        _ => return,
+    let mut folder = None;
+    let role = loop {
+        match orders.recv() {
+            Ok(ToNet::Keep(at)) => folder = Some(at.into()),
+            Ok(ToNet::Host(identity)) => break Role::Host { identity: identity.into() },
+            Ok(ToNet::Join(code)) => break Role::Join { code },
+            _ => return,
+        }
     };
-    let link = Link::start(role, Arc::new(move |line: &str| { let _ = say.send(line.into()); }));
+    let link = Link::start_with(role, Arc::new(move |line: &str| { let _ = say.send(line.into()); }), folder);
     let mut out = BufWriter::new(std::io::stdout().lock());
+    let mut saves_before = saves_bytes(&Saves::default());
     let (mut before, mut looked) = (Vec::new(), Instant::now() - Duration::from_secs(1));
     loop {
         // Woken by what the game sends; what comes from friends waits this long at most.
@@ -46,7 +51,13 @@ fn main() {
                 ToNet::World(p) => link.send_world(p),
                 ToNet::NewCode => link.order(Order::NewCode),
                 ToNet::Kick(seat) => link.order(Order::Kick(seat)),
-                ToNet::Host(_) | ToNet::Join(_) => {}
+                ToNet::Give(name, save) => link.desk.give(save, name),
+                ToNet::Share(Some((host, save))) => link.desk.share(Some(save), &host),
+                ToNet::Share(None) => link.desk.share(None, ""),
+                ToNet::Cancel => link.desk.cancel(),
+                ToNet::Answer(yes) => link.desk.answer(yes),
+                ToNet::JoinSave(on) => link.desk.set_join_save(on),
+                ToNet::Host(_) | ToNet::Join(_) | ToNet::Keep(_) => {}
             }
             next = orders.try_recv().ok();
         }
@@ -58,6 +69,15 @@ fn main() {
                 if now != before {
                     FromNet::status(&mut out, &now)?;
                     before = now;
+                }
+                let desk = &link.desk;
+                let now = saves_bytes(&Saves { offer: desk.offer(), doing: desk.doing(), loading: desk.loading() });
+                if now != saves_before {
+                    FromNet::saves(&mut out, &now)?;
+                    saves_before = now;
+                }
+                if let Some(text) = desk.news() {
+                    FromNet::news(&mut out, &text)?;
                 }
             }
             for l in lines.try_iter() {

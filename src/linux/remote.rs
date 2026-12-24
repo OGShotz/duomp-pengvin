@@ -7,16 +7,73 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
-use crate::handover::Desk;
+use crate::joinsave::Loading;
 use crate::link::{Id, Log, Order, Role, Status, game_token};
-use crate::wire::{FromNet, ToNet};
+use crate::wire::{FromNet, Saves, ToNet};
 
 pub const PROGRAM: &str = "duomp-net";
 const MOST_OUT: usize = 1024;
 const MOST_CAME: usize = 4096;
 
+/// The same face as [`crate::handover::Desk`], which is in the program too: saves that go over.
+/// Whoever has this keeps the program running, so what listens to the program has only the two others.
+pub struct Desk {
+    now: Arc<Mutex<Saves>>,
+    news: Arc<Mutex<Vec<String>>>,
+    out: SyncSender<ToNet>,
+}
+
+impl Desk {
+    fn now(&self) -> std::sync::MutexGuard<'_, Saves> {
+        self.now.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// From the game's own thread, which waits for nothing.
+    fn put(&self, m: ToNet) {
+        let _ = self.out.try_send(m);
+    }
+    pub fn give(&self, packed: Vec<u8>, label: String) {
+        self.now().doing = Some("waiting for your friend's yes".into());
+        // Comes from a thread of its own, which may wait for room.
+        let _ = self.out.send(ToNet::Give(label, packed));
+    }
+    pub fn share(&self, packed: Option<Vec<u8>>, host: &str) {
+        match packed {
+            Some(p) => {
+                let _ = self.out.send(ToNet::Share(Some((host.into(), p))));
+            }
+            None => self.put(ToNet::Share(None)),
+        }
+    }
+    pub fn cancel(&self) {
+        self.now().doing = None;
+        self.put(ToNet::Cancel);
+    }
+    pub fn answer(&self, yes: bool) {
+        if self.now().offer.take().is_some() {
+            self.put(ToNet::Answer(yes));
+        }
+    }
+    pub fn offer(&self) -> Option<String> {
+        self.now().offer.clone()
+    }
+    pub fn doing(&self) -> Option<String> {
+        self.now().doing.clone()
+    }
+    pub fn loading(&self) -> Option<Loading> {
+        self.now().loading.clone()
+    }
+    pub fn tell(&self, text: impl Into<String>) {
+        self.news.lock().unwrap_or_else(|e| e.into_inner()).push(text.into());
+    }
+    pub fn news(&self) -> Option<String> {
+        std::mem::take(&mut *self.news.lock().unwrap_or_else(|e| e.into_inner())).pop()
+    }
+    pub fn set_join_save(&self, on: bool) {
+        self.put(ToNet::JoinSave(on));
+    }
+}
+
 pub struct Link {
-    /// Saves go between VODKA and LARP ports only, so nothing ever comes of this one.
     pub desk: Arc<Desk>,
     status: Arc<Mutex<Status>>,
     out: SyncSender<ToNet>,
@@ -61,7 +118,9 @@ impl Link {
             let started = super::clip::start(&[&program.to_string_lossy(), &token], Some(&from), true).map_err(why)?;
             Ok((to, started))
         };
-        let link = Link { desk: Arc::new(Desk::new(folder)), status: status.clone(), out, inbox, lost: AtomicU64::new(0), log: log.clone() };
+        let (now, news) = (Arc::<Mutex<Saves>>::default(), Arc::<Mutex<Vec<String>>>::default());
+        let desk = Arc::new(Desk { now: now.clone(), news: news.clone(), out: out.clone() });
+        let link = Link { desk, status: status.clone(), out, inbox, lost: AtomicU64::new(0), log: log.clone() };
         let failed = {
             let (status, log) = (status, log.clone());
             move |text: String| {
@@ -82,6 +141,9 @@ impl Link {
         // ends the program, and the second when the program ends.
         std::thread::spawn(move || {
             let mut to = BufWriter::new(to);
+            if folder.is_some_and(|f| ToNet::Keep(f.to_string_lossy().into_owned()).write(&mut to).is_err()) {
+                return;
+            }
             let mut next = Some(first);
             while let Some(m) = next.take().or_else(|| outbox.recv().ok()) {
                 let more = m.write(&mut to).and_then(|()| {
@@ -107,6 +169,8 @@ impl Link {
                         Ok(()) | Err(TrySendError::Full(_)) => {}
                     },
                     Ok(FromNet::Log(line)) => log(&line),
+                    Ok(FromNet::Saves(s)) => *now.lock().unwrap_or_else(|e| e.into_inner()) = *s,
+                    Ok(FromNet::News(text)) => news.lock().unwrap_or_else(|e| e.into_inner()).push(text),
                     Err(_) => break,
                 }
             }

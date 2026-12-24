@@ -233,15 +233,25 @@ fn homes(saves: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn keeps_saves_like_vodka(program: &str) -> bool {
     let name = program.to_lowercase();
     name.starts_with("larp") || name.starts_with("vodka")
 }
 
 pub fn known_here() -> bool {
+    #[cfg(target_os = "linux")]
+    return true;
+    #[cfg(not(target_os = "linux"))]
     std::env::current_exe().ok().and_then(|p| Some(keeps_saves_like_vodka(p.file_stem()?.to_str()?))).unwrap_or(false)
 }
 
+#[cfg(target_os = "linux")]
+pub fn title_dir() -> Result<PathBuf> {
+    crate::linux::title_dir(TITLE).context("can't find the saves folder")
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn title_dir() -> Result<PathBuf> {
     ensure!(known_here(), "sharing saves only works on VODKA and LARP ports so far");
     let env = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);

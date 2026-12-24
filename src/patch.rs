@@ -618,20 +618,31 @@ fn memory() -> Option<usize> {
     Some(at)
 }
 
-/// Linux: no guard here has a frame that is told to the system, so there is only the code.
+/// Linux: how to get out of a guard with a frame is told by Windows' own function, which Pengvin has for the game.
 #[cfg(target_os = "linux")]
 fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
-    let (mut code, mut places) = (Vec::new(), Vec::new());
+    let (mut code, mut places, mut frames) = (Vec::new(), Vec::new(), Vec::new());
     for s in sites {
         code.resize(code.len().next_multiple_of(16), 0xCC);
         places.push(at + code.len());
+        if s.framed != 0 {
+            frames.push([code.len(), code.len() + s.framed, CODE + FRAMES].map(|n| n as u32));
+        }
         code.extend_from_slice(&s.code);
     }
-    let mut old = 0;
-    // SAFETY: it fits our pages, checked, which stay for as long as the game runs; nothing runs there yet.
-    let ok = code.len() <= CODE && sites.iter().all(|s| s.framed == 0) && unsafe {
+    if code.len() > CODE || FRAMES + FRAME.len() + frames.len() * size_of::<[u32; 3]>() > INSIDE {
+        return None;
+    }
+    let (mut old, info) = (0, at + CODE + FRAMES);
+    // SAFETY: both fit our pages, checked, and stay for as long as the game runs; nothing runs there yet. In a test
+    // there is nobody to tell, and nothing is thrown through a frame.
+    let ok = unsafe {
         std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+        std::ptr::copy_nonoverlapping(FRAME.as_ptr(), info as *mut u8, FRAME.len());
+        let list = (info + FRAME.len()) as *mut [u32; 3];
+        std::ptr::copy_nonoverlapping(frames.as_ptr(), list, frames.len());
         VirtualProtect(at as _, CODE, PAGE_EXECUTE_READ, &mut old) != 0
+            && (frames.is_empty() || cfg!(test) || crate::linux::pe::tell_frames(list, frames.len(), at))
     };
     ok.then_some(places)
 }
@@ -652,13 +663,29 @@ fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>)
     Ok(good)
 }
 
-/// Linux: a change is made by Pengvin; the way out of framed code isn't told to it.
+/// Linux: Pengvin makes the changes. Whether it finds the way out of a frame is tried once.
 #[cfg(target_os = "linux")]
 fn works() -> &'static (Result<(), &'static str>, bool) {
-    &(Ok(()), false)
+    static WORKS: OnceLock<(Result<(), &'static str>, bool)> = OnceLock::new();
+    WORKS.get_or_init(|| {
+        let back = finds_back();
+        crate::game::note(&format!("linux: the way out of framed code {}", if back { "is found" } else { "isn't found" }));
+        (Ok(()), back)
+    })
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+fn finds_back() -> bool {
+    let code = vec![0x56, 0x48, 0x83, 0xEC, 0x50, 0x90, 0x48, 0x83, 0xC4, 0x50, 0x5E, 0xC3];
+    let site = Site { at: 0, expect: &[], framed: code.len(), code, out: Vec::new() };
+    let Some(at) = memory() else { return false };
+    let Some(to) = lay(at, &[site]).map(|to| to[0]) else { return false };
+    let mut stack = [0u64; 32];
+    (stack[10], stack[11]) = (0x1234, 0x5678);
+    let top = std::hint::black_box(&stack).as_ptr() as usize;
+    crate::linux::pe::step_out(to + 5, top, at) == Some([0x5678, 0x1234, top as u64 + 0x60])
+}
+
 const FRAME: [u8; 8] = [1, 5, 2, 0, 5, 0x92, 1, 0x60];
 
 #[cfg(windows)]
