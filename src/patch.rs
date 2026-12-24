@@ -1122,6 +1122,7 @@ mod tests {
         assert_eq!(ask(), 1);
         assert_eq!((hook(at, &WAS, to), ask()), (Ok(()), 2));
     }
+    #[cfg(windows)]
     #[test]
     fn what_is_tried_first_under_wine_works_here() {
         let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -1472,6 +1473,7 @@ mod tests {
         busy.into_iter().for_each(|b| b.join().unwrap());
     }
 
+    #[cfg(windows)]
     #[test]
     fn two_places_on_one_page_both_change_and_the_page_ends_as_it_was() {
         let one = vec![0xB8, 1, 0, 0, 0, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC];
@@ -1500,6 +1502,7 @@ mod tests {
         assert_eq!(crate::world::bytes(at + 16, 32).unwrap(), one.repeat(2));
     }
 
+    #[cfg(windows)]
     #[test]
     fn threads_made_while_others_are_being_stopped_stop_too() {
         static RAN: AtomicUsize = AtomicUsize::new(0);
@@ -1525,6 +1528,7 @@ mod tests {
         assert!(RAN.load(Relaxed) > 50);
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_code_with_a_call_in_its_middle_may_be_come_back_into() {
         let all: Vec<usize> = sites(0, 0x5000).iter().enumerate().filter(|(_, s)| comes_back(s.expect)).map(|(n, _)| n).collect();
