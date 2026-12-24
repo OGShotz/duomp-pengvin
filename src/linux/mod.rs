@@ -14,15 +14,15 @@
 //!   ([`remote`], `duomp-net`), which a mod may start when its mod.toml says so.
 //! - Changes to the game's code go in as the mod is loaded, before any of the game runs.
 
-pub mod boot;
-pub mod c;
+pub(crate) mod boot;
+pub(crate) mod c;
 #[path = "clip.rs"]
 pub mod clipboard;
 use clipboard as clip;
 pub mod remote;
-pub mod update;
-pub mod wine;
-pub mod heat;
+pub(crate) mod update;
+pub(crate) mod wine;
+pub(crate) mod heat;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -520,7 +520,10 @@ unsafe extern "C" fn tick(_: usize, _: u32, _: f64, player: bool) {
             }
             // SAFETY: the table above.
             let state = match unsafe { crate::plugin::meet(table()) } {
-                Ok(()) => RUNS,
+                Ok(()) => {
+                    game::log("Duomp ready: F6 opens the menu");
+                    RUNS
+                }
                 Err(why) => {
                     if let Some(h) = host() {
                         say(h, ERROR, &format!("not started: {why}"));

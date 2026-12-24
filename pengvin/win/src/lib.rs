@@ -4,7 +4,7 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::missing_safety_doc, clippy::upper_case_acronyms)]
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::AtomicU8;
 
 /// What Pengvin does better than the system: it knows which memory the game really has, and the game's own
 /// number for a thread.

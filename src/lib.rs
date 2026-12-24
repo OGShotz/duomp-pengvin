@@ -94,6 +94,7 @@ pub mod update;
 use linux::update;
 #[cfg(windows)]
 pub mod signed;
+#[cfg(windows)]
 mod keys {
     pub use iroh::{PublicKey, SecretKey, Signature};
 }

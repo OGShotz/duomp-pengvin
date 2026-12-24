@@ -302,6 +302,7 @@ pub fn failing(code: u32) -> bool {
 
 /// Pengvin tells by itself when one of the game's functions failed.
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
 pub fn watch_faults() {}
 #[cfg(windows)]
 #[allow(dead_code)]
