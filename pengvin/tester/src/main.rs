@@ -39,6 +39,7 @@ mod linux {
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static DRAWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static CALLS: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
+    static COST: Mutex<Duration> = Mutex::new(Duration::ZERO);
     static MADE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
     static PLACES: Mutex<BTreeMap<u64, [f32; 3]>> = Mutex::new(BTreeMap::new());
     static NATIVES: &[(u32, u64, u32)] = &include!("../../natives.in");
@@ -67,7 +68,8 @@ mod linux {
         println!("  toast: {}", unsafe { msg.text(4096) }.unwrap_or("?"));
     }
     extern "C" fn exists(hash: u64) -> bool {
-        NATIVES.iter().any(|n| n.1 == hash)
+        static ALL: std::sync::OnceLock<std::collections::HashSet<u64>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| NATIVES.iter().map(|n| n.1).collect()).contains(&hash)
     }
     extern "C" fn script_thread() -> usize {
         THREAD.load(SeqCst)
@@ -348,7 +350,9 @@ mod linux {
                     o(0, script_thread(), f);
                 }
                 IN_TICK.store(true, SeqCst);
+                let began = Instant::now();
                 self.0.tick.unwrap()(0, f, 0.016, true);
+                *COST.lock().unwrap() = began.elapsed();
                 IN_TICK.store(false, SeqCst);
                 let mut on: MaybeUninit<Overlay> = MaybeUninit::zeroed();
                 let o = on.as_mut_ptr();
@@ -474,8 +478,8 @@ mod linux {
         game.until("the friend is where they are", 20, || PLACES.lock().unwrap().get(&made).is_some_and(|p| (p[0] - own[0]).abs() < 1.0 && (p[1] - own[1]).abs() < 1.0));
         if who == "friend" {
             game.until("the host's story came", 60, || data.join("saves-job.bin").exists());
-            game.until("and that is told", 10, || shown("host's story") || shown("start it again"));
-            println!("  shown: {:?}", DRAWN.lock().unwrap());
+            // Not before it says so: the box comes up anew for that.
+            game.until("and that is told", 10, || shown("story is ready"));
             game.key(0x0D); // reads that and goes on
         }
         // Chat: Enter, a word, Enter.
@@ -484,7 +488,13 @@ mod linux {
         game.key(0x0D);
         let theirs = if who == "host" { "hellöfriend" } else { "hellöhöst" };
         game.until("the friend's words are there", 20, || shown(theirs));
-        game.frames(120);
+        // What a frame costs with a friend there, and how much is asked of the game.
+        let calls = || CALLS.lock().unwrap().values().sum::<u64>();
+        let before = calls();
+        let mut costs: Vec<Duration> = (0..180).map(|_| { game.frame(); *COST.lock().unwrap() }).collect();
+        costs.sort();
+        println!("TESTER {who}: a frame costs {:?} in the middle, {:?} at most, with {} of the game's functions called", costs[90], costs[179], (calls() - before) / 180);
+        game.frames(60);
         assert!(!logged("stopped by an error"), "the mod stopped itself");
         fs::write(room.join(format!("{who}.done")), "").unwrap();
         let other = room.join(if who == "host" { "friend.done" } else { "host.done" });
