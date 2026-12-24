@@ -35,7 +35,8 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: "off"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
         run: |
-          cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-fail-fast 2>&1 | tail -150; ok=${PIPESTATUS[0]}
+          cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-run 2>&1 | tail -5
+          timeout 400 cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-fail-fast 2>&1 | tail -150; ok=${PIPESTATUS[0]}
           [ $ok = 0 ] && exit 0
           echo "each test by itself, to see which ones"
           t=$(cargo test --release --lib -p duomp --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "duomp") | .executable' | tail -1)

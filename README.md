@@ -2,9 +2,9 @@
 
 [Duomp](https://github.com/Brody987/duomp) lets you play GTA VI with friends, up to 6 in one game. The original is a Windows mod. This is version **0.4.7** (its test build) changed to run as a native mod in **Pengvin on Linux**.
 
-Someone on Linux with this and someone on Windows with Duomp 0.4.7 are meant to play together: both send the same messages.
+Someone on Linux with this and someone on Windows with Duomp 0.4.7 play in the same game: the codes, the connection and the messages are the same.
 
-> **Early test version.** It has been built and tried on Linux with a pretend game: two copies found each other over the internet, saw each other and chatted. **It has not been tried in the real game yet.** Expect bugs and crashes, and copy your saves first.
+> **Early test version.** It has been built and tried on Linux with a pretend game: two copies found each other over the internet, saw each other, chatted and shared a story save. The networking has also been tried against the real, unchanged Windows version. **It has not been tried in the real game yet.** Expect bugs and crashes, and copy your saves first.
 
 ## What you need
 
@@ -50,15 +50,24 @@ To update, close the game and unpack the new version over the old one. To remove
 - Hosting: after Copy join code, your code is in `my-code.txt`
 - Joining: save your friend's code as `friend-code.txt`, then choose Join with copied code
 
+## Playing the host's story
+
+As on Windows, the host's newest story save goes to whoever joins, if they don't have it yet. A box says when it has arrived. Then:
+
+1. Close the game and start it again. You load into the host's story and join by yourself.
+2. **Your own saves are kept**: a copy of all of them is made first, beside them. **Put my own saves back** in the menu brings them back at the next start.
+
+Rather stay in your own story? Pick **Saves change at next start (Enter to stop that)** in the menu before you close the game. You can go on playing together in your own stories.
+
+Duomp looks for your saves where Pengvin keeps them, those of your profiles too, and takes the ones you played with last. If it picks the wrong folder, write the right one (the path you see under Saves in the Pengvin Launcher) in a file called `saves-folder.txt` in `<your mods folder>/.pengvin/data/duomp/`.
+
 ## What's different from Windows
 
-- **Saves aren't shared.** Everyone stays in their own story save, and the mod never touches yours.
-- **It doesn't update itself.**
-- "World keeps going behind the map" (`run_in_menus`) does nothing here.
-- When you lose the police, the search ends the way the game ends it, not at once.
-- 8 of the original's 129 crash guards are left out, because they need something only Windows has. The log says which.
-- The chat types as a US keyboard.
+Everything you can do in the game is there. What differs is around it:
+
+- **It doesn't update itself.** When Duomp for Windows moves on to a version that doesn't fit this one any more, this one has to be brought up to date first. Get it from [Releases](../../releases).
 - F3 also changes Pengvin's own performance overlay. `quick_keys=0` in `online.ini` turns off Duomp's F2 and F3; the menu can still teleport you.
+- In the chat you type with your own keyboard layout, but letters that need AltGr or an accent key first may not work.
 - **It writes a log**, on your PC only: `<your mods folder>/.pengvin/logs/duomp.log`. The original doesn't, but this one is new and needs it to find bugs.
 
 ## When something goes wrong
