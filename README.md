@@ -6,6 +6,8 @@ Someone on Linux with this and someone on Windows with Duomp 0.4.8 play in the s
 
 > **Early test version.** It works in the real game: on 24 December 2026 someone on Linux with this (0.4.8) hosted, and someone on Windows (LarpMoreBetter) joined and played along. That's one pair of PCs so far, so expect bugs and crashes, and copy your saves first. It has also been tried with a pretend game, and against the unchanged Windows version, each side hosting and each side joining.
 
+Our version also has things the original doesn't: a guard against a freeze from shared car damage, names and health bars that can be off or only show from 100 m, joining with your own save, and doors that work on LarpMoreBetter. **On Windows** it's `Duomp-0.4.8-2-windows.zip` in [Releases](../../releases) (source in the [windows branch](../../tree/windows)).
+
 ## What you need
 
 - **Pengvin 0.3.0 or newer, the native Linux version** (its mod interface has to be 1.4). If you run Windows VODKA or LARP through Proton instead, you want the [original Duomp](https://github.com/Brody987/duomp/releases/tag/v0.4.8), not this.
