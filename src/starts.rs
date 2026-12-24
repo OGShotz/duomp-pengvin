@@ -1,5 +1,7 @@
 pub const MISSIONS: [u32; 2] = [0x96AC_78CC, 0x4D27_C0B1];
 
+#[cfg(target_os = "linux")]
+use crate::linux::c::{starts_block, starts_off, starts_on, starts_seen};
 #[cfg(target_env = "msvc")]
 unsafe extern "C" {
     fn starts_on(base: usize) -> i32;
@@ -20,7 +22,7 @@ impl Starts {
         crate::boot::game().filter(|g| g.1 == 0x0B06_D000).map(|g| g.0 as usize)
     }
 
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     pub fn set(&mut self, block: &[u32]) -> bool {
         let Some(base) = Self::base().filter(|_| !self.broken) else { return false };
         // SAFETY: the C side checks the game's bytes and the pointer before it swaps it, and catches faults.
@@ -37,12 +39,12 @@ impl Starts {
         self.on = r == 1;
         self.on
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     pub fn set(&mut self, _: &[u32]) -> bool {
         false
     }
 
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     pub fn off(&mut self) {
         if let Some(base) = Self::base().filter(|_| self.on) {
             // SAFETY: as in `set`.
@@ -50,10 +52,10 @@ impl Starts {
             self.on = false;
         }
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     pub fn off(&mut self) {}
 
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     pub fn seen(&mut self) -> Vec<(u32, bool)> {
         if !self.on {
             return Vec::new();
@@ -63,7 +65,7 @@ impl Starts {
         self.from = unsafe { starts_seen(self.from, out.as_mut_ptr(), 256, &mut got) };
         out.chunks(2).take(got as usize).map(|p| (p[0], p[1] != 0)).collect()
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     pub fn seen(&mut self) -> Vec<(u32, bool)> {
         Vec::new()
     }

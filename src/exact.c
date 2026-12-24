@@ -4,12 +4,15 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#ifndef GAME
+#define GAME // Called as the game calls: on Windows as everything does.
+#endif
 
 typedef uint8_t byte_t;
 typedef uint64_t Q;
 typedef struct { Q lo, hi; } Ref;
-typedef byte_t *(*Resolve)(const Ref *);
-typedef void (*SetPosition)(byte_t *, const float *, byte_t, byte_t, byte_t);
+typedef byte_t *(GAME *Resolve)(const Ref *);
+typedef void (GAME *SetPosition)(byte_t *, const float *, byte_t, byte_t, byte_t);
 
 #define RESOLVE 0x526E340
 #define SET_POSITION 0x52AE150

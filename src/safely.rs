@@ -4,10 +4,10 @@ use crate::{game, world};
 
 #[repr(C)]
 #[derive(Default)]
-struct Out {
-    result: u64,
-    at: u64,
-    code: u32,
+pub(crate) struct Out {
+    pub result: u64,
+    pub at: u64,
+    pub code: u32,
 }
 
 #[cfg(target_env = "msvc")]
@@ -17,7 +17,9 @@ unsafe extern "C" {
     fn safely_give_back(lock: usize, me: usize, give: usize, to: i32) -> i32;
     fn safely_place(at: u32);
 }
-#[cfg(not(target_env = "msvc"))]
+#[cfg(target_os = "linux")]
+use crate::linux::c::safely::*;
+#[cfg(not(any(target_env = "msvc", target_os = "linux")))]
 mod plain {
     use super::Out;
     pub unsafe fn safely_call(f: usize, a: *const u64, out: *mut Out) -> i32 {
@@ -37,7 +39,7 @@ mod plain {
         0
     }
 }
-#[cfg(not(target_env = "msvc"))]
+#[cfg(not(any(target_env = "msvc", target_os = "linux")))]
 use plain::*;
 
 pub struct Lock {

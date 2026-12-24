@@ -1,107 +1,121 @@
+#[cfg(target_os = "linux")]
+extern crate duomp_win as windows_sys;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod wire;
 pub mod handover;
 pub mod joinsave;
 pub mod link;
 pub mod motion;
 pub mod saves;
 pub mod state;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod ambience;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod arms;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod body;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod map;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod mark;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod race;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod carry;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod radio;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod referee;
-#[cfg(windows)]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux"))]
 mod cars;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod damage;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod doors;
 #[cfg(windows)]
 mod boot;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+use linux::boot;
+#[cfg(any(windows, target_os = "linux"))]
 mod chat;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[cfg(all(windows, feature = "dev"))]
 mod dev;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod emotes;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod exact;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod safely;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod starts;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod game;
 #[cfg(windows)]
 mod heat;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+use linux::heat;
+#[cfg(any(windows, target_os = "linux"))]
 mod paint;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod outfits;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod menu;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod missions;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod looks;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod presets;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod people;
 pub mod police;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod moves;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod others;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod pause;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod travel;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod plugin;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod story;
 mod things;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod unpaused;
 #[cfg(windows)]
 pub mod update;
+#[cfg(target_os = "linux")]
+use linux::update;
 #[cfg(windows)]
 pub mod signed;
 mod keys {
     pub use iroh::{PublicKey, SecretKey, Signature};
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod vitals;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod weather;
 #[cfg(windows)]
 mod wine;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+use linux::wine;
+#[cfg(any(windows, target_os = "linux"))]
 mod world;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod seats;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod signals;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod swing;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod spent;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod turns;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod patch;

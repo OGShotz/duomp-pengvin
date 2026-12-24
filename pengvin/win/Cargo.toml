@@ -1,0 +1,10 @@
+[package]
+name = "duomp-win"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "The few Windows functions Duomp uses, for its Linux build: the same names, done with Linux's own"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

@@ -9,9 +9,19 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(target_os = "linux")]
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+#[cfg(target_os = "linux")]
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
+#[cfg(target_os = "linux")]
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, GetThreadContext, IMAGE_RUNTIME_FUNCTION_ENTRY, ReadProcessMemory, RtlAddFunctionTable, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER};
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualProtect, VirtualQuery};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetThreadId, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_SYNCHRONIZE, WaitForSingleObject,
 };
@@ -608,8 +618,50 @@ fn memory() -> Option<usize> {
     Some(at)
 }
 
+/// Linux: no guard here has a frame that is told to the system, so there is only the code.
+#[cfg(target_os = "linux")]
+fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
+    let (mut code, mut places) = (Vec::new(), Vec::new());
+    for s in sites {
+        code.resize(code.len().next_multiple_of(16), 0xCC);
+        places.push(at + code.len());
+        code.extend_from_slice(&s.code);
+    }
+    let mut old = 0;
+    // SAFETY: it fits our pages, checked, which stay for as long as the game runs; nothing runs there yet.
+    let ok = code.len() <= CODE && sites.iter().all(|s| s.framed == 0) && unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+        VirtualProtect(at as _, CODE, PAGE_EXECUTE_READ, &mut old) != 0
+    };
+    ok.then_some(places)
+}
+
+/// Linux: they go in as the mod is loaded, when none of the game runs yet, so nothing has to stand still for it.
+#[cfg(target_os = "linux")]
+fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>) -> Result<Vec<bool>, &'static str> {
+    let mut good: Vec<bool> = places.iter().map(|(at, was, _)| holds(*at, was)).collect();
+    // One that needs others goes in with all of them or not at all.
+    while let Some(i) = (0..places.len()).find(|i| good[*i] && with(*i).iter().any(|w| !good[*w])) {
+        good[i] = false;
+    }
+    for (i, (at, was, to)) in places.iter().enumerate() {
+        let mut over = jump(*to).to_vec();
+        over.resize(was.len(), 0x90);
+        good[i] = good[i] && crate::linux::patch(*at, was, &over);
+    }
+    Ok(good)
+}
+
+/// Linux: a change is made by Pengvin; the way out of framed code isn't told to it.
+#[cfg(target_os = "linux")]
+fn works() -> &'static (Result<(), &'static str>, bool) {
+    &(Ok(()), false)
+}
+
+#[cfg(windows)]
 const FRAME: [u8; 8] = [1, 5, 2, 0, 5, 0x92, 1, 0x60];
 
+#[cfg(windows)]
 fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
     let (mut code, mut places, mut frames) = (Vec::new(), Vec::new(), Vec::new());
     for s in sites {
@@ -638,16 +690,20 @@ fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
     ok.then_some(places)
 }
 
+#[cfg(windows)]
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
     fn NtGetNextThread(process: HANDLE, last: HANDLE, access: u32, attributes: u32, flags: u32, next: *mut HANDLE) -> i32;
 }
 
+#[cfg(windows)]
 const NO_MORE: i32 = 0x8000_001A_u32 as i32;
 
+#[cfg(windows)]
 #[repr(C, align(16))]
 struct Registers(CONTEXT);
 
+#[cfg(windows)]
 struct Thread {
     handle: HANDLE,
     id: u32,
@@ -655,8 +711,10 @@ struct Thread {
     me: bool,
 }
 
+#[cfg(windows)]
 struct Stopped(Vec<Thread>);
 
+#[cfg(windows)]
 impl Stopped {
     const MOST: usize = 4096;
 
@@ -723,8 +781,10 @@ impl Stopped {
     }
 }
 
+#[cfg(windows)]
 const UNKNOWN: usize = usize::MAX;
 
+#[cfg(windows)]
 fn on_stack(top: usize, find: impl Fn(usize) -> Option<usize>) -> Option<usize> {
     const MOST: usize = 1 << 20;
     // SAFETY: a question about an address, and checked copies of our own process's memory into our own.
@@ -749,6 +809,7 @@ fn on_stack(top: usize, find: impl Fn(usize) -> Option<usize>) -> Option<usize> 
     None
 }
 
+#[cfg(windows)]
 fn comes_back(code: &[u8]) -> bool {
     (0..code.len()).any(|i| {
         let long = match (code[i], code.get(i + 1)) {
@@ -773,6 +834,7 @@ fn holds(at: usize, code: &[u8]) -> bool {
         && now[..code.len()] == *code
 }
 
+#[cfg(windows)]
 impl Drop for Stopped {
     fn drop(&mut self) {
         for t in self.0.iter().rev() {
@@ -787,6 +849,7 @@ impl Drop for Stopped {
     }
 }
 
+#[cfg(windows)]
 fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>) -> Result<Vec<bool>, &'static str> {
     let over: Vec<Vec<u8>> = places
         .iter()
@@ -843,6 +906,7 @@ fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>)
     Err("the game kept running that code")
 }
 
+#[cfg(windows)]
 fn works() -> &'static (Result<(), &'static str>, bool) {
     static WORKS: OnceLock<(Result<(), &'static str>, bool)> = OnceLock::new();
     WORKS.get_or_init(|| {
@@ -856,6 +920,7 @@ fn works() -> &'static (Result<(), &'static str>, bool) {
     })
 }
 
+#[cfg(windows)]
 fn tried() -> Result<(), &'static str> {
     const WAS: [u8; 16] = [0xB8, 1, 0, 0, 0, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC];
     const NEW: [u8; 6] = [0xB8, 2, 0, 0, 0, 0xC3];
@@ -872,6 +937,7 @@ fn tried() -> Result<(), &'static str> {
     }
 }
 
+#[cfg(windows)]
 fn finds_back() -> bool {
     let code = vec![0x56, 0x48, 0x83, 0xEC, 0x50, 0x90, 0x48, 0x83, 0xC4, 0x50, 0x5E, 0xC3];
     let site = Site { at: 0, expect: &[], framed: code.len(), code, out: Vec::new() };

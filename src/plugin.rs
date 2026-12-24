@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+#[cfg(windows)]
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 
 use crate::ambience::Ambience;
@@ -34,7 +36,11 @@ use crate::weather::Weather;
 use crate::saves;
 use crate::story::Story;
 use crate::joinsave::{Loading, Step};
-use crate::link::{HOST_ID, Id, Link, Log, Order, Role, Seat, Status, parse_code};
+#[cfg(windows)]
+use crate::link::Link;
+use crate::link::{HOST_ID, Id, Log, Order, Role, Seat, Status, parse_code};
+#[cfg(target_os = "linux")]
+use crate::linux::remote::Link;
 use crate::others::Others;
 use crate::menu::{Act, Facts, Menu, items};
 use crate::motion::{Track, distance, wrap};
@@ -51,6 +57,7 @@ const STOPS_MS: f64 = 500.0;
 const SHARED_SAVE: &str = "shared-save.bin";
 const TRAFFIC_MS: f64 = 66.0;
 const CHECK_CARS: u32 = 130;
+#[cfg(windows)]
 const UNICODE_TEXT: u32 = 13;
 
 static KEYS: Mutex<VecDeque<Press>> = Mutex::new(VecDeque::new());
@@ -661,7 +668,13 @@ impl App {
                 let kept = status.code.as_deref().is_some_and(|c| crate::wine::keep_code(&self.dir, c));
                 self.say(match (done, kept) {
                     (true, false) => "Join code copied. Paste it to your friend",
+                    #[cfg(target_os = "linux")]
+                    (true, true) => "Join code copied. It is in my-code.txt too",
+                    #[cfg(target_os = "linux")]
+                    (false, true) => "Couldn't copy: the code is in your mods folder, .pengvin/data/duomp/my-code.txt",
+                    #[cfg(windows)]
                     (true, true) => "Join code copied. It is in mods/duomp/my-code.txt too",
+                    #[cfg(windows)]
                     (false, true) => "Couldn't copy: the join code is in mods/duomp/my-code.txt",
                     (false, false) => "Couldn't copy: try again",
                 });
@@ -3108,6 +3121,10 @@ fn name_tag(f: &State, me: [f32; 3]) {
     game::text(&tag, x, y, 0.32, 0xFFB3_D1FF, Align::Centre);
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux::clipboard::{get as clipboard, set as set_clipboard};
+
+#[cfg(windows)]
 fn clipboard() -> Option<String> {
     // SAFETY: the clipboard's text is read within its own size while it is open and locked.
     unsafe {
@@ -3127,6 +3144,7 @@ fn clipboard() -> Option<String> {
     }
 }
 
+#[cfg(windows)]
 fn set_clipboard(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // SAFETY: a fresh block of the text's size, filled before Windows takes it over.
@@ -3198,12 +3216,14 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
             game::held_calls();
             game::make_asked();
             spent::on(Part::Others);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             crate::exact::place_wanted();
             spent::on(Part::Cars);
             cars::place_wanted();
         }
         spent::end();
+        #[cfg(target_os = "linux")]
+        KEEPS.store(a.menu.open || a.chat.typing(), Relaxed);
     });
     if let Err(e) = catch_unwind(round) {
         let why = e.downcast_ref::<String>().map(String::as_str).or(e.downcast_ref::<&str>().copied()).unwrap_or("unknown");
@@ -3222,10 +3242,71 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
     }
 }
 
+/// Linux: gets everything ready as the mod is loaded, before any of the game runs. `dir` is for Duomp's own files.
+#[cfg(target_os = "linux")]
+pub fn begin(dir: PathBuf) {
+    let app = App::new(dir);
+    let log = app.log.clone();
+    let _ = game::LOG.set(log.clone());
+    if let Some(on) = crate::wine::line() {
+        log(&on);
+    }
+    if app.set.guards {
+        crate::patch::start(&log);
+    } else {
+        log("guards: switched off in online.ini");
+    }
+    *APP.lock().unwrap() = Some(app);
+}
+
+/// Linux: the game is there, on its script's thread.
+///
+/// # Safety
+/// `api` is a whole table that stays.
+#[cfg(target_os = "linux")]
+pub unsafe fn meet(api: *const Api) -> Result<(), String> {
+    // SAFETY: by the caller.
+    unsafe { game::start(api, on_tick, on_key) }
+}
+
+/// Linux: the round of a script that may own things, between Duomp's own rounds.
+#[cfg(target_os = "linux")]
+pub fn between() {
+    let Ok(mut app) = APP.try_lock() else { return };
+    let Some(a) = app.as_mut() else { return };
+    // SAFETY: a plain question.
+    game::ROUNDS.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Relaxed);
+    let now = a.now();
+    if crate::world::physics_at_work() || a.pause.on(now) {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !a.bin.is_empty() {
+            a.bin.empty(now);
+        }
+        game::make_asked();
+    }));
+}
+
+/// Linux: whether the menu or the chat has the keyboard, so that the game doesn't get the keys too.
+#[cfg(target_os = "linux")]
+static KEEPS: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+pub fn keeps_keys() -> bool {
+    KEEPS.load(Relaxed)
+}
+
+#[cfg(target_os = "linux")]
+pub fn end() {
+    let old = APP.try_lock().ok().and_then(|mut a| a.take());
+    drop(old);
+}
+
 /// Called by the script hook once it has loaded this file. Nonzero means "leave me out".
 ///
 /// # Safety
 /// `api` is the script hook's function table.
+#[cfg(windows)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn shvi_plugin_load(api: *const Api) -> i32 {
     let Some(dir) = crate::boot::this_file().and_then(|f| f.ancestors().nth(3).map(Path::to_path_buf)) else { return -1 };

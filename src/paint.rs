@@ -86,7 +86,7 @@ pub struct Copied {
 }
 
 pub fn kit_and_preset(car: Entity) -> Option<(u32, u32)> {
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     {
         static BASE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
         let base = (*BASE.get_or_init(|| {
@@ -98,7 +98,7 @@ pub fn kit_and_preset(car: Entity) -> Option<(u32, u32)> {
         let r = game::watched("a car's parts", || unsafe { paint_kit(base, &car, out.as_mut_ptr()) }, |r| *r >= 0);
         (r == Some(1)).then_some((out[0], out[1]))
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     {
         let _ = car;
         None
@@ -173,6 +173,8 @@ pub(crate) trait Shop {
     }
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux::c::{paint_change, paint_check, paint_kit, paint_read};
 #[cfg(target_env = "msvc")]
 unsafe extern "C" {
     fn paint_check(base: usize) -> i32;
@@ -181,14 +183,14 @@ unsafe extern "C" {
     fn paint_change(base: usize, who: &Entity, commands: &game::ClothingCommands, item: u32, remove: i32) -> i32;
 }
 
-#[cfg_attr(not(target_env = "msvc"), allow(dead_code))]
+#[cfg_attr(not(any(target_env = "msvc", target_os = "linux")), allow(dead_code))]
 struct Real {
     base: usize,
     commands: game::ClothingCommands,
 }
 
 impl Real {
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     fn open() -> Result<Real, Doubt> {
         let Some((base, 0x0B06_D000)) = crate::boot::game() else { return Err("this is not the game version it was made for") };
         // SAFETY: boot checked the build and that it is mapped; this compares the bytes of what is used.
@@ -201,7 +203,7 @@ impl Real {
         let commands = game::commands(FIT, REMOVE).ok_or("the script hook doesn't hand over the functions that fit parts")?;
         Ok(Real { base: base as usize, commands })
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     fn open() -> Result<Real, Doubt> {
         Err("not built for this")
     }
@@ -221,7 +223,7 @@ pub struct Likeness {
 }
 
 impl Shop for Real {
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     fn fitted(&self, car: Entity) -> Result<Option<Vec<(u32, u32)>>, Doubt> {
         let mut pairs = [[0u32; 2]; READ];
         // SAFETY: the C side keeps to this many pairs and keeps no pointer.
@@ -232,18 +234,18 @@ impl Shop for Real {
             _ => Err("a car's parts could not be read"),
         }
     }
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     fn change(&self, car: Entity, item: u32, remove: bool) -> Result<bool, Doubt> {
         // The hook hides a failed command: it says 1 all the same.
         // SAFETY: on the script thread, for a car this mod made that still exists.
         let r = game::watched("car part", || unsafe { paint_change(self.base, &car, &self.commands, item, remove.into()) }, |_| false);
         r.filter(|r| *r >= 0).map(|r| r > 0).ok_or("fitting a part to a car failed")
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     fn fitted(&self, _: Entity) -> Result<Option<Vec<(u32, u32)>>, Doubt> {
         Ok(None)
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     fn change(&self, _: Entity, _: u32, _: bool) -> Result<bool, Doubt> {
         Err("not built for this")
     }

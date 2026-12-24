@@ -1,0 +1,25 @@
+name: Pengvin build
+on:
+  push:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-22.04 # an older glibc, so it runs on more systems
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: linux-
+      - name: Build
+        run: cargo build --release --lib --bin duomp-net 2>&1 | tee build.txt; exit ${PIPESTATUS[0]}
+      - name: Test
+        run: cargo test --release --lib --bin duomp-net -p duomp -p duomp-win 2>&1 | tail -150; exit ${PIPESTATUS[0]}

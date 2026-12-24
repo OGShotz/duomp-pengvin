@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#ifndef GAME
+#define GAME // Called as the game calls: on Windows as everything does.
+#endif
 
 typedef uint8_t byte_t;
 typedef uint32_t U;
@@ -15,11 +18,11 @@ typedef struct {
     const Q *(*call)(void);
     Q wear, remove;
 } Commands;
-typedef byte_t *(*Resolve)(const Ref *);
-typedef byte_t *(*Meta)(U);
-typedef byte_t *(*Build)(byte_t *, U, U, U);
-typedef byte_t (*Ready)(const byte_t *);
-typedef void *(*Load)(byte_t *, const byte_t *, U, const float *, void *, void *);
+typedef byte_t *(GAME *Resolve)(const Ref *);
+typedef byte_t *(GAME *Meta)(U);
+typedef byte_t *(GAME *Build)(byte_t *, U, U, U);
+typedef byte_t (GAME *Ready)(const byte_t *);
+typedef void *(GAME *Load)(byte_t *, const byte_t *, U, const float *, void *, void *);
 
 #define MATCH(offset, bytes) (memcmp(base + (offset), bytes, sizeof(bytes)-1) == 0)
 int wardrobe_check(byte_t *base) {
@@ -70,8 +73,8 @@ int wardrobe_read(byte_t *base, const Ref *who, Q *items, U capacity) {
 
 // Request the donor model's look zero without creating or changing any ped.
 // ABI from ACDevkit/Kerosene src/looks.cpp. Only called with Untested extras on.
-typedef Q (*FindModel)(Q, U *, byte_t);
-typedef byte_t *(*FirstLook)(byte_t *, U, U);
+typedef Q (GAME *FindModel)(Q, U *, byte_t);
+typedef byte_t *(GAME *FirstLook)(byte_t *, U, U);
 static int request_kit(byte_t *base, Q model) {
     if (!MATCH(0xBF810, "\x56\x57\x55\x53\x48\x85\xc9\x74\x4b\x44\x8b\x15")
         || !MATCH(0x5B56080, "\x56\x57\x55\x53\x48\x83\xec\x28\x48\x89\xce\xc7\x41\x08\x00\x00\x03\xff")) return 0;
