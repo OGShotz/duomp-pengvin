@@ -7,7 +7,7 @@ publish = false
 description = "Two-player online: join by code, no port forwarding"
 
 [workspace]
-members = ["pengvin/win", "pengvin/pengvin-mod"]
+members = ["pengvin/win", "pengvin/pengvin-mod", "pengvin/tester"]
 default-members = ["."]
 
 [lib]
