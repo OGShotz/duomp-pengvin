@@ -27,8 +27,23 @@ jobs:
         run: cargo build --release --lib --bin duomp-net 2>&1 | tee build.txt; exit ${PIPESTATUS[0]}
       - name: Test
         run: cargo test --release --lib --bin duomp-net -p duomp -p duomp-win 2>&1 | tail -150; exit ${PIPESTATUS[0]}
+      - name: Pack
+        run: |
+          mkdir -p out/duomp
+          cp target/release/libduomp.so target/release/duomp-net pengvin/package/mod.toml README.md LICENSE CREDITS.md out/duomp/
+          cp -r pengvin/package/licenses out/duomp/
+          strip --strip-debug out/duomp/libduomp.so out/duomp/duomp-net
+          chmod 755 out/duomp/duomp-net
+          nm -D --defined-only out/duomp/libduomp.so | grep -w pengvin_mod_entry
+          tar -C out --owner=0 --group=0 -czf duomp-pengvin-0.4.7.tar.gz duomp
+          sha256sum duomp-pengvin-0.4.7.tar.gz | tee duomp-pengvin-0.4.7.tar.gz.sha256; tar -tzvf duomp-pengvin-0.4.7.tar.gz
+          objdump -T out/duomp/libduomp.so out/duomp/duomp-net | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duomp-pengvin
+          path: duomp-pengvin-0.4.7.tar.gz*
       - name: Try the finished mod in a pretend game, two players over the internet
         run: |
-          mkdir -p out/duomp && cp target/release/libduomp.so target/release/duomp-net out/duomp/
           cargo build --release -p tester 2>&1 | tail -30
-          timeout 300 target/release/tester out/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}
+          rm -rf try && mkdir try && tar -C try -xzf duomp-pengvin-0.4.7.tar.gz
+          timeout 300 target/release/tester try/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}

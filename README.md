@@ -1,149 +1,97 @@
-# Duomp
+# Duomp for Pengvin (Linux)
 
-![Duomp](images/banner.png)
+[Duomp](https://github.com/Brody987/duomp) lets you play GTA VI with friends, up to 6 in one game. The original is a Windows mod. This is version **0.4.7** (its test build) changed to run as a native mod in **Pengvin on Linux**.
 
-Play GTA 6 with a friend. Same world, both on your own PCs. You send them a code, they join, that's it. No port forwarding.
-Up to 6 people fit in one game.
+Someone on Linux with this and someone on Windows with Duomp 0.4.7 are meant to play together: both send the same messages.
 
-It's still a test version so expect bugs and the odd freeze. **Copy your story save before you use it.**
+> **Early test version.** It has been built and tried on Linux with a pretend game: two copies found each other over the internet, saw each other and chatted. **It has not been tried in the real game yet.** Expect bugs and crashes, and copy your saves first.
 
-| Download | What you get |
-| --- | --- |
-| **[Duomp Launcher (auto download)](https://github.com/Brody987/duomp/releases/latest/download/DuompLauncher.exe)** | Easiest. One exe that finds your port, installs Duomp, keeps it updated and has a Play button |
-| [Duomp.zip](https://github.com/Brody987/duomp/releases/latest/download/Duomp.zip) | Install by hand once, then it updates itself when the game starts |
-| [Duomp-manual.zip (no auto download)](https://github.com/Brody987/duomp/releases/latest/download/Duomp-manual.zip) | Install by hand, and it never downloads anything. You get every new version yourself |
+## What you need
 
-[All versions and patch notes](https://github.com/Brody987/duomp/releases)
+- **Pengvin 0.3.0 or newer, the native Linux version** (its mod interface has to be 1.4). If you run Windows VODKA or LARP through Proton instead, you want the [original Duomp](https://github.com/Brody987/duomp/releases/tag/v0.4.7-test), not this.
+- GTA VI version **1.0.2.1**, already working in Pengvin
+- Everyone on Duomp **0.4.7**. Older versions can join, but share less
+- A 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04, Fedora 36, current Arch or SteamOS, or later)
+- For copying the join code: `wl-clipboard` on Wayland, or `xclip` on X11. Without them it works through a file, see below
 
-Windows might warn you about the launcher the first time, because I haven't paid for a certificate. If you'd rather not run an exe, take a zip.
+## Install
 
-Anyone can download it and play. If you want something changed, open an issue or a pull request and I'll have a look. Nothing goes in unless I say yes.
+1. **Copy your saves** somewhere safe.
+2. Close the game.
+3. Download `duomp-pengvin-0.4.7.tar.gz` from [Releases](../../releases).
+4. Open the **Pengvin Launcher → Mods**. It shows your mods folder. If there's none yet, pick one there, for example `~/pengvin-mods`.
+5. Unpack the download into that folder:
 
-## What you both need
+   ```sh
+   tar -xzf ~/Downloads/duomp-pengvin-0.4.7.tar.gz -C ~/pengvin-mods
+   ```
 
-- Your own copy of the game (Xbox build 1.0.2.1) already running on a PC port. I use VODKA 0.8.1, the others are below
-- The same version of this mod. 0.3.6 to 0.4.6 can still join 0.4.7, but update if you can: most of the fixes need everyone on it
+   You should now have `~/pengvin-mods/duomp/mod.toml`, with `libduomp.so` and `duomp-net` beside it.
+6. Back in **Mods**, switch **Duomp** on. New mods start switched off.
+7. Start the game and load your save. After a few seconds a message says **F6 opens the menu**.
 
-## Playing on different ports
+To update, close the game and unpack the new version over the old one. To remove it, delete the `duomp` folder.
 
-You and your friend don't have to be on the same port. **Everything except VODKA is unconfirmed and still being tested.** I only play on VODKA, so I haven't run it on the others myself.
+## Play
 
-| Port | Status | Where the mod goes |
-| --- | --- | --- |
-| VODKA | Works, it's what I use | `mods` next to `vodka.exe` |
-| LarpCity | Unconfirmed, testing | `mods` next to the `bin` folder (or next to `larp.exe`) |
-| VIctory-NVIDIA | Unconfirmed, testing | `%LOCALAPPDATA%\victory\mods` |
-| Darner | Unconfirmed, testing | `%LOCALAPPDATA%\darner\mods`, and put `DARNER_MODS=1` in `darner-settings.txt` |
-| larp-amd | Unconfirmed, testing | `mods` next to the `bin` folder |
-| foxhound | Unconfirmed, testing | `%LOCALAPPDATA%\victory\mods` |
-| VIctory Bogdy | Unconfirmed, testing | probably `%LOCALAPPDATA%\victory\mods` |
-| VODKA RDNA | Unconfirmed, testing | `mods` next to `vodka.exe` |
+**F6** opens the menu, the arrow keys move and Enter picks.
 
-- Your friend needs the same game build (1.0.2.1), and 0.2.55 or newer if they're on VIctory, Darner or foxhound.
-- On VIctory, Darner and foxhound the host's save doesn't get shared, so you each stay in your own story save. The mod doesn't touch your saves there.
-- Some ports already use F2, F3 or F6 for their own things. `quick_keys=0` in `mods\duomp\online.ini` turns F2 and F3 off.
+| | |
+|---|---|
+| **Host** | Create game, then Copy join code. Send the code to your friend privately: anyone with it can join |
+| **Join** | Copy the whole code, then Join with copied code |
+| **Chat** | Enter |
+| **Go to your friend** | F3 twice, or Teleport to friend in the menu |
+| **Mark a spot** | F2 |
+| **Same car paint and tuning** | Off at first. The host turns it on in the menu, and it counts for everyone |
 
-Tried one? [Tell me if it worked](https://github.com/Brody987/duomp/issues/new/choose) and which port you were both on.
+**If the clipboard doesn't work**, use the files in `<your mods folder>/.pengvin/data/duomp/`:
 
-## How to install or update
+- Hosting: after Copy join code, your code is in `my-code.txt`
+- Joining: save your friend's code as `friend-code.txt`, then choose Join with copied code
 
-**With the launcher:** close the game, open `DuompLauncher.exe`, press Install, then Play. That's it.
+## What's different from Windows
 
-**By hand:**
+- **Saves aren't shared.** Everyone stays in their own story save, and the mod never touches yours.
+- **It doesn't update itself.**
+- "World keeps going behind the map" (`run_in_menus`) does nothing here.
+- When you lose the police, the search ends the way the game ends it, not at once.
+- About a dozen of the original's crash guards are left out, because they need something only Windows has. The log says which.
+- The chat types as a US keyboard.
+- F3 also changes Pengvin's own performance overlay. `quick_keys=0` in `online.ini` turns off Duomp's F2 and F3; the menu can still teleport you.
+- **It writes a log**, on your PC only: `<your mods folder>/.pengvin/logs/duomp.log`. The original doesn't, but this one is new and needs it to find bugs.
 
-These steps are for VODKA. On another port, use the folder from the table.
+## When something goes wrong
 
-1. Close the game and unzip the download.
-2. Press Windows+R, paste `%LOCALAPPDATA%\VODKA` and hit Enter.
-3. Open the `mods` folder in there (make one if it's not there).
-4. Copy both things from the zip's `mods` folder into it: `duomp.dll` and the `duomp` folder. Say yes if it asks to replace.
-5. Start the game like normal and load in.
+| | |
+|---|---|
+| Duomp isn't in the Mods list | The folder has to be `<mods folder>/duomp/mod.toml`, not one folder deeper |
+| "needs a newer Pengvin" | Update Pengvin to 0.3.0 or newer |
+| F6 does nothing | Look in `duomp.log`. The last lines say why it didn't start |
+| "Pengvin doesn't let Duomp on the internet" | `mod.toml` has to have the line `network = true` |
+| The game won't start any more | Switch Duomp off in Mods. Or put `crash_guards=0` in `.pengvin/data/duomp/online.ini` and try again |
 
-Only keep one copy of the mod in there. If you've got an older one with a different name, delete its `.dll` and folder first.
+Send `duomp.log` and say what you were doing right before. **Never post your join code or `host-identity.bin`.** Please don't report bugs of this version to the makers of Duomp or Pengvin: neither made it.
 
-## How to play
+## How it works
 
-- **F6** opens the menu.
-- Hosting: **Create game**, then **Copy join code**, and send it to your friend privately. Anyone with the code can join you, so don't post it.
-- **New join code** makes a new one while you play, and the old one stops working. Everyone who's in stays in.
-- **Kick** (when you're hosting) throws someone out and changes the code too, so they can't come back with the old one. Both need Enter twice.
-- Joining: copy the whole code, then **Join with copied code**.
-- **Enter** opens the chat.
-- **F2** marks a spot you both can see.
-- **F3** twice takes you to your friend. It loads the place first, then puts you there. If they're driving it puts you in their car.
-- **Start a race** in the menu does three laps for everyone in the game. You each get your own car, all the same model.
+Pengvin cuts the game off from the internet. So the part that talks to your friends is a small program of its own, `duomp-net`, which the mod starts through Pengvin's own mod interface. It ends when the game does. As in the original it goes straight between your PCs, encrypted, or through a public [iroh](https://github.com/n0-computer/iroh) relay if that can't work.
 
-When you join, you go into the host's story. Their save gets sent over, you restart the game and load it. Your own saves get
-backed up first, and **Put my own saves back** in F6 brings them back.
+What was added for Linux is in [`src/linux`](src/linux), [`src/wire.rs`](src/wire.rs), [`src/bin/duomp-net.rs`](src/bin/duomp-net.rs) and [`pengvin`](pengvin). To build it yourself on Linux, with Rust and a C compiler:
 
-## What works and what doesn't
+```sh
+cargo build --release --lib --bin duomp-net
+```
 
-**Works**
+Then put `target/release/libduomp.so`, `target/release/duomp-net` and `pengvin/package/mod.toml` in one folder called `duomp`.
 
-- Walking, driving and riding together, with the same traffic, street people, weather and time
-- Guns, health, chat, clothes, car lights and indicators. PvP if the host turns it on
-- Police: you both get the higher number of stars. Don't want them? The host turns on **No police or attackers** in F6
-- Races for up to 6
-- Friends' boats follow along properly, and boats parked at the docks are left alone
-- New in 0.4.7, and only tried with pretend players so far: with 3 to 6 of you everything is shared between everyone, not just the host and the first friend. Everybody sees everybody in their seat, in cars with 4, 6 or more seats. If the driver leaves the game the car stays for whoever is still in it, and in the air somebody else gets the controls. Everyone in the car has the same waypoint
-- Also new in 0.4.7: gates and doors a mission script keeps shut open for both, car paint and tuning (if it's on) changes while your friend sits in the car too, and if somebody can't be shown the chat tells you why
-- New in 0.4.6, not tried much yet: shop doors, garage doors and gates one of you opens are open for both, getting in as a passenger takes one press, a pause doesn't leave the passenger behind in a second car or helicopter, and people your friend kills are dead for both
-- New in 0.4.5, not tried much yet: the host's settings in F6 count for everyone. You get your own back when you leave
-- New in 0.4.4, not tried much yet: the map, the menu and dying don't disconnect you from each other, boats and aircraft you've used stay visible when they're empty, police helicopters and boats are shared, and knocking each other over shows for both
-- New in 0.4.1, not tried much yet: you see each other's punches and kicks when they're aimed at you or street people
-- New in 0.4.0, not tried much yet: helicopters and planes follow the pilot, trailers come along behind a friend's lorry, and motorbikes and bicycles stay upright. Trains and street helicopters are separate in each game
-- Since 0.3.7: street people wear the same clothes for both of you, and police cars and taxis look like police cars and taxis for both of you
+## Credits and licence
 
-Someone on 0.4.6 or older still works like before when there are more than two of you: only the host and the first friend share everything, the others are a name tag when they're in a car.
+GPL-3.0-or-later, like the original. All of this is built on other people's work:
 
-**In there but off, because I haven't tried them enough**
+- **[Duomp](https://github.com/Brody987/duomp)** by Brody987: the mod itself. [Its own readme](README-DUOMP.md) and [credits](CREDITS.md)
+- **[PengVIn](https://github.com/bit-twins/PengVIn-for-RDNA1)**, GPL-3.0-or-later: its mod interface (`pengvin/pengvin-mod`, unchanged) and how its own mods make people and cars
+- **ScriptHook VI**, GPL-3.0, as built by [4PlayersCoop](https://github.com/vyksav/4PlayersCoop): what this replaces on Linux, and several of the game's places
+- **NativeDB**, CC BY 4.0: the names of the game's functions
 
-You can turn these on in `mods\duomp\online.ini` while the game is closed. Change the 0 to a 1, or add the line if it's not there. Only the host needs them, except the last one: that has to be on for each of you before you start the game.
-
-**Same car paint and tuning** is off too, but it has its own line in F6. The host turns it on and it counts for everyone.
-
-| Line | What it does |
-| --- | --- |
-| `share_load=1` | A body one of you carries hangs on their shoulder for both of you |
-| `share_things=1` | A bag, a snack or a drink one of you holds is in their hand for both of you |
-| `share_songs=1` | The same song on the car radio, not only the same station |
-| `share_scenes=1` | You see friends sit on the ground, smoke, dance and use the phone |
-| `run_in_menus=1` | The map and pause menu don't stop the game while a friend is in it. Not in missions |
-
-**Doesn't work yet**
-
-- Cash machines pulled out of walls only change for whoever did it
-- Planes with one seat only fit one of you
-- Missions, money, traffic lights, voice lines and hair aren't shared
-- Cars can have a different colour or different parts for your friend, unless the host turns on **Same car paint and tuning**
-- Bridges that open aren't shared
-- If your friend is more than 120 m away you only see them move, no guns or actions
-- Reloads, guns on your friend's back and taking cover are in, but I haven't confirmed them with a real friend
-
-## What it does with your stuff
-
-- **No logs.** It doesn't write any and doesn't send any, to me or anyone.
-- **No tracking, no accounts.**
-- **It updates itself.** When the game starts it asks this GitHub page for a newer version, and if there is one it installs it before the mod loads. It only takes updates signed by me. Don't want that? F6, Update by itself: Off, or take `Duomp-manual.zip`, which never looks or downloads.
-- **The launcher** only talks to this GitHub page, to get Duomp and show what's new. It doesn't need admin, and it only touches Duomp's own files in your mods folder.
-- The only thing going over the internet is the game you're playing together: where you are, cars, chat, clothes, and the
-  host's save when someone joins. It's encrypted and goes straight between your two PCs. If that can't work it goes through a
-  public [iroh](https://github.com/n0-computer/iroh) relay, still encrypted. That's the networking library I use, and its servers also help your PCs find each other.
-- `mods\duomp\host-identity.bin` is what your join code is made from. Never send it to anyone.
-- ScriptHook VI, which the mod needs, keeps its own little file on your PC (`mods\duomp\shvi\shvi.log`). It doesn't get sent anywhere.
-
-## Bugs and ideas
-
-- **Found a bug or got an idea?** [Open an issue](https://github.com/Brody987/duomp/issues/new/choose).
-- **Wrote some code?** Open a pull request. Source code only, no logging, and nothing goes in unless I say yes.
-
-## Credits
-
-Built with help from other open source mods, all listed in [CREDITS.md](CREDITS.md). Duomp is GPL-3.0-or-later.
-
-Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples
-
-## Building it yourself
-
-`cargo build --release` with Rust and the Visual C++ build tools on Windows. The result goes in twice, as
-`mods\duomp.dll` and `mods\duomp\shvi\plugins\duomp.asi`.
+This is an unofficial fan project. It isn't made or approved by any of them, or by Rockstar Games.
