@@ -186,13 +186,7 @@ impl App {
         let told = if self.hosting { None } else { self.track.latest().map(|_| self.together) };
         let others: Vec<(Id, [f32; 3])> = self.partner.zip(self.track.at(now).filter(|_| self.friend_here())).into_iter()
             .chain(self.mates.iter().filter_map(|(id, m)| Some((*id, m.track.at(now).filter(|_| now - m.heard_at < 4000.0)?)))).map(|(id, f)| (id, f.pos)).collect();
-        let was: Vec<Id> = others.iter().map(|o| o.0).filter(|id| self.sides.beside(*id)).collect();
-        self.sides.look(self.me_id, pos, others.iter().copied(), told);
-        for (id, _) in others {
-            if id != HOST_ID && self.sides.beside(id) && !was.contains(&id) {
-                self.fleet.stop_from(id);
-            }
-        }
+        self.sides.look(self.me_id, pos, others.into_iter(), told);
     }
 
     pub(super) fn who_waits(&self) -> u8 {
@@ -284,6 +278,7 @@ impl App {
         for m in self.mates.values_mut() {
             if let Some(ms) = slept {
                 m.heard_at += ms;
+                m.friend_car.slept(ms);
             }
         }
         for id in self.mate_ids() {

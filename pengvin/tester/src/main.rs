@@ -445,7 +445,8 @@ mod linux {
         let code = room.join("host/my-code.txt");
         let game = Loaded::new(own, &data);
         game.until("the mod runs", 10, || logged("Duomp ready"));
-        assert!(logged("the way out of framed code is found"), "guards with a frame can be put in");
+        // A build that writes no log can't say so.
+        assert!(std::env::var_os("TESTER_NO_LOG").is_some() || logged("the way out of framed code is found"), "guards with a frame can be put in");
         assert!(!game.key(0x75), "F6 itself goes to the game too: the menu was shut");
         game.until("the menu is there", 5, || shown("DUOMP") && shown("Create game"));
         if who == "host" {
@@ -472,7 +473,7 @@ mod linux {
             let mine = if who == "host" { [100.0f32, 200.0] } else { [104.0, 203.0] };
             game.until("the friend walks around this player", 60, || PLACES.lock().unwrap().get(&made).is_some_and(|p| (p[0] - mine[0]).abs() < 8.0 && (p[1] - mine[1]).abs() < 8.0));
             game.frames(1200);
-            assert!(!logged("stopped by an error"), "the mod stopped itself");
+            assert!(!logged("stopped by an error") && !shown("stopped because of an error"), "the mod stopped itself");
             unsafe { game.0.shutdown.unwrap()(0) };
             println!("TESTER {who}: all good with the Windows version");
             return;
@@ -500,7 +501,7 @@ mod linux {
         println!("TESTER {who}: a frame costs {:?} in the middle, {:?} at most, with {} of the game's functions called", costs[90], costs[179], (calls() - before) / 180);
         assert!(costs[90] < Duration::from_millis(2), "that is too much for a frame");
         game.frames(60);
-        assert!(!logged("stopped by an error"), "the mod stopped itself");
+        assert!(!logged("stopped by an error") && !shown("stopped because of an error"), "the mod stopped itself");
         fs::write(room.join(format!("{who}.done")), "").unwrap();
         let other = room.join(if who == "host" { "friend.done" } else { "host.done" });
         game.until("the other is done too", 60, || other.exists());

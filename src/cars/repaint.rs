@@ -9,6 +9,8 @@ const TRIES: u8 = 3;
 const NEAR: f32 = 120.0;
 const BEHIND: f32 = 400.0;
 const VEIL_MS: f64 = 2000.0;
+const CROWDED_MS: f64 = 1500.0;
+const CLEAR: f32 = 5.0;
 const ASK_MS: f64 = 200.0;
 const STOOD_MS: f64 = 600.0;
 const RESTS_MS: f64 = 2500.0;
@@ -25,6 +27,8 @@ struct Spare {
 pub(super) struct Repaint {
     spare: Option<Spare>,
     veil: Option<f64>,
+    at: Option<([f32; 3], [f32; 3])>,
+    pub(super) taken: Option<Entity>,
     known: Option<u64>,
     fitted: bool,
     next: f64,
@@ -85,33 +89,75 @@ impl Repaint {
 }
 
 impl FriendCar {
-    pub(super) fn behind_the_veil(&mut self, now: f64, e: Entity, stands: bool) -> bool {
+    pub(super) fn behind_the_veil(&mut self, now: f64, e: Entity, ride: &Ride, stands: bool) -> bool {
         let r = &mut self.repaint;
-        let Some(since) = r.veil else {
-            if stands || !self.ours || self.wheels.fresh.is_none() || r.known != Some(self.wheels.model) || !ready(e) || !self.wheels.rested(now, e) {
+        r.at = Some((ride.pos, ride.rot));
+        if r.veil.is_none() {
+            if stands || !self.ours || self.borrowed.is_some() || self.wheels.fresh.is_none() || r.known != Some(self.wheels.model) || !ready(e) || !self.wheels.rested(now, e) {
                 return false;
             }
             game::put_away(e, true);
             (r.veil, r.fitted) = (Some(now), false);
             return true;
-        };
-        if !r.fitted && now - since < VEIL_MS || crate::paint::busy(e) || !ready(e) {
-            return true;
         }
-        game::note(&format!("repaint: a new copy is seen after {:.0} ms, like theirs: {}", now - since, r.fitted));
-        self.unveil(now);
-        false
+        !self.unveiled(now)
     }
 
-    fn unveil(&mut self, now: f64) {
-        if self.repaint.veil.take().is_some() && let Some(e) = self.entity().filter(|e| game::alive(*e)) {
-            game::put_away(e, false);
-            self.wheels.fresh = Some(now);
+    fn unveiled(&mut self, now: f64) -> bool {
+        let Some(since) = self.repaint.veil else { return true };
+        let Some(e) = self.entity().filter(|e| game::alive(*e)) else {
+            self.repaint.veil = None;
+            return true;
+        };
+        let r = &self.repaint;
+        if !r.fitted && r.known.is_some() && now - since < VEIL_MS || crate::paint::busy(e) || !ready(e) {
+            return false;
+        }
+        let hit = game::collided(e) && !game::asleep(e);
+        if hit && now - since < VEIL_MS + 2.0 * CROWDED_MS {
+            return false;
+        }
+        let from = game::position(e);
+        let (to, rot) = r.at.unwrap_or((from, game::rotation(e)));
+        places::look();
+        let late = now - since >= VEIL_MS + CROWDED_MS;
+        let reach = if late { STANDING } else { CLEAR };
+        let clear = |at: [f32; 3]| !places::crowded(e, &[at], reach) && game::player().is_none_or(|p| distance(game::position(p), at) >= CLEAR);
+        if !clear(to) && !late {
+            return false;
+        }
+        if !clear(to) && self.ridden.is_none_or(|r| now - r.0 > 200.0) {
+            self.leave();
+            return true;
+        }
+        if !hit && (clear(to) || !clear(from)) {
+            if distance(from, to) > 0.05 {
+                game::place(e, to);
+            }
+            if spin_needed(game::rotation(e), rot) {
+                game::rotate(e, rot);
+            }
+        }
+        game::note(&format!("repaint: a new copy is seen after {:.0} ms, like theirs: {}", now - since, r.fitted));
+        self.repaint.veil = None;
+        game::put_away(e, false);
+        self.wheels.fresh = Some(now);
+        true
+    }
+
+    pub(super) fn look_behind_the_veil(&mut self, now: f64, mine: Option<(Entity, i32)>) {
+        if self.repaint.veiled() && self.ridden.is_none_or(|r| now - r.0 > 200.0) {
+            self.repaint.known = None;
+            if self.unveiled(now) {
+                self.wheels.fresh = None;
+            }
+        }
+        if let Some(e) = self.entity().filter(|e| !self.ours && mine == Some((*e, DRIVER))) {
+            self.repaint.taken = Some(e);
         }
     }
 
     pub fn as_it_is(&mut self) {
-        self.unveil(0.0);
         (self.repaint.known, self.repaint.fitted) = (None, false);
         if self.repaint.drop_spare() {
             self.repaint.say("no longer wanted");
@@ -120,7 +166,7 @@ impl FriendCar {
     }
 
     pub fn repaint(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, ride: Option<&Ride>, figure: Option<Entity>, known: Option<u64>, like: &dyn Fn(Entity) -> Option<Likeness>) {
-        let Some(r) = ride.filter(|r| !r.yours && i32::from(r.seat) == DRIVER) else { return self.as_it_is() };
+        let Some(r) = ride.filter(|r| !r.yours && i32::from(r.seat) == DRIVER && self.borrowed.is_none()) else { return self.as_it_is() };
         self.repaint.known = known;
         let old = self.entity().filter(|e| self.ours && game::alive(*e) && self.wheels.model == r.model);
         let is = old.and_then(like);
@@ -550,6 +596,97 @@ mod tests {
     }
 
     #[test]
+    fn a_new_one_is_never_solid_in_the_way_of_a_player_who_follows() {
+        let _game = pretend::start();
+        for (gap, off_at) in [(20.0, None), (30.0, None), (45.0, None), (30.0, Some(700.0)), (30.0, Some(1000.0))] {
+            let mut s = Scene::new(Works::default());
+            s.kind = Some(3);
+            let r = s.ride.as_mut().unwrap();
+            (r.pos, r.vel) = ([0.0, 0.0, 0.0], [0.0, 25.0, 0.0]);
+            s.car.wheels.model = KIND + 1;
+            let me = pretend::with(|w| w.me);
+            let mut seen = 0;
+            for i in 0..250 {
+                let y = s.ride.as_ref().unwrap().pos[1] - gap;
+                pretend::with(|w| w.all.get_mut(&me).unwrap().pos = [0.0, y, 0.0]);
+                s.on = off_at.is_none_or(|t| f64::from(i) * 16.0 < t);
+                s.frame();
+                let there = s.cars().into_iter().filter(|e| !thing(*e).hollow && thing(*e).pos[2] < 5.0).collect::<Vec<_>>();
+                for e in there {
+                    let ahead = thing(e).pos[1] - thing(me).pos[1];
+                    assert!(ahead > 6.0, "{gap} m behind, off {off_at:?}, frame {i}: {ahead:.1} m, {}", s.at());
+                    seen += 1;
+                }
+            }
+            assert!(seen > 60 && !s.car.repaint.veiled(), "{seen}");
+            s.nothing_odd();
+            s.cars().into_iter().chain(s.body.entity).for_each(pretend::remove);
+        }
+    }
+
+    #[test]
+    fn one_they_leave_at_once_is_seen_where_they_parked_it() {
+        let _game = pretend::start();
+        for (after, beside) in [(300.0, false), (700.0, false), (1000.0, false), (700.0, true)] {
+            let mut s = Scene::new(Works::default());
+            s.kind = Some(3);
+            let r = s.ride.as_mut().unwrap();
+            (r.id, r.pos, r.vel) = (7, [60.0, 0.0, 0.0], [0.0, 12.0, 0.0]);
+            while !s.car.repaint.veiled() {
+                s.frame();
+                assert!(s.frames < 300, "{}", s.at());
+            }
+            s.run(after);
+            s.ride.as_mut().unwrap().vel = [0.0; 3];
+            s.run(50.0);
+            let at = s.ride.take().unwrap().pos;
+            let other = beside.then(|| pretend::add(Thing { car: true, model: KIND + 5, pos: [at[0] + 3.0, at[1], 0.0], ..Thing::default() }));
+            let mut fleet = Fleet::default();
+            for _ in 0..400 {
+                let now = pretend::time().expect("a game").1;
+                fleet.hear_from(0, crate::state::Traffic { time: now as u32, cars: vec![crate::state::Car { id: 7, model: KIND, pos: at, ..Default::default() }] }, now);
+                s.frame();
+                s.car.hand_back(now, &mut fleet);
+            }
+            let cars = s.cars().into_iter().filter(|c| Some(*c) != other).collect::<Vec<_>>();
+            let [car] = cars[..] else { panic!("{cars:?}") };
+            let t = thing(car);
+            assert!(!t.unseen && !t.hollow && !t.held && distance(t.pos, at) < 2.5, "after {after}: {:?} and theirs {at:?}, {}", t.pos, s.at());
+            assert!(fleet.has(car) && s.car.wheels.fresh.is_none() && !s.car.repaint.veiled());
+            s.nothing_odd();
+            s.cars().into_iter().chain(s.body.entity).for_each(pretend::remove);
+        }
+        let mut s = Scene::new(Works::default());
+        s.kind = Some(3);
+        let r = s.ride.as_mut().unwrap();
+        (r.pos, r.vel) = ([60.0, 0.0, 0.0], [0.0, 12.0, 0.0]);
+        while !s.car.repaint.veiled() {
+            s.frame();
+        }
+        let at = s.ride.take().unwrap().pos;
+        pretend::with(|w| w.all.get_mut(&w.me).unwrap().pos = [at[0] + 2.0, at[1], 0.0]);
+        s.run(5000.0);
+        assert!(s.cars().is_empty() && !s.car.repaint.veiled(), "{}", s.at());
+        s.nothing_odd();
+    }
+
+    #[test]
+    fn a_third_ones_car_keeps_its_paint_whoever_drives_it() {
+        let _game = pretend::start();
+        let mut s = Scene::new(Works::default());
+        s.kind = Some(3);
+        s.run(8000.0);
+        assert!(s.looks_like(3));
+        s.car.borrowed = Some(2);
+        s.kind = Some(4);
+        s.run(8000.0);
+        s.ride = None;
+        s.run(8000.0);
+        assert!(s.looks_like(3) && s.cars().len() == 1);
+        s.nothing_odd();
+    }
+
+    #[test]
     fn one_of_this_games_own_is_painted_once_they_are_out_of_it() {
         let _game = pretend::start();
         let mut s = Scene::new(Works::default());
@@ -560,6 +697,12 @@ mod tests {
         s.ride = None;
         s.run(8000.0);
         assert!(s.looks_like(3) && s.cars() == [own]);
+        s.mine = Some((own, DRIVER));
+        s.run(200.0);
+        s.works.cars.borrow_mut().insert(own, look(5).into_iter().map(|i| (i / 1000, i)).collect());
+        s.mine = None;
+        s.run(12_000.0);
+        assert!(s.looks_like(5));
         s.nothing_odd();
     }
 }

@@ -289,7 +289,7 @@ impl Body {
             let riding = f.flags & state::IN_VEHICLE != 0;
             let range = distance(f.pos, game::position(me));
             match () {
-                _ if range >= NEAR => None,
+                _ if range >= NEAR || riding && f.ride.is_none() => None,
                 _ if self.entity.is_some() && (!self.hidden || riding && seat.is_some()) => None,
                 _ if riding && seat.is_none() => Some("in a car this game doesn't show"),
                 _ if range >= reach(self.exact.is_some(), true) => Some("too far away to be shown"),
@@ -817,7 +817,10 @@ mod tests {
         let on_foot = State { model: 2000, pos: [5.0, 0.0, 0.0], health: 100, ..State::default() };
         let why = |b: &Body| b.why_unseen(pretend::time().unwrap().1);
         let mut b = Body { who: 3, ..Body::default() };
-        let rides = State { flags: state::IN_VEHICLE, ..on_foot.clone() };
+        let on_rails = State { flags: state::IN_VEHICLE, ..on_foot.clone() };
+        frames(&mut b, &on_rails, None, 20_000.0);
+        assert_eq!(why(&b), None, "nobody is shown in a train");
+        let rides = State { ride: Some(crate::state::Ride { model: 77, ..Default::default() }), ..on_rails };
         frames(&mut b, &rides, None, 5000.0);
         assert_eq!(why(&b), None, "not at once");
         frames(&mut b, &rides, None, 5000.0);

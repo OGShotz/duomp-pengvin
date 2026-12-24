@@ -22,7 +22,7 @@ Anyone can download it and play. If you want something changed, open an issue or
 ## What you both need
 
 - Your own copy of the game (Xbox build 1.0.2.1) already running on a PC port. I use VODKA 0.8.1, the others are below
-- The same version of this mod. 0.3.6 to 0.4.6 can still join 0.4.7, but update if you can: most of the fixes need everyone on it
+- The same version of this mod. 0.3.6 to 0.4.7 can still join 0.4.8, but update if you can: most of the fixes need everyone on it
 
 ## Playing on different ports
 
@@ -85,8 +85,8 @@ backed up first, and **Put my own saves back** in F6 brings them back.
 - Police: you both get the higher number of stars. Don't want them? The host turns on **No police or attackers** in F6
 - Races for up to 6
 - Friends' boats follow along properly, and boats parked at the docks are left alone
-- New in 0.4.7, and only tried with pretend players so far: with 3 to 6 of you everything is shared between everyone, not just the host and the first friend. Everybody sees everybody in their seat, in cars with 4, 6 or more seats. If the driver leaves the game the car stays for whoever is still in it, and in the air somebody else gets the controls. Everyone in the car has the same waypoint
-- Also new in 0.4.7: gates and doors a mission script keeps shut open for both, car paint and tuning (if it's on) changes while your friend sits in the car too, and if somebody can't be shown the chat tells you why
+- New in 0.4.8, and only tried with pretend players so far: with 3 to 6 of you everything is shared between everyone, not just the host and the first friend. Everybody sees everybody in their seat, in cars with 4, 6 or more seats. If the driver leaves the game the car stays for whoever is still in it, and in the air somebody else gets the controls. Everyone in the car has the same waypoint
+- Also new in 0.4.8: gates and doors a mission script keeps shut open for both, car paint and tuning (if it's on) changes while your friend sits in the car too, and if somebody can't be shown the chat tells you why
 - New in 0.4.6, not tried much yet: shop doors, garage doors and gates one of you opens are open for both, getting in as a passenger takes one press, a pause doesn't leave the passenger behind in a second car or helicopter, and people your friend kills are dead for both
 - New in 0.4.5, not tried much yet: the host's settings in F6 count for everyone. You get your own back when you leave
 - New in 0.4.4, not tried much yet: the map, the menu and dying don't disconnect you from each other, boats and aircraft you've used stay visible when they're empty, police helicopters and boats are shared, and knocking each other over shows for both

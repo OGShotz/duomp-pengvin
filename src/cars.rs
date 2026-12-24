@@ -682,7 +682,7 @@ impl FriendCar {
     pub fn copies(&self, now: f64) -> Vec<Copied> {
         let ridden = self.ridden.filter(|r| now - r.0 < 500.0 && !self.repaint.veiled());
         let copy = |car, stands, used| Copied { key: crate::paint::MINE, car, stands, used: used || self.ridden_by_others(now, car) };
-        let shown = self.entity().filter(|e| self.ours || ridden.is_none() && game::alive(*e) && !game::in_story(*e));
+        let shown = self.entity().filter(|e| self.borrowed.is_none() && self.repaint.taken != Some(*e)).filter(|e| self.ours || ridden.is_none() && game::alive(*e) && !game::in_story(*e));
         shown.map(|e| copy(e, ridden.is_none_or(|r| r.1), ridden.is_some())).into_iter()
             .chain(self.repaint.spare().map(|e| copy(e, true, false))).collect()
     }
@@ -710,6 +710,9 @@ impl FriendCar {
     }
 
     pub fn hand_back(&mut self, now: f64, fleet: &mut Fleet) {
+        if self.repaint.veiled() {
+            return;
+        }
         if self.entity().is_some_and(|e| self.ridden_by_others(now, e)) {
             return;
         }
@@ -729,6 +732,18 @@ impl FriendCar {
         if self.entity() != Some(e) {
             self.leave();
             (self.wheels, self.ours) = (Wheels { entity: Some(e), model, ..Wheels::default() }, ours);
+        }
+    }
+
+    pub fn was_really(&mut self, now: f64, real: Entity) {
+        let mine = |e: Entity| game::player().and_then(game::ride).is_some_and(|m| m.0 == e);
+        let same = |e: &Entity| *e != real && self.ours && self.ridden.is_some_and(|r| now - r.0 < 500.0) && !mine(*e) && !in_use(*e)
+            && game::alive(*e) && game::alive(real) && game::model(*e) == game::model(real) && distance(game::position(*e), game::position(real)) < 10.0;
+        if let Some(e) = self.entity().filter(same).filter(|e| !self.ridden_by_others(now, *e)) {
+            self.leave();
+            self.left_here(e);
+            self.repaint.throw(Some(e));
+            game::note("seats: they sat in another player's car all along, the copy goes");
         }
     }
 
@@ -789,10 +804,13 @@ impl FriendCar {
         let stands = distance(r.vel, [0.0; 3]) < 0.5;
         self.ridden = Some((now, stands));
         let e = self.entity()?;
-        if self.behind_the_veil(now, e, stands) {
+        if self.at_wheel {
+            self.repaint.taken = None;
+        }
+        if self.behind_the_veil(now, e, r, stands) {
             return None;
         }
-        if !self.wheels.settled(now, e, r.pos, r.rot) || crate::paint::busy(e) || stands && crate::paint::unfitted(e) {
+        if crate::paint::busy(e) || !self.wheels.settled(now, e, r.pos, r.rot) || stands && crate::paint::unfitted(e) {
             return None;
         }
         if air::no_use(e) || self.wrecked_here(now, e) {
@@ -920,6 +938,7 @@ impl FriendCar {
 
     pub fn tidy(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, gone: bool, bin: &mut Bin) {
         self.give_up(now, gone);
+        self.look_behind_the_veil(now, mine);
         self.repaint.empty(bin);
         let here = game::position(me);
         self.riders.retain(|r| now - r.2 < shared::RIDES_MS);

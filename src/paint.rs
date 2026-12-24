@@ -48,7 +48,7 @@ static HELD_BACK: Mutex<Vec<(Entity, [Option<Duration>; 2])>> = Mutex::new(Vec::
 fn clock() -> Duration {
     static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     #[cfg(test)]
-    if let Some((_, ms)) = game::pretend::time() { return Duration::from_secs_f64(ms / 1000.0) }
+    if let Some(ms) = game::pretend::time().map(|t| t.1) { return Duration::from_secs_f64(ms / 1000.0) }
     BEGAN.get_or_init(Instant::now).elapsed()
 }
 const FIRST: usize = 0;
@@ -392,7 +392,7 @@ impl Paint {
         })
     }
 
-    fn with_shop(&mut self, log: &Log, work: impl FnOnce(&mut Paint, &Real) -> Result<Vec<Vec<u8>>, Doubt>) -> Vec<Vec<u8>> {
+    fn with_shop(&mut self, log: &Log, work: impl FnOnce(&mut Paint, &dyn Shop) -> Result<Vec<Vec<u8>>, Doubt>) -> Vec<Vec<u8>> {
         if FAILED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Vec::new();
         }
@@ -413,13 +413,13 @@ impl Paint {
         }
     }
 
-    pub(crate) fn step(&mut self, now: f64, shop: &impl Shop, cars: &[(u16, Entity)], copies: &[Copied], log: &Log) -> Result<Vec<Vec<u8>>, Doubt> {
+    pub(crate) fn step(&mut self, now: f64, shop: &(impl Shop + ?Sized), cars: &[(u16, Entity)], copies: &[Copied], log: &Log) -> Result<Vec<Vec<u8>>, Doubt> {
         self.read(now, shop, cars)?;
         self.fit(now, shop, copies, log)?;
         Ok(self.outgoing(now))
     }
 
-    fn read(&mut self, now: f64, shop: &impl Shop, cars: &[(u16, Entity)]) -> Result<(), Doubt> {
+    fn read(&mut self, now: f64, shop: &(impl Shop + ?Sized), cars: &[(u16, Entity)]) -> Result<(), Doubt> {
         if now < self.read_at || !crate::turns::may(crate::turns::Job::Paint) {
             return Ok(());
         }
@@ -489,7 +489,7 @@ impl Paint {
         out
     }
 
-    fn fit(&mut self, now: f64, shop: &impl Shop, copies: &[Copied], log: &Log) -> Result<(), Doubt> {
+    fn fit(&mut self, now: f64, shop: &(impl Shop + ?Sized), copies: &[Copied], log: &Log) -> Result<(), Doubt> {
         let here: HashSet<Entity> = copies.iter().map(|c| c.car).collect();
         self.born.retain(|e, _| here.contains(e));
         self.fits.retain(|e, _| here.contains(e));

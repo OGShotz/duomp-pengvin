@@ -85,13 +85,13 @@ jobs:
           strip --strip-debug out/duomp/libduomp.so out/duomp/duomp-net
           chmod 755 out/duomp/duomp-net
           nm -D --defined-only out/duomp/libduomp.so | grep -w pengvin_mod_entry
-          tar -C out --owner=0 --group=0 -czf duomp-pengvin-0.4.7.tar.gz duomp
-          sha256sum duomp-pengvin-0.4.7.tar.gz | tee duomp-pengvin-0.4.7.tar.gz.sha256; tar -tzvf duomp-pengvin-0.4.7.tar.gz
+          tar -C out --owner=0 --group=0 -czf duomp-pengvin-0.4.8.tar.gz duomp
+          sha256sum duomp-pengvin-0.4.8.tar.gz | tee duomp-pengvin-0.4.8.tar.gz.sha256; tar -tzvf duomp-pengvin-0.4.8.tar.gz
           objdump -T out/duomp/libduomp.so out/duomp/duomp-net | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
       - uses: actions/upload-artifact@v4
         with:
           name: duomp-pengvin
-          path: duomp-pengvin-0.4.7.tar.gz*
+          path: duomp-pengvin-0.4.8.tar.gz*
       - uses: actions/upload-artifact@v4
         with:
           name: tester
@@ -99,7 +99,7 @@ jobs:
           retention-days: 3
       - name: Try the finished mod in a pretend game, two players over the internet
         run: |
-          rm -rf try && mkdir try && tar -C try -xzf duomp-pengvin-0.4.7.tar.gz
+          rm -rf try && mkdir try && tar -C try -xzf duomp-pengvin-0.4.8.tar.gz
           timeout 300 target/release/tester try/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}
       - name: Where a frame's time goes
         if: always()
@@ -127,7 +127,7 @@ jobs:
           merge-multiple: true
       - name: Host a game
         run: |
-          chmod +x tester; tar -xzf duomp-pengvin-0.4.7.tar.gz; mkdir -p hosting joining/host
+          chmod +x tester; tar -xzf duomp-pengvin-0.4.8.tar.gz; mkdir -p hosting joining/host
           TESTER_ALONE=1 nohup ./tester host duomp hosting > hosting.txt 2>&1 &
           for i in $(seq 60); do [ -s hosting/host/my-code.txt ] && break; sleep 1; done
           mkdir code; cp hosting/host/my-code.txt code/code.txt
@@ -156,18 +156,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6c91fd665c7b6a59f7c35f2dcb47d81a077bfe65 # Duomp 0.4.7 as its makers published it
+          ref: 69a26916f9a35285a2e4c6742f16854021b52a4b # Duomp 0.4.8 as its makers published it
       - uses: actions/cache/restore@v4
         with:
           path: target/release/duomp-bot.exe
-          key: windows-bot-6c91fd6
+          key: windows-bot-69a2691
       - name: Build
         run: "[ -f target/release/duomp-bot.exe ] || cargo build --release --bin duomp-bot 2>&1 | tail -5; ls -l target/release/duomp-bot.exe"
       - uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: target/release/duomp-bot.exe
-          key: windows-bot-6c91fd6
+          key: windows-bot-69a2691
       - name: Host a game
         run: |
           BOT_NAME=WindowsBot nohup target/release/duomp-bot.exe host own.bin > hosting.txt 2>&1 &

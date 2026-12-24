@@ -30,6 +30,10 @@ impl FriendCar {
         self.riders.iter().any(|r| r.1 == e && now - r.2 < RIDES_MS)
     }
 
+    pub fn slept(&mut self, ms: f64) {
+        self.riders.iter_mut().for_each(|r| r.2 += ms);
+    }
+
     fn driven(&self, now: f64) -> bool {
         self.at_wheel && self.ridden.is_some_and(|r| now - r.0 < DRIVES_MS)
     }
@@ -146,6 +150,9 @@ pub fn one_car<'a>(now: f64, who: Id, r: &Ride, own: &mut FriendCar, others: imp
         (own.wheels, own.ours, own.id, own.borrowed) = (Wheels::default(), false, 0, None);
     }
     if drives && !(c.entity() == Some(e) && c.driven(now)) {
+        if c.entity() == Some(e) && c.repaint.veiled() {
+            return Seated::Wait;
+        }
         own.take_from(now, who, c, e);
         own.borrowed = owner;
         return Seated::Own;
@@ -153,6 +160,7 @@ pub fn one_car<'a>(now: f64, who: Id, r: &Ride, own: &mut FriendCar, others: imp
     if drives {
         return Seated::Wait;
     }
+    own.was_really(now, e);
     if own.entity().is_some() || own.wheels.busy() {
         own.leave();
     }

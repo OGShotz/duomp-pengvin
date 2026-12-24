@@ -1,16 +1,16 @@
 # Duomp for Pengvin (Linux)
 
-[Duomp](https://github.com/Brody987/duomp) lets you play GTA VI with friends, up to 6 in one game. The original is a Windows mod. This is version **0.4.7** (its test build) changed to run as a native mod in **Pengvin on Linux**.
+[Duomp](https://github.com/Brody987/duomp) lets you play GTA VI with friends, up to 6 in one game. The original is a Windows mod. This is version **0.4.8** changed to run as a native mod in **Pengvin on Linux**.
 
-Someone on Linux with this and someone on Windows with Duomp 0.4.7 play in the same game: the codes, the connection and the messages are the same.
+Someone on Linux with this and someone on Windows with Duomp 0.4.8 play in the same game: the codes, the connection and the messages are the same.
 
 > **Early test version.** It has been built and tried on Linux with a pretend game: two copies found each other over the internet, saw each other, chatted and shared a story save. The networking has also been tried against the real, unchanged Windows version. **It has not been tried in the real game yet.** Expect bugs and crashes, and copy your saves first.
 
 ## What you need
 
-- **Pengvin 0.3.0 or newer, the native Linux version** (its mod interface has to be 1.4). If you run Windows VODKA or LARP through Proton instead, you want the [original Duomp](https://github.com/Brody987/duomp/releases/tag/v0.4.7-test), not this.
+- **Pengvin 0.3.0 or newer, the native Linux version** (its mod interface has to be 1.4). If you run Windows VODKA or LARP through Proton instead, you want the [original Duomp](https://github.com/Brody987/duomp/releases/tag/v0.4.8), not this.
 - GTA VI version **1.0.2.1**, already working in Pengvin
-- Everyone on Duomp **0.4.7**. Older versions can join, but share less
+- Everyone on Duomp **0.4.8**. Versions from 0.3.6 can join, but share less
 - A 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04, Fedora 36, current Arch or SteamOS, or later)
 - For copying the join code: `wl-clipboard` on Wayland, or `xclip` on X11. Without them it works through a file, see below
 
@@ -35,12 +35,12 @@ You can [read the script](install.sh) first if you like.
 
 1. **Copy your saves** somewhere safe.
 2. Close the game.
-3. Download `duomp-pengvin-0.4.7.tar.gz` from [Releases](../../releases).
+3. Download `duomp-pengvin-0.4.8.tar.gz` from [Releases](../../releases).
 4. Open the **Pengvin Launcher → Mods**. It shows your mods folder. If there's none yet, pick one there, for example `~/pengvin-mods`.
 5. Unpack the download into that folder:
 
    ```sh
-   tar -xzf ~/Downloads/duomp-pengvin-0.4.7.tar.gz -C ~/pengvin-mods
+   tar -xzf ~/Downloads/duomp-pengvin-0.4.8.tar.gz -C ~/pengvin-mods
    ```
 
    You should now have `~/pengvin-mods/duomp/mod.toml`, with `libduomp.so` and `duomp-net` beside it.

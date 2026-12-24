@@ -1,5 +1,5 @@
 name = "Duomp"
-version = "0.4.7"
+version = "0.4.8"
 author = "Brody987; Pengvin port by OGShotz"
 description = "Play GTA VI with friends, up to 6 in one game. F6 opens the menu."
 library = "libduomp.so"

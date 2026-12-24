@@ -434,6 +434,7 @@ impl App {
 
     fn slept(&mut self, ms: f64) {
         self.heard_at += ms;
+        self.friend_car.slept(ms);
         self.fleet.slept(ms);
         self.cop_fleet.slept(ms);
         self.walkers.slept(ms);
@@ -1248,6 +1249,9 @@ impl App {
 
     fn one_car(&self, r: &Ride, car: Entity, known: bool) -> bool {
         let held = self.friend_car.entity().filter(|e| game::alive(*e));
+        if r.yours && held == Some(car) && self.my_car_of(r) == Some(car) && distance(game::position(car), r.pos) < 40.0 {
+            return true;
+        }
         seats::same(&Pair {
             same_model: game::model(car) == r.model,
             apart: distance(game::position(car), r.pos),
@@ -2659,8 +2663,8 @@ impl App {
         }
         let street = if self.whose.is_none() { self.fleet.copied().collect() } else { Vec::new() };
         let copies: Vec<paint::Copied> = self.friend_car.copies(now).into_iter().chain(street).collect();
-        let theirs = mine.is_some_and(|m| self.friend_car.entity() == Some(m.0));
-        for p in self.paint.fit_theirs(now, &copies, &self.my.paint, theirs, &self.log) {
+        let own = mine.is_none_or(|m| self.friend_car.entity() != Some(m.0) && self.cars_of.of.values().all(|e| *e != m.0));
+        for p in self.paint.fit_theirs(now, &copies, &self.my.paint, own, &self.log) {
             match line(&self.link, self.whose, status.connected) {
                 Some(link) => link.send(p),
                 None => self.paint.hear(now, &p),
@@ -2825,6 +2829,7 @@ impl App {
         }
         if self.meant(r) == Meant::Mine && let Some(car) = self.my_car_of(r) {
             self.has_mine = Some(car);
+            self.friend_car.was_really(now, car);
             let seat = i32::from(r.seat);
             if seat == DRIVER && mine != Some((car, DRIVER)) {
                 cars::set_off(car, r.vel, me);
