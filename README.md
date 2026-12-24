@@ -74,7 +74,7 @@ Only keep one copy of the mod in there. If you've got an older one with a differ
 - **Start a race** in the menu does three laps for everyone in the game. You each get your own car, all the same model.
 
 When you join, you go into the host's story. Their save gets sent over, you restart the game and load it. Your own saves get
-backed up first, and **Put my own saves back** in F6 brings them back.
+backed up first, and **Put my own saves back** in F6 brings them back. Rather stay in your own? Choose **Join with: my own save** in F6 before you join. Missions and some places may not match then.
 
 ## What works and what doesn't
 

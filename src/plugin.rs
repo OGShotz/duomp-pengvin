@@ -61,7 +61,7 @@ static APP: Mutex<Option<App>> = Mutex::new(None);
 
 struct Settings {
     name: String,
-    names: bool,
+    names: crate::menu::Names,
     share_time: bool,
     share_traffic: bool,
     share_people: bool,
@@ -104,7 +104,7 @@ impl Settings {
         crate::menu::use_key(get("menu_key"));
         Settings {
             name: clean_name(get("name").unwrap_or_default()),
-            names: always("names", true),
+            names: crate::menu::Names::read(get("show_names")),
             share_time: always("share_time", true),
             share_traffic: always("share_traffic", true),
             share_people: always("share_people", true),
@@ -133,17 +133,20 @@ impl Settings {
             allow_bring: always("allow_bring", true),
             debug: cfg!(feature = "dev") && on("debug", false),
             share_save: saves::known_here(),
-            join_save: saves::known_here(),
+            join_save: saves::known_here() && on("join_save", true),
             look: get("look").and_then(|v| v.parse().ok()).filter(|l: &u8| usize::from(*l) < crate::menu::LOOKS.len()).unwrap_or(0),
         }
     }
 
     fn save(&self, dir: &Path) {
-        let mut text = format!("name={}\nlook={}\n", self.name, self.look);
+        let mut text = format!("name={}\nlook={}\nshow_names={}\n", self.name, self.look, self.names.word());
+        if saves::known_here() {
+            text += &format!("join_save={}\n", self.join_save as u8);
+        }
         if let Some(key) = crate::menu::other_key() {
             text += &format!("menu_key={key}\n");
         }
-        for (k, v) in [("names", self.names), ("share_time", self.share_time), ("share_traffic", self.share_traffic),
+        for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
             ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
@@ -442,6 +445,7 @@ impl App {
             hosting: self.hosting,
             share_save: self.set.share_save,
             join_save: self.set.join_save,
+            save_choice: saves::known_here(),
             has_code: status.code.is_some(),
             can_rejoin: self.last_code.is_some(),
             friend: self.friend_here(),
@@ -708,7 +712,7 @@ impl App {
                     self.say(why);
                 }
             }
-            Act::Names => self.set.names ^= true,
+            Act::Names => self.set.names = self.set.names.next(),
             Act::ShareTime => self.set.share_time ^= true,
             Act::ShareTraffic => {
                 self.set.share_traffic ^= true;
@@ -752,6 +756,15 @@ impl App {
                 self.set.join_save ^= true;
                 if let Some(link) = &self.link {
                     link.desk.set_join_save(self.set.join_save);
+                }
+                if self.set.join_save {
+                    self.say("The host's save comes when you next join");
+                } else {
+                    if saves::known(&self.dir).planned.is_some() {
+                        saves::forget_plan(&self.dir);
+                        self.saves_planned = saves::planned(&self.dir);
+                    }
+                    self.say(if self.friends_save { "You join with your own save from now on. A friend's story is in now: Put my own saves back changes that" } else { "You join with your own save from now on" });
                 }
             }
             Act::Police => self.set.no_police ^= true,
@@ -2390,13 +2403,11 @@ impl App {
         for m in self.marks.shown(now) {
             place_tag(&if m.mine { "Your mark".to_string() } else { format!("{who}'s mark") }, m.at, pos, 0xE8B8_48FF);
         }
-        if let Some(f) = friend.filter(|_| self.set.names) {
+        if let Some(f) = friend.filter(|f| self.set.names.shown(distance(f.pos, pos))) {
             name_tag(&f, pos);
             self.vitals.draw_bar(f.pos);
         }
-        if self.set.names {
-            self.others.shown(now).iter().for_each(|o| name_tag(o, pos));
-        }
+        self.others.shown(now).iter().filter(|o| self.set.names.shown(distance(o.pos, pos))).for_each(|o| name_tag(o, pos));
     }
 
     fn pair_waits(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>) {
@@ -2477,12 +2488,14 @@ impl App {
         }
         self.paint_cars(now, me, mine, friend, status);
         self.show_held(now);
-        if let Some(f) = friend.filter(|_| self.set.names) {
+        if let Some(f) = friend {
             for m in self.marks.shown(now).into_iter().filter(|m| !m.mine) {
                 place_tag(&format!("{}'s mark", f.name), m.at, pos, 0xE8B8_48FF);
             }
-            name_tag(f, pos);
-            self.vitals.draw_bar(f.pos);
+            if self.set.names.shown(distance(f.pos, pos)) {
+                name_tag(f, pos);
+                self.vitals.draw_bar(f.pos);
+            }
         }
     }
 
