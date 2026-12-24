@@ -4,7 +4,7 @@
 
 Someone on Linux with this and someone on Windows with Duomp 0.4.8 play in the same game: the codes, the connection and the messages are the same.
 
-> **Early test version.** It has been built and tried on Linux with a pretend game: two copies found each other over the internet, saw each other, chatted and shared a story save. The networking has also been tried against the real, unchanged Windows version. **It has not been tried in the real game yet.** Expect bugs and crashes, and copy your saves first.
+> **Early test version.** It works in the real game: on 24 December 2026 someone on Linux with this (0.4.8) hosted, and someone on Windows (LarpMoreBetter) joined and played along. That's one pair of PCs so far, so expect bugs and crashes, and copy your saves first. It has also been tried with a pretend game, and against the unchanged Windows version, each side hosting and each side joining.
 
 ## What you need
 
