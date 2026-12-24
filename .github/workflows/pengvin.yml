@@ -19,7 +19,16 @@ jobs:
             target
           key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: linux-
+      - name: Look for mistakes
+        run: cargo check --lib --bin duomp-net 2>&1 | tee check.txt; exit ${PIPESTATUS[0]}
+      - name: Look for mistakes in the pretend game
+        run: cargo check -p tester -p duomp-win --tests 2>&1; cargo check --lib --tests 2>&1
       - name: Build
         run: cargo build --release --lib --bin duomp-net 2>&1 | tee build.txt; exit ${PIPESTATUS[0]}
       - name: Test
         run: cargo test --release --lib --bin duomp-net -p duomp -p duomp-win 2>&1 | tail -150; exit ${PIPESTATUS[0]}
+      - name: Try the finished mod in a pretend game, two players over the internet
+        run: |
+          mkdir -p out/duomp && cp target/release/libduomp.so target/release/duomp-net out/duomp/
+          cargo build --release -p tester 2>&1 | tail -30
+          timeout 300 target/release/tester out/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}

@@ -352,8 +352,11 @@ struct App {
 impl App {
     fn new(dir: PathBuf) -> App {
         let start = Instant::now();
-        #[cfg(not(feature = "dev"))]
+        #[cfg(all(windows, not(feature = "dev")))]
         let log: Log = Arc::new(|_| {});
+        // Linux: nobody has played this one much yet, so what happens is written down, in .pengvin/logs on this PC only.
+        #[cfg(all(target_os = "linux", not(feature = "dev")))]
+        let log: Log = Arc::new(crate::linux::write_down);
         #[cfg(feature = "dev")]
         let log: Log = {
             use std::io::Write;

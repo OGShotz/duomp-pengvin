@@ -55,6 +55,12 @@ fn say(h: &HostApi, level: u8, text: &str) {
     // SAFETY: Pengvin copies the text before it comes back.
     unsafe { (h.log)(h.ctx, level, Utf8::new(text)) }
 }
+/// A line for the mod's own log file.
+pub fn write_down(line: &str) {
+    if let Some(h) = host() {
+        say(h, INFO, line);
+    }
+}
 fn toast(h: &HostApi, text: &str) {
     // SAFETY: as above.
     unsafe { (h.toast)(h.ctx, Utf8::new(text), 12_000) }
