@@ -94,6 +94,8 @@ mod wine;
 #[cfg(windows)]
 mod world;
 #[cfg(windows)]
+mod screen;
+#[cfg(windows)]
 mod seats;
 #[cfg(windows)]
 mod signals;

@@ -42,6 +42,7 @@ You and your friend don't have to be on the same port. **Everything except VODKA
 - Your friend needs the same game build (1.0.2.1), and 0.2.55 or newer if they're on VIctory, Darner or foxhound.
 - On VIctory, Darner and foxhound the host's save doesn't get shared, so you each stay in your own story save. The mod doesn't touch your saves there.
 - Some ports already use F2, F3 or F6 for their own things. `quick_keys=0` in `mods\duomp\online.ini` turns F2 and F3 off, and `menu_key=F9` there opens the menu with that key instead of F6 (F1 to F24).
+- **The menu never shows, but you have VISE and other mods that draw (DriveHUD, for one)?** Put `draw_with=vise` in `mods\duomp\online.ini` and [duomp_screen.luau](extras/vise/duomp_screen.luau) in VISE's `scripts` folder. VISE then draws Duomp's menu, chat and names.
 
 Tried one? [Tell me if it worked](https://github.com/Brody987/duomp/issues/new/choose) and which port you were both on.
 

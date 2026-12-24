@@ -1199,11 +1199,21 @@ pub fn new_frame() -> bool {
         let n = call("GET_FRAME_COUNT", &[])[0] & 0xFFFF_FFFF;
         SEEN.swap(n, std::sync::atomic::Ordering::Relaxed) != n
     }) {
+        if crate::screen::on() {
+            let mut list = Vec::with_capacity(4096);
+            for d in drawn.iter() {
+                match d {
+                    Drawn::Rect(a) => crate::screen::rect(&mut list, [a[0], a[1], a[2], a[3]].map(|v| v as u32), a[4] as u32),
+                    Drawn::Text(s, a) => crate::screen::text(&mut list, s, [a[0], a[1], a[2]].map(|v| v as u32), a[4] as u32, a[5] as u8),
+                }
+            }
+            crate::screen::show(&list);
+        }
         drawn.clear();
         FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return true;
     }
-    for d in drawn.iter() {
+    for d in drawn.iter().filter(|_| !crate::screen::on()) {
         match d {
             Drawn::Rect(a) => call("UI_DRAW_RECT", a),
             Drawn::Text(s, a) => call("UI_DRAW_TEXT", &[s.as_ptr() as u64, a[0], a[1], a[2], a[3], a[4], a[5]]),
@@ -1215,7 +1225,9 @@ pub fn new_frame() -> bool {
 pub fn rect(x: f32, y: f32, w: f32, h: f32, rgba: u32) {
     let a = [f(x), f(y), f(w), f(h), rgba.into()];
     DRAWN.lock().unwrap_or_else(|e| e.into_inner()).push(Drawn::Rect(a));
-    call("UI_DRAW_RECT", &a);
+    if !crate::screen::on() {
+        call("UI_DRAW_RECT", &a);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1228,7 +1240,9 @@ pub enum Align {
 pub fn text(s: &str, x: f32, y: f32, scale: f32, rgba: u32, align: Align) {
     let Ok(s) = CString::new(s) else { return };
     let a = [f(x), f(y), f(scale), 0, rgba.into(), align as u64];
-    call("UI_DRAW_TEXT", &[s.as_ptr() as u64, a[0], a[1], a[2], a[3], a[4], a[5]]);
+    if !crate::screen::on() {
+        call("UI_DRAW_TEXT", &[s.as_ptr() as u64, a[0], a[1], a[2], a[3], a[4], a[5]]);
+    }
     DRAWN.lock().unwrap_or_else(|e| e.into_inner()).push(Drawn::Text(s, a));
 }
 
