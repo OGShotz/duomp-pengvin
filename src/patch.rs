@@ -1097,7 +1097,22 @@ pub fn line() -> String {
 mod tests {
     use super::*;
 
+    /// The game's code finds the number of its thread at gs:[48h]. In the game Pengvin sees to that, here nobody would.
+    #[cfg(not(windows))]
+    pub(super) fn as_a_thread_of_the_game() {
+        const ARCH_SET_GS: i32 = 0x1001;
+        thread_local!(static BLOCK: [u64; 64] = {
+            // SAFETY: a plain question.
+            std::array::from_fn(|i| if i == 0x48 / 8 { unsafe { GetCurrentThreadId() }.into() } else { 0 })
+        });
+        // SAFETY: only this thread's gs, which nothing else on Linux uses; the block lasts as long as the thread.
+        BLOCK.with(|b| assert_eq!(unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_GS, b.as_ptr()) }, 0));
+    }
+    #[cfg(windows)]
+    pub(super) fn as_a_thread_of_the_game() {}
+
     pub(super) fn made(make: impl Fn(usize) -> Vec<u8>) -> (usize, usize) {
+        as_a_thread_of_the_game();
         let at = memory().unwrap();
         let s = Site { at: 0, expect: &[], code: make(at + CODE), out: Vec::new(), framed: 0 };
         (lay(at, &[s]).unwrap()[0], at + CODE)

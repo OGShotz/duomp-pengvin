@@ -132,7 +132,7 @@ pub fn deletes(name: &str) -> bool {
 mod tests {
     use super::super::NAMES;
     use super::super::more::tests::{RAX, RCX, RSP, Rig, WAY, alike, at};
-    use super::super::tests::{counted, made, thing};
+    use super::super::tests::{as_a_thread_of_the_game, counted, made, thing};
     use super::*;
     use std::sync::atomic::AtomicU32;
 
@@ -223,7 +223,7 @@ mod tests {
         f[2](); // counted below, had it waited
         assert_eq!((at_them(data, round).load(SeqCst), at_them(data, TURNS).load(SeqCst), counted(data, BEGINS)), (1, 1, 0));
         f[3]();
-        assert!(std::thread::spawn(move || { let t = took(f[2]); f[3](); t }).join().unwrap() >= 500);
+        assert!(std::thread::spawn(move || { as_a_thread_of_the_game(); let t = took(f[2]); f[3](); t }).join().unwrap() >= 500);
         gave_up(data).store(0, SeqCst);
         f[1]();
         assert!(inside(data).iter().all(|i| i.load(SeqCst) == 0));
@@ -255,6 +255,7 @@ mod tests {
         // SAFETY: the code just made, which keeps every register but rcx and comes back with `ret`.
         let [begin, end] = [code, code + ends_at].map(|c| unsafe { std::mem::transmute::<usize, extern "win64" fn()>(c) });
         let threads: Vec<_> = (0..6).map(|_| std::thread::spawn(move || {
+            as_a_thread_of_the_game();
             let mut n = 0u32;
             while !END.load(SeqCst) {
                 begin();

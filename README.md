@@ -56,7 +56,7 @@ To update, close the game and unpack the new version over the old one. To remove
 - **It doesn't update itself.**
 - "World keeps going behind the map" (`run_in_menus`) does nothing here.
 - When you lose the police, the search ends the way the game ends it, not at once.
-- About a dozen of the original's crash guards are left out, because they need something only Windows has. The log says which.
+- 8 of the original's 129 crash guards are left out, because they need something only Windows has. The log says which.
 - The chat types as a US keyboard.
 - F3 also changes Pengvin's own performance overlay. `quick_keys=0` in `online.ini` turns off Duomp's F2 and F3; the menu can still teleport you.
 - **It writes a log**, on your PC only: `<your mods folder>/.pengvin/logs/duomp.log`. The original doesn't, but this one is new and needs it to find bugs.

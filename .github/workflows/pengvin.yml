@@ -6,6 +6,35 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  test:
+    runs-on: ubuntu-22.04 # an older glibc, so it runs on more systems
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            test-
+            linux-
+      - name: Look for mistakes
+        run: cargo check --lib --bin duomp-net 2>&1 | tee check.txt; exit ${PIPESTATUS[0]}
+      - name: Look for mistakes in the pretend game
+        run: cargo check -p tester -p duomp-win --tests 2>&1; cargo check --lib --tests 2>&1
+      - name: Test
+        run: |
+          cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-fail-fast 2>&1 | tail -150; ok=${PIPESTATUS[0]}
+          [ $ok = 0 ] && exit 0
+          echo "each test by itself, to see which ones"
+          t=$(cargo test --release --lib -p duomp --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "duomp") | .executable' | tail -1)
+          "$t" --list --format terse | sed -n 's/: test$//p' > names.txt
+          export t; xargs -P 4 -I{} sh -c 'timeout 90 "$t" --exact "{}" > "one-$$.txt" 2>&1; r=$?; [ $r = 0 ] || { echo "ALONE {} ended with $r"; grep -A4 panicked "one-$$.txt"; }; true' < names.txt
+          exit $ok
+
   linux:
     runs-on: ubuntu-22.04 # an older glibc, so it runs on more systems
     timeout-minutes: 30
@@ -19,14 +48,8 @@ jobs:
             target
           key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: linux-
-      - name: Look for mistakes
-        run: cargo check --lib --bin duomp-net 2>&1 | tee check.txt; exit ${PIPESTATUS[0]}
-      - name: Look for mistakes in the pretend game
-        run: cargo check -p tester -p duomp-win --tests 2>&1; cargo check --lib --tests 2>&1
       - name: Build
         run: cargo build --release --lib --bin duomp-net 2>&1 | tee build.txt; exit ${PIPESTATUS[0]}
-      - name: Test
-        run: cargo test --release --lib --bin duomp-net -p duomp -p duomp-win 2>&1 | tail -150; exit ${PIPESTATUS[0]}
       - name: Pack
         run: |
           mkdir -p out/duomp
