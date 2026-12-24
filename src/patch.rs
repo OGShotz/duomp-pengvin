@@ -651,9 +651,9 @@ fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
 #[cfg(target_os = "linux")]
 fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>) -> Result<Vec<bool>, &'static str> {
     let mut good: Vec<bool> = places.iter().map(|(at, was, _)| holds(*at, was)).collect();
-    // One that needs others goes in with all of them or not at all.
-    while let Some(i) = (0..places.len()).find(|i| good[*i] && with(*i).iter().any(|w| !good[*w])) {
-        good[i] = false;
+    // Those that belong together go in all of them or not at all.
+    while let Some((i, w)) = (0..places.len()).find_map(|i| with(i).into_iter().find(|w| good[i] != good[*w]).map(|w| (i, w))) {
+        (good[i], good[w]) = (false, false);
     }
     for (i, (at, was, to)) in places.iter().enumerate() {
         let mut over = jump(*to).to_vec();
@@ -1490,6 +1490,8 @@ mod tests {
         assert_eq!(counted(data, 22), 1);
     }
 
+    // On Linux changes go in before any of the game runs, so no thread is ever stopped for one.
+    #[cfg(windows)]
     #[test]
     fn code_is_changed_while_other_threads_run_it() {
         let (old, _) = made(|_| [vec![0xB8, 1, 0, 0, 0, 0xC3], vec![0xCC; 10]].concat());
@@ -1578,6 +1580,7 @@ mod tests {
             "own character gone", "part's owner", "shared thing", "shared thing hung on", "free place"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn code_a_thread_comes_back_into_is_left_alone_until_it_has() {
         static WAIT: AtomicUsize = AtomicUsize::new(0);

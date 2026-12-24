@@ -18,7 +18,8 @@ pub static HOST: OnceLock<Host> = OnceLock::new();
 pub static MODIFIERS: AtomicU8 = AtomicU8::new(0);
 pub static CAPITALS: AtomicU8 = AtomicU8::new(0);
 
-fn copy(from: usize, to: &mut [u8]) -> bool {
+/// A checked copy of this process's own memory.
+pub fn copy(from: usize, to: &mut [u8]) -> bool {
     if let Some(h) = HOST.get() {
         return (h.read)(from, to);
     }
@@ -289,6 +290,12 @@ pub mod Win32 {
                     // SAFETY: the caller's 256 bytes.
                     let keys = unsafe { std::slice::from_raw_parts(keys, 256) };
                     let held = |vk: usize| keys[vk] & 0x80 != 0;
+                    // Control with a letter is a sign of its own, as Ctrl+V for what is on the clipboard.
+                    if held(0x11) && !held(0x12) && (0x41..=0x5A).contains(&vk) {
+                        // SAFETY: the caller's buffer has room for one.
+                        unsafe { *out = (vk - 0x40) as u16 };
+                        return 1;
+                    }
                     if held(0x11) || held(0x12) {
                         return 0;
                     }

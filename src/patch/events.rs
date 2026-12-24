@@ -27,7 +27,13 @@ pub(super) fn with(n: usize) -> &'static [usize] {
 }
 
 const BEGINS_IS: [u8; 19] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xD8, 0, 0, 0];
+/// Which of the 64 places is this thread's: mov eax, gs:[48h]; mov edx, eax; shr edx, 2; and edx, 3Fh.
+#[cfg(not(target_os = "linux"))]
 const SLOT: [u8; 16] = [0x65, 0x8B, 0x04, 0x25, 0x48, 0, 0, 0, 0x89, 0xC2, 0xC1, 0xEA, 2, 0x83, 0xE2, 0x3F];
+/// Linux: threads are numbered one after the other, not in fours, so nothing is shifted out (a nop instead): those
+/// made together would have one place among them.
+#[cfg(target_os = "linux")]
+const SLOT: [u8; 16] = [0x65, 0x8B, 0x04, 0x25, 0x48, 0, 0, 0, 0x89, 0xC2, 0x0F, 0x1F, 0, 0x83, 0xE2, 0x3F];
 pub(super) fn begins(data: usize, turns: Turns, is: &[u8], back: usize) -> Vec<u8> {
     let mut c = Code(Vec::new());
     c.put(&[0x9C, 0x50, 0x51, 0x52, 0x53]); // pushfq; push rax, rcx, rdx, rbx

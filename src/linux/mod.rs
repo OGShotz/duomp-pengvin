@@ -152,6 +152,22 @@ pub fn thread_block() -> usize {
 }
 
 pub fn patch(at: usize, was: &[u8], to: &[u8]) -> bool {
+    #[cfg(test)]
+    if host().is_none() {
+        // No Pengvin in a test: what is changed there is code of our own.
+        let mut now = vec![0u8; was.len()];
+        let ok = was.len() == to.len() && duomp_win::copy(at, &mut now) && now == was;
+        let (first, end) = (at & !0xFFF, (at + to.len()).next_multiple_of(0x1000));
+        // SAFETY: a test's own pages, writable for as long as this takes; they stay runnable throughout.
+        return ok && unsafe {
+            let all = |may| libc::mprotect(first as *mut _, end - first, may) == 0;
+            let done = all(libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC);
+            if done {
+                std::ptr::copy_nonoverlapping(to.as_ptr(), at as *mut u8, to.len());
+            }
+            done && all(libc::PROT_READ | libc::PROT_EXEC)
+        };
+    }
     let Some(h) = host() else { return false };
     // SAFETY: Pengvin compares what is there first, and only writes over exactly that.
     was.len() == to.len() && unsafe { (h.memory_ext.patch_live)(h.memory_ext.ctx, at, was.as_ptr(), to.as_ptr(), to.len()) }
