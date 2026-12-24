@@ -1,0 +1,36 @@
+name: Installer
+on:
+  push:
+    paths: [install.sh, pengvin/test-install.sh, .github/workflows/install.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        on: ["ubuntu:22.04", "archlinux:latest", "fedora:latest", "opensuse/tumbleweed:latest"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cat > in.sh <<'IN'
+          set -e
+          if command -v apt-get; then apt-get update -q; apt-get install -yq curl python3
+          elif command -v pacman; then pacman -Sy --noconfirm python
+          elif command -v zypper; then zypper -nq install curl python3 tar gzip gawk findutils
+          else dnf -yq install python3 tar gzip gawk findutils; fi > /dev/null 2>&1
+          useradd -m player
+          ! bash install.sh || exit 1
+          su player -c 'bash pengvin/test-install.sh'
+          IN
+          docker run --rm -v "$PWD:/src:ro" -w /src ${{ matrix.on }} bash in.sh
+  too-old:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:11 bash -c 'useradd -m p; mkdir -p /home/p/.local/share/PengVIn; su p -c "bash install.sh"' 2>&1 | tee said.txt || true
+          grep -q 'too old' said.txt
