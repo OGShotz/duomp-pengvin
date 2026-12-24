@@ -69,13 +69,22 @@ const TASKS_LOCK_USED: [(usize, [u8; 12]); 2] = [
     (0x1EC_8503, [0x48, 0x8D, 0x0D, 0x86, 0xA8, 0x74, 0x05, 0xE8, 0x31, 0xC6, 0x13, 0xFE]),
 ];
 
+/// Whether this is the function that takes a lock: the game's own, or one LARP builds (LARP More Better 0.8.1) put in its
+/// place, with a jump over its first whole instructions (12 bytes) and the rest as it was. Theirs keeps the lock as the
+/// game does: the thread's number, then how deep. The game's own code, which doesn't change, gives back what theirs took,
+/// and [`Lock::hold`] looks how deep it is after the first time.
+fn takes(now: &[u8]) -> bool {
+    const OVER: usize = 12;
+    now == TAKE_IS || now.len() == TAKE_IS.len() && now[0] == 0xE9 && now[5..OVER] == [0xCC; OVER - 5] && now[OVER..] == TAKE_IS[OVER..]
+}
+
 pub fn locks() -> &'static [Lock] {
     static LOCKS: OnceLock<Vec<Lock>> = OnceLock::new();
     LOCKS.get_or_init(|| {
         let Some(base) = world::base() else { return Vec::new() };
         let is = |at: usize, code: &[u8]| world::code(base + at, code.len()).is_some_and(|b| b == code);
         let place = world::thread_place(base + TAKE + 18);
-        if !is(TAKE, &TAKE_IS) || !is(GIVE_BACK, &GIVE_BACK_IS) || place.is_none() {
+        if !world::code(base + TAKE, TAKE_IS.len()).is_some_and(|b| takes(&b)) || !is(GIVE_BACK, &GIVE_BACK_IS) || place.is_none() {
             game::note("the scripts' lock isn't as expected: it can't be given back if the game fails while it is held");
             return Vec::new();
         }
@@ -245,6 +254,20 @@ pub(crate) mod tests {
         // SAFETY: made for these three.
         unsafe { safely_call(fails as *const () as usize, with.as_ptr(), &mut out) };
         [out.result, 0]
+    }
+
+    #[test]
+    fn what_takes_a_lock_is_known_with_larps_jump_in_it_too() {
+        assert!(takes(&TAKE_IS));
+        let mut larp = TAKE_IS;
+        larp[..12].copy_from_slice(&[0xE9, 0xFB, 0xBC, 0xED, 0xFF, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC]);
+        assert!(takes(&larp), "as LARP More Better 0.8.1 has it");
+        for i in (0..TAKE_IS.len()).filter(|i| !(1..5).contains(i)) {
+            let mut other = larp;
+            other[i] ^= 1;
+            assert!(!takes(&other), "another at {i}");
+        }
+        assert!(!takes(&larp[..61]) && !takes(&[]));
     }
 
     #[test]
