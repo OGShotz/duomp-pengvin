@@ -1103,7 +1103,7 @@ mod tests {
         const ARCH_SET_GS: i32 = 0x1001;
         thread_local!(static BLOCK: [u64; 64] = {
             // SAFETY: a plain question.
-            std::array::from_fn(|i| if i == 0x48 / 8 { unsafe { GetCurrentThreadId() }.into() } else { 0 })
+            std::array::from_fn(|i| if i == 0x48 / 8 { unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }.into() } else { 0 })
         });
         // SAFETY: only this thread's gs, which nothing else on Linux uses; the block lasts as long as the thread.
         BLOCK.with(|b| assert_eq!(unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_GS, b.as_ptr()) }, 0));
