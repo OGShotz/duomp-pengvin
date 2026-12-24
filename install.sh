@@ -127,7 +127,7 @@ main() {
 
   # Whole and beside its place first, so that a half one is never there.
   mkdir -p -- "$mods/.pengvin" || stop "I can't write in $mods."
-  local new; new=$(mktemp -d "$mods/.duomp-XXXXXX")
+  new=$(mktemp -d "$mods/.duomp-XXXXXX")
   trap 'rm -rf -- "$temp" "$new"' EXIT
   tar -xzf "$temp/$FILE" -C "$new" || stop "unpacking failed. Is the disk full?"
   [ -f "$new/duomp/mod.toml" ] && [ -f "$new/duomp/libduomp.so" ] && [ -x "$new/duomp/duomp-net" ] || stop "the download isn't what it should be."

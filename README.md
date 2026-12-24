@@ -16,6 +16,23 @@ Someone on Linux with this and someone on Windows with Duomp 0.4.7 play in the s
 
 ## Install
 
+Close the game, open a terminal (**Konsole** on KDE and the Steam Deck's desktop) and paste this:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/OGShotz/duomp-pengvin/pengvin/install.sh | bash
+```
+
+That's all: it downloads Duomp, checks the download, copies your saves to a folder in your home, puts Duomp in the mods folder that Pengvin uses and switches it on. It needs no password. Then start the game, load your save, and after a few seconds a message says **F6 opens the menu**.
+
+- **Update:** the same line again. Your settings stay.
+- **Remove:** `curl -fsSL https://raw.githubusercontent.com/OGShotz/duomp-pengvin/pengvin/install.sh | bash -s -- --remove`
+- **Another mods folder**, for example of a Pengvin profile: put `-s -- /path/to/mods` after `bash`.
+
+You can [read the script](install.sh) first if you like.
+
+<details>
+<summary>Install by hand instead</summary>
+
 1. **Copy your saves** somewhere safe.
 2. Close the game.
 3. Download `duomp-pengvin-0.4.7.tar.gz` from [Releases](../../releases).
@@ -31,6 +48,8 @@ Someone on Linux with this and someone on Windows with Duomp 0.4.7 play in the s
 7. Start the game and load your save. After a few seconds a message says **F6 opens the menu**.
 
 To update, close the game and unpack the new version over the old one. To remove it, delete the `duomp` folder.
+
+</details>
 
 ## Play
 
