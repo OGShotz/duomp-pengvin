@@ -260,7 +260,10 @@ mod tests {
         let (code, data) = made(|d| [begins(d, TURNS, RET, 0), ends(d, TURNS, RET, 0)].concat());
         // SAFETY: the code just made, which keeps every register but rcx and comes back with `ret`.
         let [begin, end] = [code, code + ends_at].map(|c| unsafe { std::mem::transmute::<usize, extern "win64" fn()>(c) });
-        let threads: Vec<_> = (0..6).map(|_| std::thread::spawn(move || {
+        // One processor is left for the change: where there are fewer of them than threads, whoever waits for it gives
+        // up before the system lets it go on, and then goes ahead as it should.
+        let many = std::thread::available_parallelism().map_or(6, |n| (n.get() - 1).clamp(1, 6));
+        let threads: Vec<_> = (0..many).map(|_| std::thread::spawn(move || {
             as_a_thread_of_the_game();
             let mut n = 0u32;
             while !END.load(SeqCst) {

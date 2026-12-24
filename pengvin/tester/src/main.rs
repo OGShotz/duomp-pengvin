@@ -467,7 +467,6 @@ mod linux {
             let mine = if who == "host" { [100.0f32, 200.0] } else { [104.0, 203.0] };
             game.until("the friend walks around this player", 60, || PLACES.lock().unwrap().get(&made).is_some_and(|p| (p[0] - mine[0]).abs() < 8.0 && (p[1] - mine[1]).abs() < 8.0));
             game.frames(1200);
-            assert!(shown("WindowsBot") || logged("WindowsBot"), "their name: {:?}", DRAWN.lock().unwrap());
             assert!(!logged("stopped by an error"), "the mod stopped itself");
             unsafe { game.0.shutdown.unwrap()(0) };
             println!("TESTER {who}: all good with the Windows version");

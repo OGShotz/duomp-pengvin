@@ -36,7 +36,9 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
         run: |
           cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-run 2>&1 | tail -5
-          timeout 400 cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-fail-fast 2>&1 | tail -150; ok=${PIPESTATUS[0]}
+          timed=a_change_gets_its_turn_while_many_are_at_work # measures time, so it runs with nothing beside it
+          timeout 400 cargo test --release --lib --bin duomp-net -p duomp -p duomp-win --no-fail-fast -- --skip $timed 2>&1 | tail -150; ok=${PIPESTATUS[0]}
+          timeout 60 cargo test --release --lib -p duomp -- $timed 2>&1 | tail -20; [ ${PIPESTATUS[0]} = 0 ] || ok=1
           [ $ok = 0 ] && exit 0
           echo "each test by itself, to see which ones"
           t=$(cargo test --release --lib -p duomp --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "duomp") | .executable' | tail -1)
@@ -99,6 +101,15 @@ jobs:
         run: |
           rm -rf try && mkdir try && tar -C try -xzf duomp-pengvin-0.4.7.tar.gz
           timeout 300 target/release/tester try/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}
+      - name: Where a frame's time goes
+        if: always()
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -q linux-tools-common linux-tools-$(uname -r) > /dev/null 2>&1
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          timeout 200 perf record -q -F 499 -g -o perf.data target/release/tester try/duomp > /dev/null 2>&1
+          perf report -i perf.data --comm tester --no-children -g none --percent-limit 0.7 --stdio 2>/dev/null | grep -v '^#' | grep . | cut -c1-170 | sed 's/^/PROFILE /' | head -30
+          perf report -i perf.data --comm tester --children -g none --percent-limit 4 --stdio 2>/dev/null | grep -v '^#' | grep . | cut -c1-170 | sed 's/^/WHOLE /' | head -40
 
   # The original for Windows, unchanged, and this one, each on its own kind of system: both host, both join.
   with-windows-linux-side:
