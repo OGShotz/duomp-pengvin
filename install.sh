@@ -6,9 +6,9 @@
 # It asks for no password and changes nothing outside your own folders.
 set -euo pipefail
 
-TAG=v0.4.7-pengvin
-FILE=duomp-pengvin-0.4.7.tar.gz
-SUM=df19dc5d765193d85d6b181fec1335d5e3734be9c85a7aefcf9343d34acee2f6
+TAG=v0.4.8-pengvin
+FILE=duomp-pengvin-0.4.8.tar.gz
+SUM=d7c822f8225c9a20bfce6a6e6a11a50656a7f1c18239ce33fecc14c58690a1b7
 FROM=${DUOMP_FROM:-https://github.com/OGShotz/duomp-pengvin/releases/download/$TAG}
 
 say() { printf '%s\n' "$*"; }
@@ -100,7 +100,7 @@ main() {
 
   temp=$(mktemp -d)
   trap 'rm -rf -- "$temp"' EXIT
-  say "Getting Duomp 0.4.7 for Pengvin..."
+  say "Getting Duomp 0.4.8 for Pengvin..."
   if command -v curl > /dev/null; then
     curl -fsSL --retry 3 -o "$temp/$FILE" "$FROM/$FILE" || stop "the download failed. Check your internet and try again."
   elif command -v wget > /dev/null; then
@@ -159,7 +159,7 @@ main() {
   else
     say "Now open the Pengvin Launcher, go to Mods and switch Duomp on. Then start the game, load your save and press F6."
   fi
-  say "It only works with everyone on Duomp 0.4.7."
+  say "For the newest things everyone needs Duomp 0.4.8."
   if ! command -v wl-copy > /dev/null && ! command -v xclip > /dev/null; then
     say "To copy join codes, install wl-clipboard (or xclip on X11). Without it, use my-code.txt and friend-code.txt, see the readme."
   fi
