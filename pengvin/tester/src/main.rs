@@ -272,6 +272,11 @@ mod linux {
         let base = unsafe { libc::mmap(std::ptr::null_mut(), SIZE, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) } as usize;
         let put = |at: usize, code: &[u8]| unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (base + at) as *mut u8, code.len()) };
         put(0x0A5_4D90, &[0xB8, 1, 0, 0, 0, 0xC3]); // the script may own things
+        // Where a thing is, and what moves a body: one thing, all zeros, that nothing moves. Without these the
+        // processor would run on through the empty memory to the next function there is, 30 MB further on.
+        let thing = vec![0u64; 0x800].leak().as_ptr() as u64;
+        put(0x035_0170, &[&[0x48, 0xB8][..], &thing.to_le_bytes(), &[0xC3]].concat());
+        put(0x4D9_FA40, &[0x31, 0xC0, 0xC3]);
         // Holding on to a task: its own beginning, then the number of the hold goes in the holder.
         put(0x381_A110, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x89, 0xD7, 0xC7, 0x01, 0x12, 0, 0, 0x80, 0x48, 0x83, 0xC4, 0x38, 0x5B, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5E, 0x41, 0x5F, 0xC3]);
         put(0x205_D410, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x39, 0x00, 0x48, 0x83, 0xC4, 0x28, 0x5B, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5E, 0x41, 0x5F, 0xC3]);
@@ -493,6 +498,7 @@ mod linux {
         let mut costs: Vec<Duration> = (0..180).map(|_| { game.frame(); *COST.lock().unwrap() }).collect();
         costs.sort();
         println!("TESTER {who}: a frame costs {:?} in the middle, {:?} at most, with {} of the game's functions called", costs[90], costs[179], (calls() - before) / 180);
+        assert!(costs[90] < Duration::from_millis(2), "that is too much for a frame");
         game.frames(60);
         assert!(!logged("stopped by an error"), "the mod stopped itself");
         fs::write(room.join(format!("{who}.done")), "").unwrap();
