@@ -1,6 +1,29 @@
 use crate::game::{self, Align};
 
 pub const F6: u32 = 0x75;
+
+/// The key that opens the menu, from F1 to F24: `menu_key` in online.ini, for whoever has F6 for something else.
+static KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(F6);
+pub fn use_key(name: Option<&str>) {
+    KEY.store(function_key(name).unwrap_or(F6), std::sync::atomic::Ordering::Relaxed);
+}
+/// Its name, when it isn't F6.
+pub fn other_key() -> Option<String> {
+    let key = KEY.load(std::sync::atomic::Ordering::Relaxed);
+    (key != F6).then(|| format!("F{}", key - F1 + 1))
+}
+/// What was pressed, as everything here knows it: the menu's key is F6, and F6 is nothing when another opens the menu.
+pub fn meant(vk: u32) -> Option<u32> {
+    meant_with(KEY.load(std::sync::atomic::Ordering::Relaxed), vk)
+}
+const F1: u32 = 0x70;
+fn function_key(name: Option<&str>) -> Option<u32> {
+    let n: u32 = name?.strip_prefix(['F', 'f'])?.parse().ok()?;
+    (1..=24).contains(&n).then(|| F1 + n - 1)
+}
+fn meant_with(key: u32, vk: u32) -> Option<u32> {
+    if vk == key { Some(F6) } else { (vk != F6).then_some(vk) }
+}
 const ENTER: u32 = 0x0D;
 const UP: u32 = 0x26;
 const DOWN: u32 = 0x28;
@@ -268,13 +291,22 @@ impl Menu {
         more(items.len() - first - shown, y, "below");
         y += ROW;
         game::text(hint, X + 0.012, y + 0.014, 0.28, 0xC8C4_D0FF, Align::Left);
-        game::text("Arrows, Enter, F6 to close", X + 0.012, y + 0.038, 0.26, 0x9A96_A2FF, Align::Left);
+        let close = other_key().unwrap_or_else(|| "F6".into());
+        game::text(&format!("Arrows, Enter, {close} to close"), X + 0.012, y + 0.038, 0.26, 0x9A96_A2FF, Align::Left);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_key_opens_the_menu_and_f6_is_then_left_to_others() {
+        assert_eq!(["F6", "f1", "F16", "F24"].map(|n| function_key(Some(n))), [F6, 0x70, 0x7F, 0x87].map(Some));
+        assert!([None, Some(""), Some("F0"), Some("F25"), Some("K"), Some("F-1"), Some("F")].iter().all(|n| function_key(*n).is_none()));
+        assert_eq!([F6, ENTER, 0x7F].map(|vk| meant_with(F6, vk)), [Some(F6), Some(ENTER), Some(0x7F)]);
+        assert_eq!([F6, ENTER, 0x7F].map(|vk| meant_with(0x7F, vk)), [None, Some(ENTER), Some(F6)]);
+    }
 
     #[test]
     fn only_the_host_can_kick_and_everything_final_is_asked_twice() {
