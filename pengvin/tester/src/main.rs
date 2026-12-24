@@ -94,7 +94,7 @@ mod linux {
         let mut r = [0u64; 16];
         let bits = |p: [f32; 3]| [u64::from(p[0].to_bits()) | u64::from(p[1].to_bits()) << 32, u64::from(p[2].to_bits())];
         if hash == PERSON {
-            let who = { let mut m = MADE.lock().unwrap(); m.push(100 + m.len() as u64); *m.last().unwrap() };
+            let who = { let mut m = MADE.lock().unwrap(); let next = 100 + m.len() as u64; m.push(next); next };
             PLACES.lock().unwrap().insert(who, [f32::from_bits(a[1] as u32), f32::from_bits((a[1] >> 32) as u32), f32::from_bits(a[2] as u32)]);
             assert_eq!((a.len(), a[13]), (14, 41), "the cells for a person end with the script's own kind of task");
             // Done at once: the state is 5, and who it is comes after.
