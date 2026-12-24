@@ -85,7 +85,7 @@ Duomp looks for your saves where Pengvin keeps them, those of your profiles too,
 Everything you can do in the game is there. What differs is around it:
 
 - **It doesn't update itself.** When Duomp for Windows moves on to a version that doesn't fit this one any more, this one has to be brought up to date first. Get it from [Releases](../../releases).
-- F3 also changes Pengvin's own performance overlay. `quick_keys=0` in `online.ini` turns off Duomp's F2 and F3; the menu can still teleport you.
+- F3 also changes Pengvin's own performance overlay. `quick_keys=0` in `online.ini` turns off Duomp's F2 and F3; the menu can still teleport you. `menu_key=F9` there opens the menu with that key instead of F6 (F1 to F24).
 - In the chat you type with your own keyboard layout, but letters that need AltGr or an accent key first may not work.
 - **It writes a log**, on your PC only: `<your mods folder>/.pengvin/logs/duomp.log`. The original doesn't, but this one is new and needs it to find bugs.
 
