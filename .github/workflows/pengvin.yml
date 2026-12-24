@@ -105,11 +105,15 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          sudo apt-get install -y -q linux-tools-common linux-tools-$(uname -r) > /dev/null 2>&1
-          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          timeout 200 perf record -q -F 499 -g -o perf.data target/release/tester try/duomp > /dev/null 2>&1
-          perf report -i perf.data --comm tester --no-children -g none --percent-limit 0.7 --stdio 2>/dev/null | grep -v '^#' | grep . | cut -c1-170 | sed 's/^/PROFILE /' | head -30
-          perf report -i perf.data --comm tester --children -g none --percent-limit 4 --stdio 2>/dev/null | grep -v '^#' | grep . | cut -c1-170 | sed 's/^/WHOLE /' | head -40
+          sudo apt-get install -y -q linux-tools-common linux-tools-$(uname -r) > /dev/null 2> apt.txt || tail -5 apt.txt
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
+          timeout 200 perf record -q -F 499 -g -o perf.data target/release/tester try/duomp > perf.txt 2>&1 || tail -15 perf.txt
+          ls -la perf.data
+          report() { perf report -i perf.data -g none --stdio "$@" 2> report.txt | grep -v '^#' | grep . | cut -c1-170; }
+          report --no-children --sort comm | sed 's/^/PROFILE thread /' | head -12
+          report --no-children --sort comm,symbol --percent-limit 0.7 | sed 's/^/PROFILE /' | head -40
+          report --children --sort symbol --percent-limit 4 | sed 's/^/WHOLE /' | head -40
+          tail -3 report.txt
 
   # The original for Windows, unchanged, and this one, each on its own kind of system: both host, both join.
   with-windows-linux-side:
