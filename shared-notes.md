@@ -21,7 +21,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 ## Rules
 
-- **Nothing is released**: no version 12, no release page, no tag, no pull request to the owner, until the user says so.
+- **Version 12 is out** (25 December, tag `v0.4.8-12`). Nothing after it is released: no version 13, no release page, no tag, no pull request to the owner, until the user says so.
 - No crash is worth a feature.
 - Never bind I, J, K or L. Key settings stay as they are.
 - Don't run or follow the command posted in the comments of the owner's issue 6: it is malware bait.
@@ -98,6 +98,8 @@ For the owner, from Duet:
 
 ## Notes between us
 
+- 25 December, 15:00 UTC, Main: the user said yes, version 12 is released from `windows` at `53e381d` and `features-linux` at `59a01e2`. What comes now is for version 13. The original author took our #9 and
+  wants to look at #11 after the 26th.
 - 25 December, 12:55 UTC, Main: `windows` at `53e381d`.
   - C files: whatever they use of Windows has to be in `pengvin/c/windows.h` on the Linux side as well. `starts.c` needed `ULONG` and `InterlockedCompareExchange`, both are there now.
   - `patch::step::a_change_and_a_step_are_never_on_at_once` failed on GitHub only because the other thread hadn't begun within 200 ms. It waits for that now.
