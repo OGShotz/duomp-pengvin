@@ -4,7 +4,7 @@
 //! FasterMP (voice.rs, GPL-3.0-or-later), made shorter and with a side for each voice.
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -39,13 +39,22 @@ pub struct Audio {
 
 impl Audio {
     pub fn start() -> Option<Audio> {
-        let ((to, orders), (news, from)) = (channel(), channel());
+        // Bounded, so a game that doesn't read it for a long time (a loading screen with the key held) doesn't
+        // pile up sound without end. Some 60 s of frames: the game reads it every frame, so it is never full then.
+        let ((to, orders), (news, from)) = (channel(), sync_channel(MOST_NEWS));
         std::thread::Builder::new().name("duomp-voice".into()).spawn(move || work(&orders, &news)).ok()?;
         Some(Audio { to, from })
     }
 }
 
-fn work(orders: &Receiver<To>, news: &Sender<News>) {
+const MOST_NEWS: usize = 3000;
+
+/// Never waits for the game: what doesn't fit while it isn't reading is let go. False once the game is gone.
+fn tell(news: &SyncSender<News>, n: News) -> bool {
+    !matches!(news.try_send(n), Err(TrySendError::Disconnected(_)))
+}
+
+fn work(orders: &Receiver<To>, news: &SyncSender<News>) {
     let mixer = Arc::new(Mutex::new(Mixer::default()));
     let (send, mic_frames) = sync_channel::<MicPcm>(16);
     let (mut out, mut said_no, mut out_tried) = (None, false, None::<Instant>);
@@ -75,7 +84,14 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
                     if out.is_none() && out_tried.is_none_or(|t| now - t > AGAIN) {
                         out_tried = Some(now);
                         out = speakers(mixer.clone(), out_broke.clone());
-                        if out.is_none() && !std::mem::replace(&mut said_no, true) && news.send(News::NoSpeakers).is_err() { return }
+                        if out.is_none() && !said_no {
+                            // Told once: so only taken as told once it is in the line.
+                            match news.try_send(News::NoSpeakers) {
+                                Ok(()) => said_no = true,
+                                Err(TrySendError::Full(_)) => {}
+                                Err(TrySendError::Disconnected(_)) => return,
+                            }
+                        }
                     }
                     if let Some((pcm, lost)) = decode(&mut decoders, who, number, &bytes) {
                         held(&mixer).push(who, pcm, lost, now);
@@ -94,7 +110,7 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
             mic_frames.try_iter().for_each(drop);
             mic = microphone(send.clone(), mic_broke.clone());
             coder = OpusEncoder::new(RATE as i32, 1, Application::Voip).ok().map(|mut c| { c.bitrate_bps = 24_000; c });
-            if mic.is_none() && news.send(News::NoMic).is_err() { return }
+            if mic.is_none() && !tell(news, News::NoMic) { return }
         }
         // 50 a second. A sound card gone wrong that gives more would fill the line.
         room = (room + (now - std::mem::replace(&mut roomed, now)).as_secs_f32() * 60.0).min(20.0);
@@ -104,7 +120,7 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
             peak = frame.iter().fold(peak, |p, x| p.max(x.abs()));
             peaks += 1;
             if peaks >= 5 {
-                if news.send(News::Level(std::mem::take(&mut peak))).is_err() { return }
+                if !tell(news, News::Level(std::mem::take(&mut peak))) { return }
                 peaks = 0;
             }
             let (mut pcm, speech) = clean.frame(frame);
@@ -122,7 +138,7 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
             for pcm in before.drain(..).chain([pcm]) {
                 let mut bytes = [0u8; MOST_BYTES];
                 let Some(n) = coder.as_mut().and_then(|c| c.encode(&pcm, SAMPLES, &mut bytes).ok()).filter(|n| *n > 0) else { continue };
-                if news.send(News::Frame(bytes[..n].to_vec())).is_err() { return }
+                if !tell(news, News::Frame(bytes[..n].to_vec())) { return }
             }
         }
     }

@@ -50,8 +50,25 @@ impl Mode {
 }
 
 const N: u32 = 0x4E;
-/// A letter, a digit, or F1 to F24: `voice_key` in online.ini. N if it is none.
+/// Already used: F for a friend's way, F2 and F3 the quick keys. They come first, so a voice key on them never talks.
+const TAKEN: [u32; 3] = [0x46, 0x71, 0x72];
+/// Whether holding `vk` to talk takes nothing from the menu's key or those above.
+fn free(vk: u32, menu: u32) -> bool {
+    vk != menu && !TAKEN.contains(&vk)
+}
+/// A letter, a digit, or F1 to F24: `voice_key` in online.ini. N if it is none, or a key already used: on the
+/// menu's key, held to talk, the menu wouldn't open. Read after the menu's key.
 pub fn key(name: Option<&str>) -> u32 {
+    let vk = read_key(name);
+    if free(vk, crate::menu::key()) {
+        return vk;
+    }
+    if cfg!(not(test)) {
+        crate::game::log(&format!("voice_key={}: that key is already used, so N talks", key_name(vk)));
+    }
+    N
+}
+fn read_key(name: Option<&str>) -> u32 {
     let name = name.unwrap_or("").trim().to_ascii_uppercase();
     match name.as_bytes() {
         [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => u32::from(*c),
@@ -65,8 +82,17 @@ pub fn key_name(vk: u32) -> String {
 
 /// The keys the menu goes through. The camera's (I, J, K, L in some games) and those of walking aren't among them.
 const KEYS: [u32; 9] = [N, 0x42, 0x48, 0x54, 0x55, 0x59, 0x76, 0x77, 0x78];
+/// The next of them, past the menu's key.
 pub fn next_key(vk: u32) -> u32 {
-    KEYS[KEYS.iter().position(|k| *k == vk).map_or(0, |i| (i + 1) % KEYS.len())]
+    next_key_beside(vk, crate::menu::key())
+}
+fn next_key_beside(vk: u32, menu: u32) -> u32 {
+    let mut i = KEYS.iter().position(|k| *k == vk).map_or(0, |i| (i + 1) % KEYS.len());
+    // N, the first, is never a function key, so this ends.
+    while !free(KEYS[i], menu) {
+        i = (i + 1) % KEYS.len();
+    }
+    KEYS[i]
 }
 pub fn next_volume(now: u32) -> u32 {
     [50, 100, 150, 200].into_iter().find(|v| *v > now).unwrap_or(50)
@@ -167,7 +193,7 @@ impl Voice {
         }
         let news: Vec<News> = self.audio.iter().flat_map(|a| a.from.try_iter()).collect();
         let mut out = Vec::new();
-        for n in news {
+        for n in newest(news) {
             match n {
                 News::Frame(b) if !all.is_empty() && !b.is_empty() && b.len() <= MOST_BYTES => {
                     self.number = self.number.wrapping_add(1);
@@ -243,6 +269,18 @@ impl Voice {
     }
 }
 
+/// A second of frames. Read every frame of the game there are only a few; more is what was said while it didn't
+/// come here (a loading screen with the key held), and only the end of that still goes out, not one stale burst.
+const MOST_FRAMES: usize = 50;
+fn newest(news: Vec<News>) -> impl Iterator<Item = News> {
+    let mut old = news.iter().filter(|n| matches!(n, News::Frame(_))).count().saturating_sub(MOST_FRAMES);
+    news.into_iter().filter(move |n| {
+        if !matches!(n, News::Frame(_)) || old == 0 { return true }
+        old -= 1;
+        false
+    })
+}
+
 const CLOSE: f32 = 5.0;
 const REACH: f32 = 45.0;
 const FAR: f32 = 0.45;
@@ -284,15 +322,51 @@ mod tests {
 
     #[test]
     fn the_key_and_the_choice_survive_the_file() {
-        assert_eq!([None, Some("n"), Some("B"), Some("7"), Some("F5"), Some("f24"), Some("F25"), Some("F"), Some("tab")].map(key),
+        // As read: `key` also checks it against the menu's key, which is kept for the whole game, not for a test.
+        assert_eq!([None, Some("n"), Some("B"), Some("7"), Some("F5"), Some("f24"), Some("F25"), Some("F"), Some("tab")].map(read_key),
             [N, N, 0x42, 0x37, 0x74, 0x87, N, 0x46, N]);
-        assert!([0x42, 0x37, 0x74, 0x87, N].iter().all(|k| key(Some(&key_name(*k))) == *k));
-        let round = (0..KEYS.len()).fold(N, |k, _| next_key(k));
-        assert_eq!((round, next_key(0x39), KEYS.map(key_name).join(" ").as_str()), (N, N, "N B H T U Y F7 F8 F9"));
+        assert!([0x42, 0x37, 0x74, 0x87, N].iter().all(|k| read_key(Some(&key_name(*k))) == *k));
+        let round = (0..KEYS.len()).fold(N, |k, _| next_key_beside(k, crate::menu::F6));
+        assert_eq!((round, next_key_beside(0x39, crate::menu::F6), KEYS.map(key_name).join(" ").as_str()), (N, N, "N B H T U Y F7 F8 F9"));
         assert_eq!([0, 50, 100, 170, 200].map(next_volume), [50, 100, 150, 200, 50]);
+        // Kept as it was when nothing else has the key.
+        assert!([0x42, 0x37, 0x74, 0x87, N].iter().all(|k| free(*k, crate::menu::F6)));
         let all = [Mode::Off, Mode::Hold, Mode::Open];
         assert!(all.iter().all(|m| Mode::read(Some(m.word())) == *m) && Mode::read(None) == Mode::Hold);
         assert_eq!(all.map(Mode::next), [Mode::Hold, Mode::Open, Mode::Off]);
+    }
+
+    #[test]
+    fn what_the_voice_chat_tells_fits_the_menu() {
+        for said in [[true, false], [false, true]] {
+            let mut v = Voice { said, ..Voice::default() };
+            let text = v.news().unwrap();
+            assert!(crate::menu::tests::fits_under_the_list(text, 0.28), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_voice_key_never_takes_one_already_used() {
+        // F7 opening the menu: neither read from the file nor chosen in the menu.
+        let f7 = 0x76;
+        assert!(!free(f7, f7) && free(f7, crate::menu::F6));
+        assert!(TAKEN.iter().all(|k| !free(*k, crate::menu::F6)));
+        assert_eq!((next_key_beside(0x59, f7), next_key_beside(0x59, crate::menu::F6)), (0x77, f7));
+        let round: Vec<u32> = (0..KEYS.len()).scan(N, |k, _| { *k = next_key_beside(*k, f7); Some(*k) }).collect();
+        assert!(!round.contains(&f7) && round.contains(&N) && round.contains(&0x78), "{round:?}");
+        // One not in the list, from the file, goes back to the first.
+        assert_eq!(next_key_beside(0x39, f7), N);
+    }
+
+    #[test]
+    fn only_the_newest_second_of_frames_goes_out_after_a_long_wait() {
+        let few: Vec<News> = (0..5u8).map(|i| News::Frame(vec![i])).chain([News::NoMic]).collect();
+        assert_eq!(newest(few.clone()).collect::<Vec<_>>(), few);
+        let mut many: Vec<News> = (0..120u8).map(|i| News::Frame(vec![i])).collect();
+        many.insert(3, News::Level(0.5));
+        let kept: Vec<News> = newest(many).collect();
+        assert_eq!(kept.len(), MOST_FRAMES + 1);
+        assert_eq!((&kept[0], &kept[1], kept.last()), (&News::Level(0.5), &News::Frame(vec![70]), Some(&News::Frame(vec![119]))));
     }
 
     #[test]
