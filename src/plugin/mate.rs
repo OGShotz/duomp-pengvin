@@ -440,8 +440,7 @@ impl App {
     pub(super) fn posed(&self, now: f64) -> Vec<crate::pose::Shown> {
         let one = |id: Id, track: &Track, body: &Body, vitals: &Vitals, swings: &Swings| {
             let entity = body.entity.filter(|e| body.shown() && game::alive(*e))?;
-            let on_foot = track.latest().is_some_and(|f| f.ride.is_none() && f.flags & (state::DEAD | state::IN_VEHICLE) == 0);
-            let may = on_foot && !track.stale(now) && !vitals.is_down() && !body.moves.untouchable() && !body.moves.lies() && !swings.at_work() && !game::in_vehicle(entity);
+            let may = track.latest().is_some_and(|f| crate::pose::alike(f, entity, self.set.poses_in_cars)) && !track.stale(now) && !vitals.is_down() && !body.moves.untouchable() && !body.moves.lies() && !swings.at_work();
             Some(crate::pose::Shown { id, body: entity, may })
         };
         let friend = one(self.partner.unwrap_or(HOST_ID), &self.track, &self.body, &self.vitals, &self.swings);

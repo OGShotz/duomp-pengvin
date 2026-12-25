@@ -100,6 +100,7 @@ struct Settings {
     make_up_ping: bool,
     pedals: bool,
     poses: bool,
+    poses_in_cars: bool,
     map_icons: bool,
     pvp: bool,
     allow_bring: bool,
@@ -153,6 +154,7 @@ impl Settings {
             make_up_ping: on("make_up_ping", true),
             pedals: on("share_pedals", true),
             poses: on("share_poses", true),
+            poses_in_cars: on("poses_in_cars", true),
             map_icons: on("map_icons", true),
             pvp: on("pvp", false),
             allow_bring: always("allow_bring", true),
@@ -173,7 +175,7 @@ impl Settings {
             text += &format!("menu_key={key}\n");
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = fs::write(dir.join("online.ini"), text);
@@ -2659,10 +2661,14 @@ impl App {
         let mut all = Vec::new();
         if self.set.poses && (status.connected || self.test) {
             all = self.posed(now);
-            all.extend(self.others.posed(now));
+            all.extend(self.others.posed(now, self.set.poses_in_cars));
             all.retain(|s| distance(game::position(s.body), pos) < FAR);
         }
-        let own = Some(me).filter(|e| !all.is_empty() && mine.is_none() && game::alive(*e) && !game::in_vehicle(*e));
+        // In a vehicle as well, but not on the way in or out: that is a body on foot to one game and one that sits to the other.
+        let own = Some(me).filter(|e| !all.is_empty() && game::alive(*e) && match mine {
+            Some(_) => self.set.poses_in_cars && game::in_vehicle(*e),
+            None => !game::in_vehicle(*e),
+        });
         if let Some(p) = self.poses.run(now, now as u32, own, &all) {
             if self.test {
                 self.poses.hear(self.partner.unwrap_or(HOST_ID), &p);

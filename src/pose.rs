@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use crate::game::{self, Entity};
 use crate::link::Id;
+use crate::state::{self, State};
 use crate::world;
 
 pub const TAG: u8 = 62;
@@ -21,9 +22,12 @@ const POSE: u8 = 1;
 const HEAD: usize = 2 + 4 + 8 + 2 + 4;
 /// All of one message; the line takes some 1200.
 const MOST: usize = 1000;
-/// Every other picture for one or two friends. The host passes on what goes to more, so then it is less.
-const EACH_MS: f64 = 30.0;
-const EACH_OF_MANY_MS: f64 = 45.0;
+/// Every picture for one friend, every other for two. The host passes on what goes to more, so then it is less.
+const EACH_MS: [f64; 3] = [14.0, 30.0, 45.0];
+/// A message is shown bit by bit until the next is there, so the body would always be one behind. It goes this much
+/// further instead, as the bones moved last, but never by more than this turn.
+const AHEAD_MS: f32 = 40.0;
+const AHEAD_MOST: f32 = 0.8;
 /// So long after the game last drew a body this way it still counts as drawn so.
 const DRAWN_MS: f64 = 100.0;
 const OLD_MS: u128 = 400;
@@ -64,6 +68,13 @@ fn between(a: Turn, b: Turn, t: f32) -> Turn {
     let mix: Turn = std::array::from_fn(|k| a[k] * side * (1.0 - t) + b[k] * t);
     let n = mix.iter().map(|v| v * v).sum::<f32>().sqrt();
     if n > 0.001 { mix.map(|v| v / n) } else { b }
+}
+
+/// `to`, and on by `share` of the way from `was`. As it is for a turn too large to say which way it goes.
+fn beyond(was: Turn, to: Turn, share: f32) -> Turn {
+    let dot = (0..4).map(|k| was[k] * to[k]).sum::<f32>().abs().min(1.0);
+    let far = 2.0 * dot.acos();
+    if share <= 0.0 || far > AHEAD_MOST { to } else { between(was, to, 1.0 + share.min(AHEAD_MOST / far.max(0.001))) }
 }
 
 /// Three of the four numbers in 15 bits each; the largest follows from them.
@@ -163,6 +174,11 @@ impl Pose {
         let find = |p: &Pose| p.places.iter().find(|p| p.0 == i).map(|p| p.1);
         let to = find(self)?;
         Some(find(from).map_or(to, |was| std::array::from_fn(|k| was[k] + (to[k] - was[k]) * t)))
+    }
+    /// Where it will be by `share` of the time that went by since `was`.
+    fn ahead(&self, was: &Pose, share: f32) -> Pose {
+        let turns = self.turns.iter().enumerate().map(|(i, q)| q.map(|q| was.turns.get(i).copied().flatten().map_or(q, |w| beyond(w, q, share)))).collect();
+        Pose { turns, places: self.places.iter().filter_map(|p| Some((p.0, self.place(was, p.0, 1.0 + share)?))).collect() }
     }
     fn mixed(&self, from: &Pose, t: f32) -> Pose {
         Pose {
@@ -404,10 +420,14 @@ fn skeleton_of(e: Entity) -> Option<usize> {
 
 /// A body as it is drawn, by checked copies: how each bone hangs on its parent, and how far each reaches.
 struct Seen {
-    skeleton: usize,
-    shared: usize,
-    print: u32,
+    hang: Arc<Hang>,
     parts: Vec<(Option<Turn>, [f32; 3])>,
+}
+/// What stays the same from picture to picture, and takes longest to find out.
+struct Hang {
+    table: usize,
+    parents: Vec<Option<usize>>,
+    print: u32,
     reach: Vec<f32>,
 }
 
@@ -415,7 +435,8 @@ fn word(b: &[u8], at: usize) -> usize {
     b[at..at + 8].iter().rev().fold(0, |n, v| n << 8 | usize::from(*v))
 }
 
-fn look(e: Entity) -> Option<Seen> {
+/// `known`: the same body a moment ago.
+fn look(e: Entity, known: Option<&Arc<Hang>>) -> Option<Seen> {
     let skeleton = skeleton_of(e)?;
     let head = world::bytes(skeleton, 0x1DC)?;
     let half = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as usize;
@@ -424,23 +445,32 @@ fn look(e: Entity) -> Option<Seen> {
         return None;
     }
     let table = world::bytes(word(&head, 0x18).checked_add(0x40)?, 8).map(|b| word(&b, 0))?;
-    let parents: Vec<Option<usize>> = world::bytes(table, shared * 2)?.chunks_exact(2).enumerate()
-        .map(|(i, c)| usize::try_from(i16::from_le_bytes([c[0], c[1]])).ok().filter(|p| *p < i)).collect();
     let bones: Vec<Bone> = world::bytes(buffer + 48 * (n + 1), 48 * shared)?.chunks_exact(48).map(|c| {
         let f: [f32; 12] = std::array::from_fn(|i| f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]]));
         Bone { q: [f[0], f[1], f[2], f[3]], t: [f[4], f[5], f[6], f[7]], s: [f[8], f[9], f[10], f[11]] }
     }).collect();
-    let (parts, reach) = hangs(&parents, &bones);
-    parts[..4].iter().all(|p| p.0.is_some()).then(|| Seen { skeleton, shared, print: print(&parents), parts, reach })
+    let hang = match known.filter(|h| h.table == table && h.parents.len() == shared) {
+        Some(h) => h.clone(),
+        None => {
+            let parents: Vec<Option<usize>> = world::bytes(table, shared * 2)?.chunks_exact(2).enumerate()
+                .map(|(i, c)| usize::try_from(i16::from_le_bytes([c[0], c[1]])).ok().filter(|p| *p < i)).collect();
+            Arc::new(Hang { table, print: print(&parents), reach: reaches(&parents, &bones), parents })
+        }
+    };
+    let parts = hangs(&hang.parents, &bones);
+    parts[..4].iter().all(|p| p.0.is_some()).then_some(Seen { hang, parts })
 }
 
-fn hangs(parents: &[Option<usize>], bones: &[Bone]) -> (Vec<(Option<Turn>, [f32; 3])>, Vec<f32>) {
-    let parts = parents.iter().zip(bones).map(|(p, b)| {
+fn hangs(parents: &[Option<usize>], bones: &[Bone]) -> Vec<(Option<Turn>, [f32; 3])> {
+    parents.iter().zip(bones).map(|(p, b)| {
         let Some(up) = p.map(|p| &bones[p]) else { return (whole(b.q), [b.t[0], b.t[1], b.t[2]]) };
         let Some(q) = whole(up.q).map(back) else { return (None, [0.0; 3]) };
         let at = turned(q, std::array::from_fn(|k| b.t[k] - up.t[k]));
         (whole(mul(q, b.q)).filter(|_| at.iter().all(|v| v.is_finite())), at)
-    }).collect();
+    }).collect()
+}
+
+fn reaches(parents: &[Option<usize>], bones: &[Bone]) -> Vec<f32> {
     let mut reach = vec![0.0f32; bones.len()];
     for (i, b) in bones.iter().enumerate() {
         let mut up = parents[i];
@@ -451,7 +481,7 @@ fn hangs(parents: &[Option<usize>], bones: &[Bone]) -> (Vec<(Option<Turn>, [f32;
             up = parents[p];
         }
     }
-    (parts, reach)
+    reach
 }
 
 fn print(parents: &[Option<usize>]) -> u32 {
@@ -482,6 +512,8 @@ struct Theirs {
     rig: Rig,
     from: Arc<Pose>,
     to: Arc<Pose>,
+    /// As it was told, where `to` is a guess of what comes next.
+    told: Arc<Pose>,
     at: Instant,
     gap: f32,
 }
@@ -491,6 +523,15 @@ pub struct Shown {
     pub id: Id,
     pub body: Entity,
     pub may: bool,
+}
+
+/// Whether they live, and are both on foot or both in a vehicle: what is sent of one who sits is nothing for one who stands.
+pub fn alike(f: &State, body: Entity, in_cars: bool) -> bool {
+    fits(f, in_cars).is_some_and(|rides| rides == game::in_vehicle(body))
+}
+fn fits(f: &State, in_cars: bool) -> Option<bool> {
+    let rides = f.flags & state::IN_VEHICLE != 0;
+    (f.flags & state::DEAD == 0 && rides == f.ride.is_some() && (in_cars || !rides)).then_some(rides)
 }
 
 struct Soft {
@@ -503,7 +544,7 @@ struct Soft {
 #[derive(Default)]
 pub struct Poses {
     sent_at: f64,
-    own: Option<(Entity, Rig)>,
+    own: Option<(Entity, Rig, Arc<Hang>)>,
     rig_at: f64,
     before: Vec<[f32; 3]>,
     shifts: Vec<bool>,
@@ -529,9 +570,11 @@ impl Poses {
                 let gap = now.duration_since(t.at).as_secs_f32();
                 let part = (gap / t.gap).clamp(0.0, 1.0);
                 let shown = if part >= 1.0 { t.to.clone() } else { Arc::new(t.to.mixed(&t.from, part)) };
-                Theirs { time, rig, from: shown, to, at: now, gap: gap.clamp(0.02, 0.15) }
+                let (gap, since) = (gap.clamp(0.014, 0.15), time.wrapping_sub(t.time) as f32);
+                let share = if since < 120.0 { (gap * 1000.0).min(AHEAD_MS) / since } else { 0.0 };
+                Theirs { time, rig, from: shown, to: Arc::new(to.ahead(&t.told, share.min(2.0))), told: to, at: now, gap }
             }
-            None => Theirs { time, rig, from: to.clone(), to, at: now, gap: 0.05 },
+            None => Theirs { time, rig, from: to.clone(), to: to.clone(), told: to, at: now, gap: 0.05 },
         };
         self.theirs.insert(from, new);
         true
@@ -544,20 +587,20 @@ impl Poses {
             return None;
         }
         let gone = (now - std::mem::replace(&mut self.ran, now)).clamp(0.0, 100.0);
-        let each = if all.len() > 2 { EACH_OF_MANY_MS } else { EACH_MS };
+        let each = EACH_MS[all.len().clamp(1, 3) - 1];
         let mut known = Known::new();
         let mut out = None;
         if let Some(me) = own {
-            if self.own.is_none_or(|o| o.0 != me) || now - self.rig_at > 2000.0 {
+            if self.own.as_ref().is_none_or(|o| o.0 != me) || now - self.rig_at > 2000.0 {
                 self.rig_at = now;
-                self.own = look(me).map(|s| (me, Rig { model: game::model(me), shared: s.shared as u16, print: s.print }));
+                self.own = look(me, None).map(|s| (me, Rig { model: game::model(me), shared: s.parts.len() as u16, print: s.hang.print }, s.hang));
             }
-            if let Some((_, rig)) = self.own {
+            if let Some((_, rig, hang)) = self.own.clone() {
                 let bones = bones_of(rig);
-                if now - self.sent_at >= each && bones.known() && let Some(s) = look(me).filter(|s| (s.shared as u16, s.print) == (rig.shared, rig.print)) {
+                if now - self.sent_at >= each && bones.known() && let Some(s) = look(me, Some(&hang)).filter(|s| (s.parts.len() as u16, s.hang.print) == (rig.shared, rig.print)) {
                     self.sent_at = now;
                     self.watch(&s);
-                    out = Some(chosen(&s.parts, &s.reach, &self.shifts, &bones).encode(time, rig));
+                    out = Some(chosen(&s.parts, &s.hang.reach, &self.shifts, &bones).encode(time, rig));
                 }
                 if let Some(s) = skeleton_of(me) { known.insert(s, (bones, None)); }
             }
@@ -622,9 +665,9 @@ impl Poses {
     }
 
     pub fn line(&self) -> String {
-        let bones = self.own.map(|o| bones_of(o.1));
+        let bones = self.own.as_ref().map(|o| bones_of(o.1));
         let count = |f: fn(&Bones) -> &Vec<AtomicBool>| bones.as_ref().map_or(0, |b| f(b).iter().filter(|b| b.load(Relaxed)).count());
-        format!("poses: own bones {} moved {} worked out {}, heard of {}, shown {}", self.own.map_or(0, |o| o.1.shared), count(|b| &b.animated), count(|b| &b.driven),
+        format!("poses: own bones {} moved {} worked out {}, heard of {}, shown {}", self.own.as_ref().map_or(0, |o| o.1.shared), count(|b| &b.animated), count(|b| &b.driven),
             self.theirs.len(), SHOWN.load(Relaxed))
     }
 }
@@ -705,7 +748,7 @@ mod tests {
             let at = turned(uq, t);
             bones.push(Bone { q: mul(uq, q), t: [ut[0] + at[0], ut[1] + at[1], ut[2] + at[2], 0.0], s: [1.0; 4] });
         }
-        let (parts, reach) = hangs(&parents, &bones);
+        let (parts, reach) = (hangs(&parents, &bones), reaches(&parents, &bones));
         for (p, (q, t)) in parts.iter().zip(own) {
             assert!(alike(p.0.unwrap(), q) && crate::motion::distance(p.1, t) < 1e-5, "{p:?} {t:?}");
         }
@@ -766,6 +809,30 @@ mod tests {
     }
 
     #[test]
+    fn a_body_goes_on_as_it_moved_but_no_large_turn_is_guessed() {
+        let pose = |angle: f32| Pose { turns: vec![Some(about(2, angle)), None], places: vec![(0, [angle, 0.0, 0.0])] };
+        let next = pose(0.3).ahead(&pose(0.2), 1.0);
+        assert!(alike(next.turns[0].unwrap(), about(2, 0.4)) && next.turns[1].is_none() && (next.places[0].1[0] - 0.4).abs() < 1e-5, "{next:?}");
+        assert!(alike(pose(1.5).ahead(&pose(0.2), 1.0).turns[0].unwrap(), about(2, 1.5)));
+        assert!(alike(pose(0.3).ahead(&pose(0.3), 2.0).turns[0].unwrap(), about(2, 0.3)));
+        // One leg of a runner, told of 60 times a second: how far off it is as the next message comes.
+        let leg = |ms: f32| 0.7 * (ms * 0.01).sin();
+        let off = |share: f32| (0..60).map(|i| i as f32 * 16.0).map(|t| {
+            let shown = pose(leg(t + 16.0)).ahead(&pose(leg(t)), share).turns[0].unwrap();
+            (2.0 * shown[2].atan2(shown[3]) - leg(t + 32.0)).abs()
+        }).fold(0.0, f32::max);
+        assert!(off(1.0) < off(0.0) * 0.3, "{} then {}", off(0.0), off(1.0));
+    }
+
+    #[test]
+    fn who_sits_is_only_shown_so_on_one_who_sits() {
+        let f = |flags: u8, rides: bool| State { flags, ride: rides.then(crate::state::Ride::default), ..State::default() };
+        let all = [f(0, false), f(state::IN_VEHICLE, true), f(state::IN_VEHICLE, false), f(0, true), f(state::DEAD, false)];
+        assert_eq!(all.each_ref().map(|f| fits(f, true)), [Some(false), Some(true), None, None, None]);
+        assert_eq!(all.each_ref().map(|f| fits(f, false)), [Some(false), None, None, None, None]);
+    }
+
+    #[test]
     fn it_goes_on_from_what_is_shown_and_old_ones_are_dropped() {
         let rig = Rig { model: 1, shared: 4, print: 2 };
         let say = |time: u32, angle: f32| Pose { turns: vec![Some(about(2, angle)); 4], places: vec![(0, [0.0; 3])] }.encode(time, rig);
@@ -776,7 +843,7 @@ mod tests {
         p.hear(1, &say(130, 1.0));
         p.hear(1, &say(135, 2.0));
         let t = &p.theirs[&1];
-        assert!(alike(t.to.turns[0].unwrap(), about(2, 2.0)) && !alike(t.from.turns[0].unwrap(), about(2, 1.0)), "{:?}", t.from);
+        assert!(alike(t.told.turns[0].unwrap(), about(2, 2.0)) && !alike(t.from.turns[0].unwrap(), about(2, 1.0)), "{:?}", t.from);
         // After a restart of their game the clock begins anew.
         p.theirs.get_mut(&1).unwrap().at = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap();
         p.hear(1, &say(5, 0.5));
