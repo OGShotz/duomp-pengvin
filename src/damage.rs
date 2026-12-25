@@ -1025,21 +1025,24 @@ impl Damage {
                 let rank = |n: &Near| n.looked + if now - n.touched < 700.0 { 0.0 } else { 400.0 };
                 rank(a).total_cmp(&rank(b))
             });
-            if let Some(n) = next.filter(|n| now - n.looked >= 60.0)
-                && w.alive(n.entity)
-            {
-                let is = w.parts(n.entity);
-                let loss = n.was.map_or(Loss::default(), |was| Loss::between(was, is));
-                (n.was, n.looked) = (Some(is), now);
-                if !loss.nothing() {
-                    let who: Vec<Entity> = v.mine.filter(|_| v.driving).into_iter().chain([v.me]).collect();
-                    let close = n.path.now().zip(my).is_some_and(|(p, m)| distance(p.0, m.1) < 6.5);
-                    let by_me = now - n.touched < ONE_CRASH_MS || close && now - self.bumped < 600.0;
-                    let ran_into = by_me;
-                    let by_me = w.hurt_by(n.entity, &who) || by_me;
-                    let loss = if n.key == DRIVEN && ran_into { loss.bump() } else { loss };
-                    if by_me && !loss.nothing() {
-                        hits.push((n.key, n.entity, [0.0; 3], [0.0; 3], loss));
+            // Looked at even when it isn't there now: left the oldest, it was the next one every time, and no other
+            // car near was looked at again until it came back.
+            if let Some(n) = next.filter(|n| now - n.looked >= 60.0) {
+                n.looked = now;
+                if w.alive(n.entity) {
+                    let is = w.parts(n.entity);
+                    let loss = n.was.map_or(Loss::default(), |was| Loss::between(was, is));
+                    n.was = Some(is);
+                    if !loss.nothing() {
+                        let who: Vec<Entity> = v.mine.filter(|_| v.driving).into_iter().chain([v.me]).collect();
+                        let close = n.path.now().zip(my).is_some_and(|(p, m)| distance(p.0, m.1) < 6.5);
+                        let by_me = now - n.touched < ONE_CRASH_MS || close && now - self.bumped < 600.0;
+                        let ran_into = by_me;
+                        let by_me = w.hurt_by(n.entity, &who) || by_me;
+                        let loss = if n.key == DRIVEN && ran_into { loss.bump() } else { loss };
+                        if by_me && !loss.nothing() {
+                            hits.push((n.key, n.entity, [0.0; 3], [0.0; 3], loss));
+                        }
                     }
                 }
             }
@@ -1070,7 +1073,13 @@ impl Damage {
             }
         }
         let Some((_, key, e)) = next else { return };
-        let Some(h) = self.heard.get_mut(&key).filter(|_| w.alive(e)) else { return };
+        let Some(h) = self.heard.get_mut(&key) else { return };
+        // One that isn't there now waits its turn like the rest: left the oldest, it was picked every frame, and no
+        // other copy was made as the friend has it until it came back.
+        if !w.alive(e) {
+            h.meet(e).at = now;
+            return;
+        }
         if let Some((_, model, pos)) = h.which
             && !h.meet(e).sure
         {
@@ -1405,6 +1414,8 @@ mod tests {
         driven: u32,
         sets: u32,
         occupied: HashSet<Entity>,
+        /// One the game no longer has, but whose last place is still known, as `cars::lately` keeps it.
+        ghost: Option<(Entity, Place)>,
     }
 
     impl Sim {
@@ -1429,6 +1440,9 @@ mod tests {
 
     impl World for Sim {
         fn alive(&mut self, e: Entity) -> bool { self.cars.contains_key(&e) }
+        fn about(&mut self, e: Entity) -> Option<Place> {
+            self.cars.get(&e).map(|b| b.pos).or(self.ghost.filter(|g| g.0 == e).map(|g| g.1))
+        }
         fn occupied(&mut self, e: Entity) -> bool { self.occupied.contains(&e) }
         fn place(&mut self, e: Entity) -> (Place, Place) { (self.cars[&e].pos, [0.0; 3]) }
         fn model(&mut self, _: Entity) -> u64 { 7 }
@@ -1726,6 +1740,34 @@ mod tests {
         t.frames(300, street);
         assert!((t.sim[1].at(5).parts.health[0] - 0.3).abs() < 0.01);
         assert_eq!((t.sim[1].fixed, t.sim[0].fixed), (0, 0));
+    }
+
+    #[test]
+    fn a_copy_that_is_gone_here_for_now_keeps_no_other_copy_from_its_turn() {
+        let mut t = traffic(false);
+        t.sim[0].put(6, [30.0, 0.0, 0.0]);
+        t.sim[0].at(6).parts.health = [0.6, 1.0, 1.0];
+        let view = |i| View { traffic: if i == 0 { vec![(8, car(6)), (9, car(5))] } else { vec![(8, car(7)), (9, car(5))] }, ..street(i) };
+        t.frames(100, view);
+        for want in [0.5, 0.3] {
+            t.sim[0].at(5).parts.health = [want, 1.0, 1.0];
+            t.frames(200, view);
+            let got = t.sim[1].at(5).parts.health[0];
+            assert!((got - want).abs() < 0.01, "{got} for {want}");
+        }
+    }
+
+    #[test]
+    fn a_car_near_that_is_gone_here_for_now_keeps_no_other_from_being_looked_at() {
+        let mut t = traffic(false);
+        t.sim[1].ghost = Some((car(7), [2.0, 0.0, 0.0]));
+        let view = |i| if i == 0 { street(0) } else { View { traffic: vec![(8, car(7)), (9, car(5))], ..street(1) } };
+        t.frames(30, view);
+        t.sim[1].at(5).parts.health = [0.7, 1.0, 1.0];
+        t.sim[1].shot.insert(car(5));
+        t.frames(100, view);
+        let got = t.sim[0].at(5).parts.health[0];
+        assert!((got - 0.7).abs() < 0.02, "{got}");
     }
 
     #[test]
