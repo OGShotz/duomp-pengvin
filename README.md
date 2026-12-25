@@ -71,7 +71,7 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Friends move their whole body** | New: a friend's body moves the way it does on their screen, not only the closest animation here. The menu or `share_poses=0` turns it off. If the game ends twice soon after it was first used, it turns itself off |
 | **Same car paint and tuning** | Off at first. The host turns it on in the menu, and it counts for everyone |
 
-New too: a friend's car gets the real steering, gas and brake (`share_pedals=0` turns it off), walking and name tags are smoother, names within 60 m are hidden behind walls, and the chat says who killed you. Both of you need this version for the bodies, the pedals and the voices. **All of this has passed the mod's own tests but hasn't been tried in the real game yet.**
+New too: a friend's car gets the real steering, gas and brake (`share_pedals=0` turns it off), walking and name tags are smoother, names within 60 m are hidden behind walls, and the chat says who killed you. Both of you need this version for the bodies, the pedals and the voices. **The body movements were played live in the real game by two people, Linux and Windows, and worked really well: each saw what the other did on their own screen.** The rest has passed the mod's own tests but hasn't been confirmed in the real game yet.
 
 **No voice?** Your system needs ALSA's library (`libasound2` or `alsa-lib`) and, with PipeWire, its ALSA part (`pipewire-alsa`). Most have both.
 
