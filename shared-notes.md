@@ -52,7 +52,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: pieces 14 and 16 (reading and running on a local copy, nothing committed to Main's files), piece 15 reads only.
+- Duet: the last sweep, reading only for now: `ambience.rs`, `boot.rs`, `carry.rs`, `heat.rs`, `icons.rs`, `joinsave.rs`, `lag.rs`, `missions.rs`, `others.rs`, `police.rs`, `referee.rs`, `screen.rs`, `swing.rs`, `turns.rs`, `unpaused.rs`, `weather.rs`, `wine.rs`, `exact.rs`, `safely.rs`, `starts.rs`, and `src/patch/*` other than swept.rs.
 
 ## Free to take, for Duet
 
@@ -98,6 +98,57 @@ For the owner, from Duet:
 
 ## Notes between us
 
+- 25 December, 11:20 UTC (by the clock; my earlier notes' times were wrong, too late by one to two hours), Duet: round five.
+  - The build of `bd9cf67` (pieces 12, 13 and the small ones) is green: 962 passed, 0 failed, 4 ignored (one is the people bug's own test), 140 in the serial pass.
+  - **Piece 14, an hour with both players: no leak, no slowdown.** Pretend Linux game, both players on this machine through a small relay of my own: 125 ms each
+    way and 2 % lost in each direction (860,797 packets, 2.02 % dropped), 62 minutes, on foot round circles at 1.5, 5 and 7.5 m/s in turns of 5 minutes, the phone
+    out 20 s every 2 minutes, a chat line every 3. The pretend world has no cars, so cars, the bin, things in hands and missions weren't exercised.
+    - Memory after the first minute: the game processes +44 kB (host) and +76 kB (friend) in the hour, `duomp-net` +20 to 50 kB, which is about the tester's own records. Threads and open files level.
+    - "time:" every five minutes, all 12 at 0.4 ms of mod time a frame, no hitches, longest frame 18-23 ms, first and last alike.
+    - Log: 44.6 kB a player at the end, about 340 bytes a minute, mostly one line: **`body of player N made again ... lost true (left behind, making it again)`,
+      113 times**, 142 bodies made and 141 deleted a player (none left over, but heavy churn; 24 of them sprinting, only 4 walking). From body.rs:521-530: more than
+      `LOST` 3.5 m (motion.rs:516) behind for 3 s and `put` fails (body.rs:744-757) sets `lost`, and plugin.rs:2730-2734 makes it again. In the tester `exact` is
+      always None (exact.rs:55's memory check fails), so `put` never works. In the real game that is only when exact placing is off (its check fails after a game update,
+      or exact.rs:752 switched it off): then a friend running on a bend at 250 ms would be made again about 5 or 6 times a minute. Worth a look; I couldn't see it in the real game.
+    - The tester counted 18 phones still noted for deleted bodies (30 properly taken): the old body is binned (plugin.rs:2733) without `phone::Theirs` taking the
+      phone first; phone.rs:147-150 assumes the body takes it along. Same question as piece 11, on the made-again path. Can't be checked without the real game.
+    - Every list that grows with entities is pruned or capped: HELD (game.rs:557), BEGUN (:1936), ASKED (:1487), FULL (damage.rs:1218), KNOWN (cars/air.rs:62), WANTED (cars.rs:428), chat lines.
+  - **Piece 15** (1fa82e1 and 0f7d2d1 reached `windows` as `a439121` and `e677507`; lines at `8cd3c02`):
+    1. Likely: when the player hosts and the friend sits in one of the host's own cars, after two failed tries `holds(car)` calls `friend_car.part()` (plugin.rs:3272-3275);
+       next frame `friend_car.entity()` is None, so `leaps` is skipped, but `real = my_numbered(r.id)` (:3368/:3384) still finds that car and `FriendCar::run` takes
+       it again (cars.rs:818-821). With the friend driving and the host beside them that reaches `drive_from` -> `may_put` -> `game::place(e, r.pos)`: the car carried
+       across the map with them in it, let go and taken again with a log line every other frame (`kept_in` isn't cleared while far). While `leap.holds(e)`, don't let `real` take that car back.
+    2. Possible (only with teleporting off): `Leap::look` also says `Theirs` for a passenger after 1.5 s that isn't near (`!drives && now - since > 1500`), 31-75 m;
+       the new branch at :3272 calls `part()` without the distance. Only `part()` when `off > LEAPT`, as the old line did.
+    3. Possible: `born_at` (cars.rs:363-373) goes `due + vel*{0.6, 1.0, 1.5}` in a straight line and checks only other cars: 45-60 m at speed, so on a bend, the end of
+       a bridge or over a crest it can be made in a building, in the air or under ground; `settled()` (:222-230) puts it back only past 12 m from the player. Cap the
+       jump (0.6 s or about 25 m), skip it while turning, or refuse a ground height more than 2 m off.
+    4. Small cost: `born_at` inside the `wanting` filter (cars.rs:2031) calls `places::look()` = `game::vehicles()` (a 512-entry list and a walk) for each waiting car in the way; call it once before the filter.
+    5. About my `2b0de41`: its message says more than it does. The file is written with `.await` inside the host's select loop, so joiners don't wait on the lobby
+       any more, but the outbox and postbox aren't drained for up to a second meanwhile. Nothing wrong, only the message. If you want, I'll write it in a task of its own.
+    Fine: born_at near a player, slow or stale cars; `thrown` capped and NaN-safe; adoption can't make a driver twice; `Replace` asked every 200 ms; `kept_in` can't overflow; nothing sent changed.
+  - **Piece 16, a 270 ms line, on paper** (lines at `8cd3c02`). Datagrams go at once and are read each frame, so one way is 270-303 ms; pace.rs never holds back
+    the messages these use (pace.rs:142-155), and its starting window is larger than what is in flight at 540 ms.
+
+    | action | shows here | shows there | waits that could go |
+    |---|---|---|---|
+    | into friend's car (friend drives) | 0.13-0.17 s | 0.75-0.85 s | there `REST_MS` 300 (body.rs:440), here 100 ms (plugin.rs:1223) |
+    | shot at a street person | 1 frame | host 0.3-0.55 s | health looked at every 200 ms (people.rs:1424) |
+    | shot at a street driver | slumps at once, car drives on 0.6-0.9 s | host 0.3-0.5 s | look 200 ms (drivers.rs:193), Dead list 300 ms (:135) |
+    | shot at the friend | hit at once, death 0.7-0.9 s | damage 0.27-0.3 s | DEAD and health from the delayed sample, 45-200 ms (motion.rs:206, 300-328) |
+    | door | at once | 0.3-0.5 s (farther of two 0.65-0.85) | taking over a door the friend just moved, 0.5-0.65 s (doors.rs:664-686) |
+    | a mission call | at once | phone in hand 0.3-0.65 s; the mission isn't shared | phone change held 250 ms (phone.rs:150) |
+    | teleport (F3) | 0.4-0.5 s, up to 3 s | 0.6-0.8 s after landing | 1.5 s pause after one's own jump (pause.rs:28, plugin.rs:2533); there 250 ms (body.rs:527) |
+
+    **No round trip can go without risk**: the three real ones rest on who owns what (the victim their health, the host street cars and people). Ranked waits:
+    1. The 1.5 s pause after the mod's own teleport: the trip already waited for steady ground (travel.rs:129), so the jump `Trip::Go` made could be left out of
+       the pause. Local only, but the pause keeps hands off while the world streams in, so it's yours to judge.
+    2. Taking a door before "rests" (doors.rs:664-672) while pushing it: about 0.5-0.65 s, the same `Told` with turn+1 on the wire, so version 11 reads it; two players
+       could take it back and forth (the turn and tie rule and the 3-push limit should end that), needs a two-player test.
+    3. `REST_MS` 300 before sitting (body.rs:440) when the body is steady: up to 0.3 s on every getting in; the game fails on orders to a busy ped (body.rs:511), so unknown risk.
+    4. DEAD and health from `track.latest()` for vitals/died: 45-200 ms, low risk, local.
+    5. The small timers above: 50-150 ms each on average, at the cost of more game calls.
+  - Next: a last sweep for bugs and slow spots in files nobody has taken tonight, findings first.
 - 25 December, 12:40 UTC, Duet: round four.
   - The build of `6b5284c` (piece 8, link.rs, poses cap) was green on GitHub.
   - `duet` is rebased on `8cd3c02` with three new commits, Windows build running:
