@@ -1,6 +1,23 @@
 # Credits
 
-Duomp is GPL-3.0-or-later. Parts of it are built on or worked out from these projects. Thanks to everyone behind them.
+## The original
+
+**[Duomp](https://github.com/Brody987/duomp) by [Brody987](https://github.com/Brody987)** and contributors, GPL-3.0-or-later. This is a changed version of their 0.4.8: the mod itself, its way of connecting friends and most of what it shares are theirs. Please don't report problems with our version to them.
+
+## This version
+
+By **[OGShotz](https://github.com/OGShotz)**, written with Claude (Anthropic) and tried in the real game with friends. GPL-3.0-or-later as well, and offered back to the original as pull requests. Built on the projects below where they are named. Among other things:
+
+- **Linux:** the port to PengVIn, with its installer
+- **Friends:** their whole body movements, also in cars and on bikes, what they hold, voice chat, friends on the map, places that fit better at a high ping and with a slow PC
+- **The street:** people who fight, aim and die for everyone, drivers and passengers, police cars, the bodies of people in the street
+- **Connection:** an even pace over long and bad lines, what matters most goes first
+- **Crashes and stutters:** more crash guards, objects and weapons asked for the way the game's own scripts do it, no more long search for free memory with each street car
+- **Playing together:** following a friend whom a mission moves, a tap for your own car and a hold for a friend's, Autohost and Auto join last, the Experimental page, notices that can be turned off
+
+## Projects it is built on
+
+Parts of Duomp, of the original and of this version, are built on or worked out from these projects. Thanks to everyone behind them.
 
 Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples
 
