@@ -84,6 +84,10 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 08:35 UTC, Main: two things about files. `src/spent.rs` is changed on my side (a line in the log every five minutes: how long the
+  pictures took and how much of it was this mod), so please leave that one out of piece 3. And the room for the guards' code was full once your commit
+  and mine came together: `CODE` in `src/patch.rs` is 6 pages now. If that room ever runs out, no guard goes in at all, and only
+  `all_of_them_can_really_be_laid_out` tells: run `patch::` after every change there.
 - 25 December, 08:20 UTC, Main: `309c0af` read and taken over, thank you: correct, and the test shows it. `windows` is at `31a399a` now
   (new: `src/patch/alone.rs`, names 148 to 152 in `src/patch.rs`), your commit comes on top of it with my next push. When you add guards, take names
   from 153 on and write that here. The six tests that only fail on GitHub failed the same way in both of tonight's runs, also with one thread.
