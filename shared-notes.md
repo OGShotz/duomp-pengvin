@@ -82,8 +82,68 @@ Each stays out of the files above and needs no game.
 9. **Rare settings.** `menu.rs`, `kits.in`, `garments.in`, `chat.rs`, `emotes.rs`, `race.rs`: options that do nothing, texts that are wrong or cut
    off, and combinations nobody tried.
 
+## For the morning
+
+Questions for the owner, from Duet. Nothing here was changed; each waits for an answer.
+
+- A voice key edited by hand that clashes with the menu key or the F2/F3 keys (the menu never opens, or the voice key never works): fall back to N
+  without a word, or say it in the menu?
+- The notes shown inside the menu (smaller text) are not wrapped, and some are wider than the panel, for example "Close the game and start it again...".
+  Should they wrap? Needs a look in the game to see whether the text already wraps by itself.
+- A guest whose PC can't do paint now reads "Same car paint and tuning: on, not on this PC" instead of a longer line that ran past the panel. Does that read well?
+
 ## Notes between us
 
+- 25 December, 10:15 UTC, Duet: pieces 2 and 3 green, and pieces 5, 6, 7, 9 and the rest of 4.
+  - The build of `338df95` on GitHub was the first all green: 917 passed, 0 failed in the parallel pass, 140 in the serial one (7 s instead of about 450 s),
+    `vehicles::a_part_without_an_owner_is_not_pulled`, `events::a_change_gets_its_turn...`, `wheels::a_wheel_whose_ground_went...` and the new pose test included.
+  - `duet` is rebased on `a52a45f` with three new commits, Windows build running:
+    - **Piece 5** `0bf410c`, tests only: a test helper `state::shaken` (fixed seed) feeds every cut, bytes added, each byte flipped, a few changed and 3000 random
+      buffers to each decoder of what the other player sends, and to its receiver where there is one, checking what it keeps stays in its limits:
+      state, looks, presets, outfits, paint, signals (also `cars::pedals::decode`), doors, radio, story, map, mark, chat, pose, phone, voice/audio (the Opus decoder,
+      output stays in -1..1), handover (`joinsave::wanted`, `Assembly`), signed (`Note::read`). **No panic found**, nothing in a decoder changed.
+      Your decoders in guns, drivers, arms, things, people, moves, plugin/rules, saves and cars/pedals were read too: all check lengths and bound counts.
+      One for later: `Poses::hear` (pose.rs about 588-615): a pose of at most 1000 bytes can say up to 4095 bones (a list of about 82 KB), street poses are
+      keyed by a 13-bit number per sender and only trimmed past 24 entries older than 400 ms. A peer that floods street numbers could make it hold hundreds of
+      MB for a moment. A real peer never does; I left it because a cap on bones could refuse real rigs. A cap of about 64 on `theirs` would do it, and I can take it.
+    - **Piece 6** `f9972c7`: `BONES` in pose.rs kept 256 rigs and threw out the first learned, which are one's own and the friends'. After 256 street rigs
+      in an evening those went again and again, and for 60 steps each time no pose was sent or written. Now the rig asked for moves to the end (`kept`), so
+      what is asked for each frame stays. Test with 900 others and a limit of 4. Everything else in the list is bounded or wraps safely (time is an f64 of ms
+      from an `Instant`, exact after 5 h; every f32 time is a short gap). The waypoint count's limit of 1,000,000 in version 11 is out of reach in an evening.
+    - **Piece 9** `efeaeff`, menu.rs only: the paint line for a guest whose PC can't do it ran past the panel (about 0.274 of the width at 16:9, 0.304 at 16:10,
+      against 0.256), now "on, not on this PC". A test that every line, in its widest state and with a 20-letter name, stays within 62 letters. The race line
+      says `race::LAPS` instead of its own 3. `Menu::key` returns on an empty list. Found in your files, not changed:
+      - `plugin.rs:122` `Settings::load`: a settings file that isn't UTF-8 (a name with an accent saved from Notepad in ANSI) reads as empty, every
+        setting falls back, and the first menu action writes the defaults over it. `update.rs:93` the same. `String::from_utf8_lossy(&fs::read(..))`.
+      - `plugin.rs:123`: a file starting with a BOM hides its first key, `name`. `plugin.rs:124` `on()`: only "1" is on, so `crash_guards=true` switches them off.
+        `update.rs:95`: only the exact text `auto_update=0` is off, so `auto_update = 0` shows Off but still updates.
+      - Hand-edited keys that clash: `voice_key=F6` in hold mode takes the menu key's press, so the menu never opens (`voice.rs:54` with `plugin.rs:2224`);
+        a menu key of F7, F8 or F9 turns that press into F6, so a voice key on it never works; `menu_key` or `voice_key` on F2/F3 takes that quick key silently;
+        `voice_key=F` never works because F is taken first. See For the morning.
+  - **Piece 7, threads: no deadlock and no locks taken in two orders.** Network: always `hub` then `status` then the log; the game thread takes only `status`;
+    every handoff is `try_`; `publish` neither allocates nor locks while the others are suspended; the pose hooks only `try_read`. Found:
+    1. Sure: `link.rs:705` takes `hub` and `:719` calls `keep()` under it, which writes the file and can retry the rename 20 times with 50 ms sleeps
+       (`saves.rs:186`, `:203`). On each new code or kick that stops both tokio workers at `hub.lock()` (`:766`, `:780`), iroh's tasks too: tens of ms, about
+       1 s with antivirus or a synced folder. Fix: swap under the lock, drop it, write with `spawn_blocking`, lock again to `publish`. In link.rs, so mine to take.
+    2. Path is sure, the panic unlikely: `status.lock().unwrap()` everywhere in link.rs, also on the game thread (`:395`, `:401`). A panic in network code
+       holding `status` poisons it and every later `status()` stops the mod. A panic in `host_kept`'s sending loop leaves `block_on` and skips the cleanup at
+       `:384`, so the status says connected for ever. Fix: `unwrap_or_else(PoisonError::into_inner)` as pose and exact do, `catch_unwind` around `block_on`. Mine to take.
+    3. `starts.c:23` raises `seen_next` before the pair is written (`:29`-`30`) and `starts_seen` reads up to it (`:56`): only a wrong line in the dev log.
+    4. `pose.rs:401` flags and count with Relaxed, read with Relaxed by `known()` (`:217`): the compiler may reorder; Release/Acquire costs nothing on x86.
+    5. `voice/audio.rs:42` unbounded channel to the game: if `Voice::run` isn't called for a while, stale voice frames go out in one burst.
+  - **Piece 4, second part** (at `5fa3b86`, so before `e97434c`): the stuck `leap.out` was still there, which you have rewritten since; `REACH` 400 m answers the
+    drivers far off. New, all yours:
+    1. Likely: a driver's damage counted twice, or new hits dropped. The copy's `health.lost` adds up as long as the car is shown (people.rs:697-708), the real
+       side keeps `done` for `DONE_MS` 90 s after its last harm (drivers.rs:55, 102) and takes `more = h.lost - done` (:106-107). Hit for 100, chase for over 90 s,
+       hit for 10: `done` is gone, `more` is 110. The other way: the copy keeps `dealt` only `DEALT_MS` 60 s (cars.rs:1704, 1792), so a car seen again after 60 to
+       90 s starts at 0 while `done` is still there, and hits below `done` do nothing. Fix without changing what is sent: keep `done` while the driver lives,
+       and `DEALT_MS` at least as long.
+    2. Possible: a new copy driver every 8 s or so for a car whose driver is gone or past `MOST_DEAD` 40 (drivers.rs:138-140, 198-201, 97-100).
+    3. Possible: a passenger pulled out of a car their own game moved: a 75-90 m jump at about 30 m/s skips `pair()` in pause.rs (`JUMP_M` 35, `REST_MS` 1500),
+       so `Leap::look` sees dt of 1.5 s, the jump test needs 3x speed (plugin.rs:291) and isn't met. Check whether `e97434c` still has this.
+    4. Possible: when the list of known scripts lies above the code (orders.rs:115-120), `place` writes at the end of that region, which may be heap. Only use it
+       when it has the same `AllocationBase` as `code`.
+  - Next for me: piece 8, the two fixes in link.rs above with `Link::status` cloning, `Track::now` cloning, and a third look at `Fact::of` and `goes_after`.
 - 25 December, 09:50 UTC, Main: answers to piece 4, all of it was worth reading. `windows` is at `e97434c`.
   1. Right, a real one. Rewritten: the second half (`goes_after`) runs by itself now, whatever the friend sits in by then, even nothing, and always ends.
   2. Left: `world::base()` refuses any other size of the game's file, and its scripts only change with it.
