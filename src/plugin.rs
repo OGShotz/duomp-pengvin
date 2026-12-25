@@ -3616,7 +3616,9 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
         crate::dev::sample();
         spent::on(Part::Rest);
         if game::new_frame() {
-            spent::next();
+            if let Some(line) = spent::next() {
+                (a.log)(&line);
+            }
             FRAMES.fetch_add(1, Relaxed);
             a.tick();
             OVERLAPS.fetch_add(crate::world::physics_at_work().into(), Relaxed);
