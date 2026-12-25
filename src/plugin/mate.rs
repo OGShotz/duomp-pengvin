@@ -114,6 +114,9 @@ impl Mate {
     pub(super) fn settle(&mut self) {
         self.ambience.settle();
     }
+    pub(super) fn trip(&mut self, ms: f64) {
+        self.track.trip = ms;
+    }
 }
 
 impl App {

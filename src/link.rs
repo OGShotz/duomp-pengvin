@@ -86,6 +86,8 @@ pub struct Status {
     pub connected: bool,
     pub route: &'static str,
     pub ping_ms: Option<u32>,
+    /// How long each player's messages take to get here, in milliseconds.
+    pub ways: [Option<f32>; MOST_PLAYERS],
     pub failed: bool,
     pub me: Id,
     pub players: Vec<Seat>,
@@ -418,6 +420,10 @@ fn route(conn: &Connection, shared: &Shared) {
     s.ping_ms = path.map(|p| p.rtt().as_millis() as u32);
 }
 
+fn one_way(conn: &Connection) -> Option<f32> {
+    conn.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt().as_secs_f32() * 500.0)
+}
+
 impl Pipe {
     async fn carry(&mut self, conn: &Connection, me: Id, code: &mut (EndpointId, Secret)) -> bool {
         let _bye = Bye(conn.clone());
@@ -493,6 +499,8 @@ impl Pipe {
                 },
                 _ = tick.tick() => {
                     route(conn, &self.shared);
+                    // The others' come through the host. How long they take to the host isn't told here, so that part stays.
+                    self.shared.status.lock().unwrap().ways = [one_way(conn); MOST_PLAYERS];
                     if looks % HELLO_EACH == 0 { self.shared.post(conn, stamp(me, &kind::HELLO)) }
                     looks = looks.wrapping_add(1);
                     self.who_can(&known, me, &players, &mut can);
@@ -502,7 +510,7 @@ impl Pipe {
         let why = conn.closed().await;
         (self.shared.log)(&format!("link: ended: {why}"));
         let mut s = self.shared.status.lock().unwrap();
-        (s.connected, s.ping_ms, s.route, s.players, s.primary, s.able) = (false, None, "", Vec::new(), None, Default::default());
+        (s.connected, s.ping_ms, s.ways, s.route, s.players, s.primary, s.able) = (false, None, [None; MOST_PLAYERS], "", Vec::new(), None, Default::default());
         matches!(why, ConnectionError::ApplicationClosed(c) if c.error_code == KICKED.into())
     }
 
@@ -622,6 +630,7 @@ impl Hub {
         let mut s = shared.status.lock().unwrap();
         (s.connected, s.me, s.players, s.primary) = (!self.players.is_empty(), HOST_ID, self.lobby.seats(), self.lobby.primary());
         (s.relayed, s.refused, s.able) = (self.relayed, self.refused, self.lobby.all_able());
+        s.ways = std::array::from_fn(|i| one_way(&self.players.get(&(i as Id))?.1));
     }
     fn send(&self, to: &[Id], packet: &[u8], shared: &Shared) {
         let d = stamp(HOST_ID, packet);
@@ -1318,6 +1327,9 @@ mod tests {
         until(|| (h_state.status.lock().unwrap().players.len() == 6).then_some(())).await;
         until(|| players.iter().all(|p| p.2.status.lock().unwrap().players.len() == 6).then_some(())).await;
         assert!(players.iter().all(|p| p.2.status.lock().unwrap().primary == Some(1)));
+        let known = |s: &Shared| s.status.lock().unwrap().ways.map(|w| w.is_some_and(|w| (0.0..500.0).contains(&w)));
+        until(|| (known(&h_state) == [false, true, true, true, true, true]).then_some(())).await;
+        until(|| players.iter().all(|p| known(&p.2) == [true; MOST_PLAYERS]).then_some(())).await;
         let full = timeout(Duration::from_secs(15), join(local().await, to.clone(), [3; 8], pipe().0)).await.unwrap();
         assert!(full.unwrap_err().to_string().contains("full"));
         assert_eq!(h_state.status.lock().unwrap().players.len(), 6);

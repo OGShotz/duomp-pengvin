@@ -65,6 +65,7 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Go to your friend** | F3 twice, or Teleport to friend in the menu |
 | **Mark a spot** | F2 |
 | **Names and health bars** | In the menu: always, only when someone is over 100 m away, or off. It counts on your PC only |
+| **Friends are where you see them** | New: the time messages take between you is made up for, so a friend's car isn't shown a metre or more behind any more. It counts on your PC only. `make_up_ping=0` in `online.ini` turns it off |
 | **Same car paint and tuning** | Off at first. The host turns it on in the menu, and it counts for everyone |
 
 **If the clipboard doesn't work**, use the files in `<your mods folder>/.pengvin/data/duomp/`:

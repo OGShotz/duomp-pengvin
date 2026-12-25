@@ -6,6 +6,11 @@ use crate::state::{Ride, State};
 const DELAY_MS: f64 = 200.0;
 const LEAST_DELAY_MS: f64 = 45.0;
 const GUESS_MS: f64 = 250.0;
+// FasterMP lead_parts: how far ahead of the last message is still a good guess, less on foot
+// and less when the messages come unevenly.
+const LEAD_CAR_MS: f64 = 185.0;
+const LEAD_FOOT_MS: f64 = 110.0;
+const LEAD_LEAST_MS: f64 = 35.0;
 
 // Adapted from FasterMP puppets.rs offset_of/steady and carry (GPL-3.0-or-later).
 // See COOP-SOURCES.md. Keep milliseconds throughout and allocate nothing per packet.
@@ -44,31 +49,37 @@ pub struct Track {
     late: f64,
     shown: f64,
     moved_at: f64,
+    lead: f64,
+    pub trip: f64,
     pub rejected: u32,
 }
 
 impl Default for Track {
-    fn default() -> Self { Track { clock: Clock::default(), samples: VecDeque::with_capacity(81), offset: None, late: 100.0, shown: DELAY_MS, moved_at: 0.0, rejected: 0 } }
+    fn default() -> Self { Track { clock: Clock::default(), samples: VecDeque::with_capacity(81), offset: None, late: 100.0, shown: DELAY_MS, moved_at: 0.0, lead: 0.0, trip: 0.0, rejected: 0 } }
 }
 
 impl Track {
     pub fn add(&mut self, s: State, now_ms: f64) -> bool {
         if let Some(last) = self.latest() {
             if now_ms - self.moved_at >= 4000.0 || s.time < last.time && s.time.wrapping_sub(last.time) < 5000 {
-                *self = Self::default();
+                *self = Track { trip: self.trip, ..Self::default() };
             } else if s.time <= last.time {
                 self.rejected = self.rejected.saturating_add(1);
                 return false;
             }
         }
         let gap = now_ms - f64::from(s.time);
-        if self.offset.is_some_and(|o| (gap - o).abs() > 5000.0) { *self = Track::default() }
+        if self.offset.is_some_and(|o| (gap - o).abs() > 5000.0) { *self = Track { trip: self.trip, ..Track::default() } }
         self.offset = Some(self.clock.steady(gap, self.offset, now_ms - self.moved_at));
         let late = (gap - self.offset.unwrap_or(gap)).abs();
         self.late += (late - self.late) * if late > self.late { 0.5 } else { 0.01 };
         let wanted = (35.0 + self.late * 1.5).clamp(LEAST_DELAY_MS, DELAY_MS);
         let gone = (now_ms - self.moved_at).clamp(0.0, 100.0);
         self.shown += (wanted - self.shown).clamp(-0.06 * gone, 0.12 * gone);
+        // All of the way in a vehicle, whose path is steady, and half of it on foot.
+        let (way, most) = if s.ride.is_some() { (self.trip, LEAD_CAR_MS) } else { (self.trip * 0.5, LEAD_FOOT_MS) };
+        let lead = way.min((most - self.late * 1.5).max(LEAD_LEAST_MS));
+        self.lead += (lead - self.lead).clamp(-0.12 * gone, 0.12 * gone);
         self.moved_at = now_ms;
         self.samples.push_back(s);
         while self.samples.len() > 80 { self.samples.pop_front(); }
@@ -79,24 +90,28 @@ impl Track {
 
     pub fn delay(&self) -> f64 { self.shown }
 
+    pub fn lead(&self) -> f64 { self.lead }
+
     pub fn now(&self, now_ms: f64) -> Option<State> {
         let newest = self.latest()?;
-        let clock = now_ms - self.offset?;
+        let clock = now_ms - self.offset? + self.lead;
+        let most = GUESS_MS + self.lead;
         let age = (clock - f64::from(newest.time)).max(0.0);
         if newest.ride.is_some() {
-            return Some(self.predict_vehicle(newest, age));
+            return Some(self.predict_vehicle(newest, age, most));
         }
         let mut s = self.at(now_ms)?;
         let ahead = if s.ride.is_some() || s.model != newest.model {
             s = newest.clone();
-            age.min(GUESS_MS)
+            age.min(most)
         } else {
             let start = f64::from(self.samples.front()?.time);
-            self.delay().min((clock - start).max(0.0)).min((GUESS_MS + self.delay() - age).max(0.0))
+            let behind = self.delay() + self.lead;
+            behind.min((clock - start).max(0.0)).min((most + behind - age).max(0.0))
         };
         let t = (ahead / 1000.0) as f32;
         s.pos = std::array::from_fn(|i| s.pos[i] + s.vel[i] * t);
-        let t = (age.min(GUESS_MS) * 0.001) as f32;
+        let t = (age.min(most) * 0.001) as f32;
         let fresh = [newest.pos[0] + newest.vel[0] * t, newest.pos[1] + newest.vel[1] * t];
         let miss = (s.pos[0] - fresh[0]).hypot(s.pos[1] - fresh[1]);
         if miss > 0.18 || newest.vel[0].hypot(newest.vel[1]) < 0.25
@@ -106,7 +121,7 @@ impl Track {
         }
         s.vel[..2].copy_from_slice(&newest.vel[..2]);
         s.heading = newest.heading;
-        if age >= GUESS_MS {
+        if age >= most {
             s.vel = [0.0; 3];
             s.flags &= !crate::state::JUMPING;
         }
@@ -116,10 +131,10 @@ impl Track {
     // FasterMP measures the recent direction of travel over 200 ms. Our ride and
     // player have distinct origins. Advance both by the same displacement so the
     // name tag stays with the vehicle, and don't carry a turn through a seat swap.
-    fn predict_vehicle(&self, newest: &State, age_ms: f64) -> State {
+    fn predict_vehicle(&self, newest: &State, age_ms: f64, most: f64) -> State {
         let mut s = newest.clone();
         let r = s.ride.as_mut().unwrap();
-        let past = age_ms.min(GUESS_MS) as f32 * 0.001;
+        let past = age_ms.min(most) as f32 * 0.001;
         let speed = r.vel[0].hypot(r.vel[1]);
         let start = r.vel[1].atan2(r.vel[0]);
         let mut turn_rate = 0.0;
@@ -154,7 +169,7 @@ impl Track {
             s.pos[i] += d;
             r.pos[i] += d;
         }
-        if age_ms >= GUESS_MS { r.vel = [0.0; 3]; }
+        if age_ms >= most { r.vel = [0.0; 3]; }
         s.vel = r.vel;
         s
     }
@@ -615,6 +630,53 @@ mod tests {
         let real = 399.0 * 16.0 * 0.03;
         assert!(real - was.pos[0] > 1.0, "shown as they were: {} m behind", real - was.pos[0]);
         assert!((real - is.pos[0]).abs() < 0.7 && (real - is.ride.unwrap().pos[0]).abs() < 0.7, "{}", real - is.pos[0]);
+    }
+
+    // How far from where they really are, at 60 messages a second that take `way` ms: a drive of `speed` m/s that turns
+    // `turn` rad/s, or a walk.
+    fn off(way: f64, trip: f64, speed: f32, turn: f32, drive: bool) -> f32 {
+        let there = |ms: f64| {
+            let a = (ms / 1000.0) as f32 * turn;
+            let pos = if turn == 0.0 { [speed * (ms / 1000.0) as f32, 0.0, 0.0] } else { [speed / turn * a.sin(), speed / turn * (1.0 - a.cos()), 0.0] };
+            (pos, [speed * a.cos(), speed * a.sin(), 0.0])
+        };
+        let (mut t, mut worst) = (Track { trip, ..Track::default() }, 0.0f32);
+        for i in 0..600u32 {
+            let sent = f64::from(i) * 16.0;
+            let (pos, vel) = there(sent);
+            let ride = drive.then(|| Ride { pos, vel, rot: [0.0, 0.0, vel[1].atan2(vel[0])], ..Ride::default() });
+            t.add(State { time: sent as u32, pos, vel, ride, ..State::default() }, sent + way);
+            if i > 300 {
+                let now = sent + way + 8.0;
+                worst = worst.max(distance(t.now(now).unwrap().pos, there(now).0));
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn the_time_a_message_takes_is_made_up_for() {
+        for way in [15.0, 40.0, 80.0, 150.0] {
+            for turn in [0.0, 0.3] {
+                let (before, after) = (off(way, 0.0, 30.0, turn, true), off(way, way, 30.0, turn, true));
+                assert!(before > 0.029 * way as f32 && after < 0.1 + before * 0.08, "{way} ms, turn {turn}: {before} m, then {after} m");
+            }
+            let (before, after) = (off(way, 0.0, 6.0, 0.0, false), off(way, way, 6.0, 0.0, false));
+            assert!(after < before * 0.6 + 0.02, "on foot, {way} ms: {before} m, then {after} m");
+        }
+    }
+
+    #[test]
+    fn a_friend_who_falls_silent_stops_and_does_not_drive_on() {
+        let mut t = Track { trip: 100.0, ..Track::default() };
+        for i in 0..200u32 {
+            let ride = Ride { pos: [i as f32 * 0.48, 0.0, 0.0], vel: [30.0, 0.0, 0.0], ..Ride::default() };
+            t.add(State { time: i * 16, pos: ride.pos, vel: ride.vel, ride: Some(ride), ..State::default() }, f64::from(i) * 16.0 + 100.0);
+        }
+        let (last, end) = (199.0 * 0.48, 199.0 * 16.0 + 100.0);
+        let (soon, late) = (t.now(end + 1000.0).unwrap(), t.now(end + 3000.0).unwrap());
+        assert!(soon.pos[0] - last < 30.0 * 0.351 && soon.pos == late.pos && late.vel == [0.0; 3], "{:?} after {last}", soon.pos);
+        assert!(t.lead() == 100.0, "{}", t.lead());
     }
 
     #[test]

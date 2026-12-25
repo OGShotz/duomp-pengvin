@@ -1294,7 +1294,7 @@ impl Shown {
 
     fn walk(&mut self, now: f64, e: Entity, here: [f32; 3], me: [f32; 3]) {
         let w = &self.who;
-        let age = ((now - self.heard) / 1000.0).min(0.4) as f32;
+        let age = (((now - self.heard) / 1000.0).min(0.4) + crate::lag::of(self.from) / 2000.0) as f32;
         let pos = [w.pos[0] + w.vel[0] * age, w.pos[1] + w.vel[1] * age, w.pos[2]];
         let goal = State { pos, vel: [w.vel[0], w.vel[1], 0.0], heading: w.heading, ..State::default() };
         let speed = w.vel[0].hypot(w.vel[1]);
