@@ -218,4 +218,35 @@ mod tests {
         }
         assert!(past([0.0; 3], [0.0; 3], 3).iter().all(|v| v.is_finite()));
     }
+
+    /// Cut, changed and made up: whatever another game sends, it is passed over or read, and nothing else happens.
+    #[test]
+    fn nothing_that_is_sent_about_people_can_stop_this_game() {
+        use crate::people::{Crowd, Hits};
+        let mut n = 0x9E37_79B9_u32;
+        let mut dice = |most: usize| {
+            n ^= n << 13;
+            n ^= n >> 17;
+            n ^= n << 5;
+            n as usize % most
+        };
+        let told = Told { time: 9, police: true, all: vec![Armed { id: 1, weapon: 5, at: At::Another(3), shots: 7 }; 9] };
+        let whole = [told.encode(), crate::drivers::Told::Dead(vec![7; 30]).encode(), (0..200).collect(), vec![0xFF; 400]];
+        let mut read = [0; 5];
+        for i in 0..200_000 {
+            let mut b = whole[i % whole.len()].clone();
+            for _ in 0..dice(6) {
+                let at = dice(b.len());
+                b[at] = dice(256) as u8;
+            }
+            b.truncate(dice(b.len() + 60));
+            if i % 3 != 0 && b.len() > 2 {
+                (b[0], b[1]) = (TAG, dice(8) as u8);
+            }
+            let some = [Told::decode(&b).is_some(), crate::drivers::Told::decode(&b).is_some(), Crowd::decode(&b).is_some(), Hits::decode(&b).is_some(), crate::moves::Moves::decode(&b).is_some()];
+            read.iter_mut().zip(some).for_each(|(r, s)| *r += u32::from(s));
+        }
+        assert!(read[..2].iter().all(|r| *r > 50), "{read:?}");
+        println!("{read:?} of 200000 were read");
+    }
 }
