@@ -23,6 +23,7 @@ mod gone;
 mod late;
 mod marks;
 mod outline;
+mod unbox;
 mod scheme;
 mod helpers;
 mod known;
@@ -57,7 +58,7 @@ fn went_in(n: usize) {
     GUARDS[n / 64].fetch_or(1 << (n % 64), Relaxed);
 }
 
-const NAMES: [&str; 133] = [
+const NAMES: [&str; 134] = [
     "no object to ask", "part update", "part place", "list walk", "menu opens", "menu eases", "scripts", "focus", "camera",
     "aim without a gun", "entering", "health", "part link", "part kind", "part near", "held object", "vehicle piece", "missing list",
     "model part", "linked object", "component pool", "seating", "crash camera", "wheel rim", "gone owner",
@@ -87,6 +88,7 @@ const NAMES: [&str; 133] = [
     "freed object walked", "freed object walked, large",
     "damage list's end", "damage list got shorter",
     "outline worked out", "outline done",
+    "empty box opened",
 ];
 const SCRIPTS: usize = 6;
 const SHOW_GUNS: usize = 25;
@@ -600,6 +602,7 @@ fn sites(b: usize, data: usize) -> Vec<Site> {
     all.extend(late::sites(b, data));
     all.extend(marks::sites(b, data));
     all.extend(outline::sites(b, data));
+    all.extend(unbox::sites(b, data));
     all
 }
 

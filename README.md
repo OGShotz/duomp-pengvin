@@ -95,14 +95,14 @@ backed up first, and **Put my own saves back** in F6 brings them back. Rather st
 - New in 0.4.1, not tried much yet: you see each other's punches and kicks when they're aimed at you or street people
 - New in 0.4.0, not tried much yet: helicopters and planes follow the pilot, trailers come along behind a friend's lorry, and motorbikes and bicycles stay upright. Trains and street helicopters are separate in each game
 - New, only tried with pretend players so far: the time messages take between you is made up for, so friends and their cars are shown where they are now and not where they were. `make_up_ping=0` in `mods\duomp\online.ini` turns it off for you
-- New too, and only tested by the mod's own tests so far, not in the game:
+- New too. The body movements were played live in the real game by two people, Windows and Linux, and worked really well: each saw what the other did on their own screen. The rest has only passed the mod's own tests so far:
   - A friend's body moves the way it does on their screen, not only the closest animation here. **Friends move their whole body** in F6 or `share_poses=0` turns it off. If the game ends twice soon after it was first used, it turns itself off
   - Friends have an icon with their name on the minimap and the map, however far off they are. **Friends on the map** in F6 or `map_icons=0` turns it off
   - Their car gets the real steering, gas and brake (`share_pedals=0` turns it off)
   - Walking and name tags are smoother on an uneven connection, and names of friends within 60 m are hidden behind walls
   - Voice chat. `voice_key=N`, `voice_volume=100` and `voice_far=1` (heard everywhere) in `online.ini`
   - The chat says who killed you
-  - Two more crash guards, for a crash with many mission people around
+  - More crash guards: for a crash with many mission people around, and for one as a friend got out of one car and into yours
   - Both of you need this version for the body, the pedals and the voices. With an older one the rest works as before
 - Since 0.3.7: street people wear the same clothes for both of you, and police cars and taxis look like police cars and taxis for both of you
 
