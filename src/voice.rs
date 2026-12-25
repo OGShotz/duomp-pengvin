@@ -101,7 +101,23 @@ pub struct Voice {
     sent_at: f64,
     said: [bool; 2],
     no_mic: bool,
+    /// Since when the key is held, how loud the microphone was last and when that was told, and when it last heard a thing.
+    since: Option<f64>,
+    level: (f32, f64),
+    sound_at: f64,
 }
+
+/// What the player sees while they speak, or try to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sign {
+    pub text: &'static str,
+    /// Whether somebody hears it.
+    pub good: bool,
+    /// 0 to 1, for a bar.
+    pub level: Option<f32>,
+}
+/// Quieter than this is no microphone in a room, but one that is off or the wrong one.
+const SILENT: f32 = 0.002;
 
 const SPEAKS_MS: f64 = 300.0;
 
@@ -128,10 +144,11 @@ impl Voice {
     pub fn run(&mut self, now: f64, set: &Set, ears: ([f32; 3], Option<([f32; 3], [f32; 3])>), all: &[Speaker]) -> Vec<Vec<u8>> {
         // SAFETY: a plain query of the live keyboard.
         self.held &= set.mode == Mode::Hold && unsafe { GetAsyncKeyState(set.key as i32) } < 0;
+        self.since = self.held.then(|| self.since.unwrap_or(now));
         let talk = match set.mode {
-            _ if all.is_empty() => Talk::No,
+            // Also with nobody there: so one can see that the microphone works. Nothing is sent then.
             Mode::Hold if self.held => Talk::Yes,
-            Mode::Open => Talk::Open,
+            Mode::Open if !all.is_empty() => Talk::Open,
             _ => Talk::No,
         };
         if talk != self.told {
@@ -155,10 +172,10 @@ impl Voice {
                 News::Frame(b) if !all.is_empty() && !b.is_empty() && b.len() <= MOST_BYTES => {
                     self.number = self.number.wrapping_add(1);
                     self.sent_at = now;
-                    self.no_mic = false;
                     out.push([&[TAG, FRAME][..], &self.number.to_le_bytes(), &b].concat());
                 }
                 News::Frame(_) => {}
+                News::Level(l) => self.measured(now, l),
                 // It tries again now and then; that is told once.
                 News::NoMic => self.said[0] |= !std::mem::replace(&mut self.no_mic, true),
                 News::NoSpeakers => self.said[1] = true,
@@ -189,6 +206,34 @@ impl Voice {
     pub fn sends(&self, now: f64) -> bool {
         self.sent_at > 0.0 && now - self.sent_at < SPEAKS_MS
     }
+    fn measured(&mut self, now: f64, level: f32) {
+        self.no_mic = false;
+        self.level = (level, now);
+        if level > SILENT { self.sound_at = now }
+    }
+
+    /// From the moment the key goes down, whatever becomes of it. `alone`: nobody is there to hear it.
+    pub fn sign(&self, now: f64, alone: bool) -> Option<Sign> {
+        let since = match self.since {
+            Some(t) => t,
+            None if self.sends(now) && !alone => self.sent_at,
+            None => return None,
+        };
+        let sign = |text, good, level| Some(Sign { text, good, level });
+        if self.no_mic || self.gone {
+            return sign("No microphone could be opened", false, None);
+        }
+        if self.level.1 <= 0.0 || now - self.level.1 > 600.0 {
+            return sign("Opening your microphone", false, None);
+        }
+        // From 50 decibels below the loudest.
+        let level = Some((1.0 + self.level.0.max(1e-6).log10() * 0.4).clamp(0.0, 1.0));
+        if self.sound_at < since && now - since > 2500.0 {
+            return sign("Nothing heard from your microphone yet", false, level);
+        }
+        if alone { sign("Microphone test: no friend is connected", false, level) } else { sign("Talking", true, level) }
+    }
+
     pub fn news(&mut self) -> Option<&'static str> {
         match std::mem::take(&mut self.said) {
             [true, _] => Some("Voice chat: no microphone could be opened"),
@@ -248,6 +293,32 @@ mod tests {
         let all = [Mode::Off, Mode::Hold, Mode::Open];
         assert!(all.iter().all(|m| Mode::read(Some(m.word())) == *m) && Mode::read(None) == Mode::Hold);
         assert_eq!(all.map(Mode::next), [Mode::Hold, Mode::Open, Mode::Off]);
+    }
+
+    #[test]
+    fn the_key_always_shows_a_sign_and_what_is_wrong() {
+        let mut v = Voice::default();
+        assert_eq!(v.sign(5000.0, true), None);
+        v.since = Some(5000.0);
+        let text = |v: &Voice, now: f64, alone: bool| v.sign(now, alone).unwrap().text.split(' ').next().unwrap();
+        assert_eq!((text(&v, 5000.0, false), text(&v, 5000.0, true)), ("Opening", "Opening"));
+        v.measured(5100.0, 0.0);
+        assert_eq!((text(&v, 5200.0, false), text(&v, 5200.0, true)), ("Talking", "Microphone"));
+        v.measured(7600.0, 0.0);
+        assert_eq!((text(&v, 7600.0, false), text(&v, 7600.0, true)), ("Nothing", "Nothing"));
+        v.measured(7700.0, 0.1);
+        let s = v.sign(7700.0, false).unwrap();
+        assert!(s.good && (s.level.unwrap() - 0.6).abs() < 0.01, "{s:?}");
+        // A pause between words isn't told as a fault.
+        v.measured(11_000.0, 0.0);
+        assert_eq!((text(&v, 11_000.0, false), text(&v, 11_700.0, false)), ("Talking", "Opening"));
+        v.no_mic = true;
+        assert_eq!(text(&v, 11_000.0, false), "No");
+        v.measured(11_100.0, 0.1);
+        assert_eq!(text(&v, 11_100.0, false), "Talking");
+        // Open to all that is said: a sign only while something goes out.
+        (v.since, v.sent_at) = (None, 11_100.0);
+        assert_eq!((v.sign(11_200.0, false).map(|s| s.good), v.sign(11_200.0, true), v.sign(11_500.0, false)), (Some(true), None, None));
     }
 
     #[test]

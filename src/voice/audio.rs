@@ -54,6 +54,7 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
     let (mut spoke, mut before) = (None::<Instant>, VecDeque::<Pcm>::new());
     let mut decoders: HashMap<u8, (OpusDecoder, u32)> = HashMap::new();
     let (mut room, mut roomed) = (0.0f32, Instant::now());
+    let (mut peak, mut peaks) = (0.0f32, 0);
     loop {
         let first = match orders.recv_timeout(Duration::from_millis(5)) {
             Ok(o) => Some(o),
@@ -95,6 +96,12 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
         for frame in mic_frames.try_iter().take(16) {
             if room < 1.0 { continue }
             room -= 1.0;
+            peak = frame.iter().fold(peak, |p, x| p.max(x.abs()));
+            peaks += 1;
+            if peaks >= 5 {
+                if news.send(News::Level(std::mem::take(&mut peak))).is_err() { return }
+                peaks = 0;
+            }
             let (mut pcm, speech) = clean.frame(frame);
             level.even(&mut pcm);
             if talk == Talk::Yes || talk == Talk::Open && speech >= SPEECH { spoke = Some(now) }

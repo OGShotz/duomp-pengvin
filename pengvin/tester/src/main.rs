@@ -484,6 +484,14 @@ mod linux {
         assert!(!room.join("friend/saves-job.bin").exists());
         game.until("the mod runs again", 10, || logged("Duomp ready"));
         println!("TESTER again: the host's story is in place");
+        // Alone, the key still shows a sign, and whether the microphone hears a thing.
+        let sound = std::env::var_os("DUOMP_SOUND").is_some();
+        HELD.store(0x4E, SeqCst);
+        unsafe { game.0.on_key.unwrap()(0, 0x4E, true, 0, 0) };
+        game.until("the key shows a sign", 15, || shown(if sound { "Microphone test" } else { "icrophone" }));
+        HELD.store(0, SeqCst);
+        unsafe { game.0.on_key.unwrap()(0, 0x4E, false, 0, 0) };
+        game.until("and it goes with the key", 5, || !shown("icrophone"));
         unsafe { game.0.shutdown.unwrap()(0) };
     }
 

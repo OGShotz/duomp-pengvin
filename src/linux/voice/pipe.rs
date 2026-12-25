@@ -49,6 +49,7 @@ pub fn write_news(out: &mut impl Write, m: &News) -> Result<()> {
         News::Frame(bytes) => put(out, 1, &[bytes]),
         News::NoMic => put(out, 2, &[]),
         News::NoSpeakers => put(out, 3, &[]),
+        News::Level(l) => put(out, 4, &[&l.to_le_bytes()]),
     }
 }
 pub fn read_news(from: &mut impl Read) -> Result<News> {
@@ -56,6 +57,7 @@ pub fn read_news(from: &mut impl Read) -> Result<News> {
         (1, bytes) => News::Frame(bytes),
         (2, _) => News::NoMic,
         (3, _) => News::NoSpeakers,
+        (4, l) => News::Level(f32::from_le_bytes(l.try_into().map_err(|_| odd())?)),
         _ => return Err(odd()),
     })
 }
@@ -72,7 +74,7 @@ mod tests {
         let mut from = &b[..];
         to.iter().for_each(|m| assert_eq!(read_to(&mut from).unwrap(), *m));
         assert!(read_to(&mut from).is_err());
-        let news = [News::Frame(vec![1, 2, 3]), News::NoMic, News::NoSpeakers];
+        let news = [News::Frame(vec![1, 2, 3]), News::NoMic, News::NoSpeakers, News::Level(0.25)];
         let mut b = Vec::new();
         news.iter().for_each(|m| write_news(&mut b, m).unwrap());
         let mut from = &b[..];

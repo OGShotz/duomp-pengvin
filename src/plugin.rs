@@ -2632,9 +2632,14 @@ impl App {
         if let Some(news) = self.voice.news() {
             self.say(news);
         }
-        if self.voice.sends(now) && !crate::unpaused::page_up() {
-            game::text("Talking", 0.501, 0.9415, 0.32, 0x0000_00C0, Align::Centre);
-            game::text("Talking", 0.5, 0.94, 0.32, 0x6FD0_6FFF, Align::Centre);
+        if let Some(s) = self.voice.sign(now, all.is_empty()).filter(|_| !crate::unpaused::page_up()) {
+            let colour = if s.good { 0x6FD0_6FFF } else { 0xE8B8_48FF };
+            game::rect(0.38, 0.893, 0.24, 0.043, 0x0000_00A0);
+            game::text(s.text, 0.5, 0.896, 0.34, colour, Align::Centre);
+            game::rect(0.44, 0.926, 0.12, 0.005, 0xFFFF_FF30);
+            if let Some(level) = s.level.filter(|l| *l > 0.0) {
+                game::rect(0.44, 0.926, 0.12 * level, 0.005, colour);
+            }
         }
     }
 
