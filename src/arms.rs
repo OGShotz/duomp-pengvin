@@ -233,10 +233,15 @@ struct Theirs {
     at: [f32; 3],
     vel: [f32; 3],
     moved: f64,
+    /// Since when it isn't told of any more. Messages may overtake each other, so it goes a little later.
+    missing: Option<f64>,
     over: bool,
 }
 
 const LIES_MS: f64 = 60_000.0;
+/// Not told of for this long, it is gone, and what still comes of it within the other was sent before that.
+const GONE_MS: f64 = 120.0;
+const LATE_MS: f64 = 3000.0;
 
 #[derive(Default)]
 pub struct Arms {
@@ -262,6 +267,8 @@ pub struct Arms {
     ending: u8,
     thrown_at: f64,
     thrown: Vec<Theirs>,
+    /// What is gone since a moment, by its number.
+    landed: Vec<(u8, f64)>,
     switched: u32,
 }
 
@@ -304,17 +311,20 @@ impl Arms {
     fn hear_throws(&mut self, now: f64, all: Vec<Flying>) {
         let same = |a: &Flying, b: &Flying| a.id == b.id && a.model == b.model;
         for t in self.thrown.iter_mut().filter(|t| !all.iter().any(|f| same(f, &t.is))) {
-            t.over = true;
+            t.missing.get_or_insert(now);
         }
+        self.landed.retain(|l| now - l.1 < LATE_MS);
+        let landed = |f: &Flying| self.landed.iter().any(|l| l.0 == f.id);
+        let all: Vec<Flying> = all.into_iter().filter(|f| !landed(f)).collect();
         let room = self.thrown.len();
         for (n, is) in all.into_iter().enumerate() {
             match self.thrown.iter_mut().find(|t| !t.over && same(&t.is, &is)) {
                 Some(t) => {
                     t.vel = flight(t.vel, t.is.pos, is.pos, now - t.heard);
-                    (t.is, t.heard) = (is, now);
+                    (t.is, t.heard, t.missing) = (is, now, None);
                 }
                 None if room + n < 2 * MOST_FLYING => {
-                    self.thrown.push(Theirs { is, heard: now, since: now, asked: None, e: None, at: is.pos, vel: [0.0; 3], moved: now, over: false });
+                    self.thrown.push(Theirs { is, heard: now, since: now, asked: None, e: None, at: is.pos, vel: [0.0; 3], moved: now, missing: None, over: false });
                 }
                 None => {}
             }
@@ -415,7 +425,9 @@ impl Arms {
             self.launched = Some(e);
             let model = game::model(e);
             told("thrown by me", &format!("{:08X}, model {model:016X}", moves::held(me)));
-            if model != 0 && self.mine.len() < MOST_FLYING {
+            if model != 0 {
+                // A new one is more to be seen than one that lies there since long.
+                if self.mine.len() >= MOST_FLYING { self.mine.remove(0); }
                 self.next = self.next.wrapping_add(1);
                 self.mine.push(Mine { id: self.next, model, e, since: now });
                 (self.ending, self.thrown_at) = (3, f64::MIN);
@@ -438,8 +450,11 @@ impl Arms {
             return;
         }
         let (owns, me, who) = (game::owns_things(), game::player(), self.who);
+        let landed = &mut self.landed;
         self.thrown.retain_mut(|t| {
-            t.over |= !extras || now - t.heard > 1000.0 || now - t.since > LIES_MS;
+            let was = t.over;
+            t.over |= !extras || now - t.heard > 1000.0 || now - t.since > LIES_MS || t.missing.is_some_and(|m| now - m > GONE_MS);
+            if t.over && !was { landed.push((t.is.id, now)) }
             t.round(now, owns, me, who)
         });
     }
@@ -900,9 +915,23 @@ mod tests {
         a.hear(0.0, &encode_flying(&[one(1, 0.0)]));
         a.hear(50.0, &encode_flying(&[one(1, 5.0), one(2, 0.0)]));
         assert_eq!((a.thrown.len(), a.thrown[0].is.pos[0], a.thrown[0].heard), (2, 5.0, 50.0));
-        a.hear(100.0, &encode_flying(&[one(2, 1.0)]));
-        assert_eq!((a.thrown[0].over, a.thrown[1].over), (true, false));
+        // One was sent before the second was thrown and comes after: nothing goes for that.
+        a.hear(60.0, &encode_flying(&[one(1, 4.0)]));
+        a.hear(100.0, &encode_flying(&[one(1, 6.0), one(2, 1.0)]));
+        assert!(a.thrown.iter().all(|t| t.missing.is_none()));
+        a.hear(150.0, &encode_flying(&[one(2, 2.0)]));
+        assert_eq!((a.thrown[0].missing, a.thrown[1].missing), (Some(150.0), None));
+        let _game = game::pretend::start();
+        a.show_throws(200.0, true);
+        assert!(a.thrown.iter().all(|t| !t.over));
+        a.show_throws(300.0, true);
+        assert!(!a.thrown.iter().any(|t| t.is.id == 1 && !t.over));
+        // And a late word of it doesn't bring it back.
+        a.hear(310.0, &encode_flying(&[one(1, 9.0), one(2, 3.0)]));
+        assert_eq!(a.thrown.iter().filter(|t| !t.over).map(|t| t.is.id).collect::<Vec<_>>(), [2]);
+        a.hear(320.0, &encode_flying(&[one(2, 3.0), one(3, 0.0)]));
+        assert_eq!(a.thrown.iter().filter(|t| !t.over).count(), 2);
         a.stop();
-        assert!(a.thrown.len() == 2 && a.thrown.iter().all(|t| t.over));
+        assert!(a.thrown.len() >= 2 && a.thrown.iter().all(|t| t.over));
     }
 }

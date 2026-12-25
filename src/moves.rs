@@ -671,6 +671,8 @@ impl Loading {
 pub struct Player {
     pub real_gun: bool,
     pub barred: bool,
+    /// Their whole body is shown as it is over there (see [`crate::pose`]): sitting and dancing too, so it needs no scene.
+    pub whole: bool,
     pub doing: &'static str,
     entity: Option<Entity>,
     show: Show,
@@ -706,7 +708,7 @@ fn scene_wanted(on: bool, friend: Option<&State>, m: &Moves) -> Option<scenes::W
 
 impl Player {
     pub fn scene(&mut self, now: f64, e: Entity, me: Entity, friend: Option<&State>, m: &Moves, settled: bool) -> bool {
-        let want = scene_wanted(SHARE_SCENES.load(Relaxed) && !self.barred, friend, m);
+        let want = scene_wanted(self.may_have_scenes(SHARE_SCENES.load(Relaxed)), friend, m);
         (self.for_scene, self.taken) = (want.is_some(), false);
         if want.is_none() && self.scene_of.idle() {
             if SHARE_SCENES.load(Relaxed) && m.action == A::Scenario && !scenes::known(m.scenario) && now - self.why_at > 3000.0 {
@@ -765,6 +767,10 @@ impl Player {
         }
         (self.hands_off, self.taken) = (taken, taken);
         taken
+    }
+
+    fn may_have_scenes(&self, on: bool) -> bool {
+        on && !self.barred && !self.whole
     }
 
     pub fn in_scene(&self) -> bool {
@@ -1193,6 +1199,9 @@ mod tests {
         for flag in [state::DEAD, state::IN_VEHICLE, state::JUMPING] {
             assert_eq!(kind(true, Some(&State { flags: flag, ..f.clone() }), &seat), None);
         }
+        let may = |barred, whole| Player { barred, whole, ..Player::default() }.may_have_scenes(true);
+        assert_eq!((may(false, false), may(true, false), may(false, true)), (true, false, false), "a body shown as it is needs none");
+        assert!(!Player::default().may_have_scenes(false));
         for speed in [1.0, f32::NAN] {
             assert_eq!(kind(true, Some(&State { vel: [speed, 0.0, 0.0], ..f.clone() }), &seat), None);
         }

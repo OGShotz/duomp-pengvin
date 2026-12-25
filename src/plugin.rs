@@ -2872,7 +2872,12 @@ impl App {
             self.friend_car.as_it_is();
             return;
         }
-        let street = if self.whose.is_none() { self.fleet.copied().collect() } else { Vec::new() };
+        // Each friend's paint has the looks of the cars they numbered. The first one's has all the others too.
+        let theirs = |key: u16| match self.whose {
+            Some(id) => cars::sides::is_from(key, id),
+            None => !self.mates.keys().any(|id| cars::sides::is_from(key, *id)),
+        };
+        let street: Vec<paint::Copied> = self.fleet.copied().filter(|c| theirs(c.key)).collect();
         let copies: Vec<paint::Copied> = self.friend_car.copies(now).into_iter().chain(street).collect();
         let own = mine.is_none_or(|m| self.friend_car.entity() != Some(m.0) && self.cars_of.of.values().all(|e| *e != m.0));
         for p in self.paint.fit_theirs(now, &copies, &self.my.paint, own, &self.log) {

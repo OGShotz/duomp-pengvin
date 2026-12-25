@@ -16,6 +16,8 @@ fn worth_making(range: f32, exact: bool, seat: bool) -> bool {
 }
 const UNSURE_MS: f64 = 3000.0;
 const PLAIN_MS: f64 = 15_000.0;
+/// A gap in what is told of their body this long is no reason to begin a scene.
+const POSED_LATELY_MS: f64 = 5000.0;
 const ANYONE_MS: f64 = 30_000.0;
 const UNSEEN_MS: f64 = 8000.0;
 const REST_MS: f64 = 300.0;
@@ -35,6 +37,7 @@ pub struct Body {
     pub doing: &'static str,
     /// The game draws them with the turns of their own bones (see [`crate::pose`]).
     pub posed: bool,
+    posed_at: Option<f64>,
     pub tries: u32,
     pub jumps: u32,
     last_at: f64,
@@ -224,6 +227,8 @@ impl Body {
         }
         let dt = ((now - self.last_at) / 1000.0) as f32;
         self.last_at = now;
+        if self.posed { self.posed_at = Some(now) }
+        self.moves.whole = self.posed_at.is_some_and(|t| now - t < POSED_LATELY_MS);
         let ready = self.settled && !self.hidden && !down && seat.is_none() && !self.lost && now >= self.rest_until;
         if let Some(e) = self.entity
             && self.moves.scene(now, e, me, friend, m, ready)
@@ -822,6 +827,23 @@ mod tests {
             assert_eq!(b.0.entity == Some(made[i]), i != 2);
         }
         assert_eq!(pretend::with(|w| w.odd.clone()), Default::default());
+    }
+
+    #[test]
+    fn one_whose_whole_body_is_shown_begins_no_scene_nor_in_a_short_gap() {
+        let _game = pretend::start();
+        let f = State { model: 2000, pos: [5.0, 0.0, 0.0], health: 100, ..State::default() };
+        let mut b = Body { who: 3, ..Body::default() };
+        frames(&mut b, &f, None, 1000.0);
+        assert!(!b.moves.whole, "nothing was told of their body");
+        b.posed = true;
+        frames(&mut b, &f, None, 100.0);
+        assert!(b.moves.whole);
+        b.posed = false;
+        frames(&mut b, &f, None, 4000.0);
+        assert!(b.moves.whole, "a gap on the line");
+        frames(&mut b, &f, None, 2000.0);
+        assert!(!b.moves.whole, "it stopped: scenes are all there is");
     }
 
     #[test]
