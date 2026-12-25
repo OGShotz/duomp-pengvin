@@ -163,6 +163,8 @@ pub struct Map {
     heard: Option<(Id, Agreed)>,
     sent_at: f64,
     own: Own,
+    /// The four functions are there: once they are, they stay, so they aren't asked for each frame.
+    able: bool,
 }
 
 impl Map {
@@ -178,7 +180,8 @@ impl Map {
     }
 
     pub fn waypoint(&mut self, now: f64, together: bool, me: Id) -> (Option<Vec<u8>>, bool) {
-        if !together || !["IS_WAYPOINT_ACTIVE", "_GET_WAYPOINT_COORDS", "SET_WAYPOINT_OFF", SET_WAYPOINT].iter().all(|n| game::exists(n)) {
+        self.able = self.able || together && ["IS_WAYPOINT_ACTIVE", "_GET_WAYPOINT_COORDS", "SET_WAYPOINT_OFF", SET_WAYPOINT].iter().all(|n| game::exists(n));
+        if !together || !self.able {
             (self.agreed, self.heard) = (None, None);
             return (None, false);
         }
