@@ -142,8 +142,8 @@ impl Voice {
 
     /// Once per frame. What was said goes to everyone in the game; whoever is too far off doesn't hear it.
     pub fn run(&mut self, now: f64, set: &Set, ears: ([f32; 3], Option<([f32; 3], [f32; 3])>), all: &[Speaker]) -> Vec<Vec<u8>> {
-        // SAFETY: a plain query of the live keyboard.
-        self.held &= set.mode == Mode::Hold && unsafe { GetAsyncKeyState(set.key as i32) } < 0;
+        // SAFETY: a plain query of the live keyboard. Only made while the key counts as held: it goes down by `press`.
+        self.held = self.held && set.mode == Mode::Hold && unsafe { GetAsyncKeyState(set.key as i32) } < 0;
         self.since = self.held.then(|| self.since.unwrap_or(now));
         let talk = match set.mode {
             // Also with nobody there: so one can see that the microphone works. Nothing is sent then.

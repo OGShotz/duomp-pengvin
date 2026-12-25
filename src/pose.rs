@@ -449,9 +449,9 @@ fn word(b: &[u8], at: usize) -> usize {
     b[at..at + 8].iter().rev().fold(0, |n, v| n << 8 | usize::from(*v))
 }
 
-/// `known`: the same body a moment ago.
-fn look(e: Entity, known: Option<&Arc<Hang>>) -> Option<Seen> {
-    let skeleton = skeleton_of(e)?;
+/// `skeleton`: the body's, as [`skeleton_of`] found it this frame. It is looked up once a frame and used for both this
+/// and the pose data's key, as each look-up takes the scripts' lock. `known`: the same body a moment ago.
+fn look(skeleton: usize, known: Option<&Arc<Hang>>) -> Option<Seen> {
     let head = world::bytes(skeleton, 0x1DC)?;
     let half = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as usize;
     let (buffer, shared, n) = (word(&head, 0), half(0x1D0), half(0x1D8));
@@ -627,26 +627,28 @@ impl Poses {
     fn street(&mut self, now: f64, time: u32, street: &[(u16, Entity)], known: &mut Known) -> Vec<(u16, Vec<u8>)> {
         self.street.retain(|e, _| street.iter().any(|s| s.1 == *e));
         let mut learned = false;
-        let mut due: Vec<(f64, u16, Entity)> = Vec::new();
+        let mut due: Vec<(f64, u16, Entity, Option<usize>)> = Vec::new();
         for (id, e) in street {
-            if !self.street.contains_key(e) {
-                // The first look takes longest: one in a frame.
-                if std::mem::replace(&mut learned, true) { continue }
-                let Some(s) = look(*e, None) else { continue };
+            let new = !self.street.contains_key(e);
+            // The first look takes longest: one in a frame.
+            if new && std::mem::replace(&mut learned, true) { continue }
+            let skeleton = skeleton_of(*e);
+            if new {
+                let Some(s) = skeleton.and_then(|k| look(k, None)) else { continue };
                 let rig = Rig { model: game::model(*e), shared: s.parts.len() as u16, print: s.hang.print };
                 self.street.insert(*e, Walker { rig, hang: s.hang, sent_at: f64::MIN });
             }
             let w = &self.street[e];
             let bones = bones_of(w.rig);
-            if bones.known() && now - w.sent_at >= STREET_MS { due.push((w.sent_at, *id, *e)) }
-            if let Some(s) = skeleton_of(*e) { known.insert(s, (bones, None)); }
+            if bones.known() && now - w.sent_at >= STREET_MS { due.push((w.sent_at, *id, *e, skeleton)) }
+            if let Some(s) = skeleton { known.insert(s, (bones, None)); }
         }
         due.sort_by(|a, b| a.0.total_cmp(&b.0));
         due.truncate(STREET_AT_ONCE);
-        due.into_iter().filter_map(|(_, id, e)| {
+        due.into_iter().filter_map(|(_, id, e, skeleton)| {
             let w = self.street.get_mut(&e)?;
             w.sent_at = now;
-            let Some(s) = look(e, Some(&w.hang)).filter(|s| (s.parts.len() as u16, s.hang.print) == (w.rig.shared, w.rig.print)) else {
+            let Some(s) = skeleton.and_then(|k| look(k, Some(&w.hang))).filter(|s| (s.parts.len() as u16, s.hang.print) == (w.rig.shared, w.rig.print)) else {
                 self.street.remove(&e);
                 return None;
             };
@@ -667,18 +669,19 @@ impl Poses {
         let mut known = Known::new();
         let mut out = Told { own: None, street: self.street(now, time, street, &mut known) };
         if let Some(me) = own {
+            let skeleton = skeleton_of(me);
             if self.own.as_ref().is_none_or(|o| o.0 != me) || now - self.rig_at > 2000.0 {
                 self.rig_at = now;
-                self.own = look(me, None).map(|s| (me, Rig { model: game::model(me), shared: s.parts.len() as u16, print: s.hang.print }, s.hang));
+                self.own = skeleton.and_then(|k| look(k, None)).map(|s| (me, Rig { model: game::model(me), shared: s.parts.len() as u16, print: s.hang.print }, s.hang));
             }
             if let Some((_, rig, hang)) = self.own.clone() {
                 let bones = bones_of(rig);
-                if now - self.sent_at >= each && bones.known() && let Some(s) = look(me, Some(&hang)).filter(|s| (s.parts.len() as u16, s.hang.print) == (rig.shared, rig.print)) {
+                if now - self.sent_at >= each && bones.known() && let Some(s) = skeleton.and_then(|k| look(k, Some(&hang))).filter(|s| (s.parts.len() as u16, s.hang.print) == (rig.shared, rig.print)) {
                     self.sent_at = now;
                     self.watch(&s);
                     out.own = Some(chosen(&s.parts, &s.hang.reach, &self.shifts, &bones, usize::MAX).encode(time, rig));
                 }
-                if let Some(s) = skeleton_of(me) { known.insert(s, (bones, None)); }
+                if let Some(s) = skeleton { known.insert(s, (bones, None)); }
             }
         }
         self.soft.retain(|id, s| all.iter().any(|a| a.id == *id && a.body == s.body));
@@ -828,6 +831,31 @@ mod tests {
         }
         assert!(reach[0] > reach[3] && reach[3] > 0.39 && reach[4] == 0.0);
         assert_ne!(print(&parents), print(&[None, Some(0), Some(1), Some(2), Some(3)]));
+    }
+
+    #[test]
+    fn a_body_is_read_from_the_skeleton_it_was_looked_up_by() {
+        let parents = [None, Some(0), Some(1), Some(1), Some(3)];
+        let at = |q: Turn, t: [f32; 3]| Bone { q, t: [t[0], t[1], t[2], 0.0], s: [1.0; 4] };
+        let bones = [at(about(2, 0.4), [0.0, 0.0, 1.0]), at(about(0, 0.2), [0.0, 0.1, 1.0]), at(about(1, -0.7), [0.2, 0.1, 1.3]), at(about(1, 0.9), [-0.2, 0.1, 1.3]), at(about(0, 1.5), [-0.2, 0.1, 0.9])];
+        // Laid out as `look` reads it: the bones after n + 1 others in the buffer, what hangs on what in a table.
+        let mut buffer = vec![at([0.0; 4], [0.0; 3]); 6];
+        buffer.extend(bones);
+        let table: Vec<i16> = parents.map(|p| p.map_or(-1, |p: usize| p as i16)).to_vec();
+        let mut holds = vec![0u64; 9];
+        holds[8] = table.as_ptr() as u64;
+        let mut skeleton = vec![0u64; 0x1E0 / 8];
+        (skeleton[0], skeleton[0x18 / 8], skeleton[0x1D0 / 8], skeleton[0x1D8 / 8]) = (buffer.as_ptr() as u64, holds.as_ptr() as u64, 5, 5);
+        let s = look(skeleton.as_ptr() as usize, None).expect("a body");
+        assert_eq!((&s.hang.parents[..], s.hang.print), (&parents[..], print(&parents)));
+        assert!(s.parts.iter().zip(hangs(&parents, &bones)).all(|(a, b)| a.0.zip(b.0).is_some_and(|(a, b)| alike(a, b)) && crate::motion::distance(a.1, b.1) < 1e-5));
+        // The same body a moment later keeps what hangs on what; another table is another body.
+        assert!(Arc::ptr_eq(&look(skeleton.as_ptr() as usize, Some(&s.hang)).unwrap().hang, &s.hang));
+        let other = table.clone();
+        holds[8] = other.as_ptr() as u64;
+        assert!(!Arc::ptr_eq(&look(skeleton.as_ptr() as usize, Some(&s.hang)).unwrap().hang, &s.hang));
+        skeleton[0] = 0;
+        assert!(look(skeleton.as_ptr() as usize, Some(&s.hang)).is_none(), "no buffer");
     }
 
     /// A body as the game has it while it builds one: five bones in its pose data, the last worked out by it.
