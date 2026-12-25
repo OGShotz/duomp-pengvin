@@ -1284,6 +1284,45 @@ mod tests {
         assert!(l.seats().len() == MOST_PLAYERS && seats[1..].iter().all(|s| l.holds(*s)));
     }
 
+    /// Shows a bug: the host presses Kick on a friend in the menu just as that friend's game joined again (a broken line,
+    /// or Join pressed once more). The menu still holds the old place; `throw_out` knows nothing of it any more, so the
+    /// order is dropped without a word (`host_kept` goes on with `continue`): the friend stays in, the code isn't
+    /// changed, and the host's "Kicked ..." never comes. Fix: remember for a while which token each place that was handed
+    /// back belonged to, and put out the token's place of now.
+    #[test]
+    #[ignore = "shows a bug: a kick of who just joined again is lost"]
+    fn a_kick_of_who_just_joined_again_still_puts_them_out() {
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mut l = Lobby::default();
+        let shown = l.take_at(1, t).unwrap().0;
+        l.hello(shown);
+        let (now_in, old) = l.take_at(1, at(5)).unwrap();
+        assert_eq!(old, Some(shown));
+        assert!(l.throw_out(shown), "the place the host saw in the menu");
+        assert!(!l.holds(now_in) && !l.knows(1, at(6)), "and the one they have now goes too, with no way back");
+    }
+
+    /// Shows a bug: a friend joins, or joins again under the same number, and their first hello, passed on by the host,
+    /// overtakes the roster that names them (both go as datagrams, 300 ms each way, in any order). The hello is matched
+    /// against the old roster and counts for nothing, so for up to two seconds (`HELLO_EACH`) nothing addressed goes to
+    /// them: their phone, trips and whatever else is said to one alone. Fix: keep the time of a hello that names no place
+    /// of now, and count it for the place that the next roster gives that number, if it came within the last second.
+    #[test]
+    #[ignore = "shows a bug: a hello that overtakes the roster is lost until the next one"]
+    fn a_hello_that_overtakes_the_roster_counts_once_the_roster_comes() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let seat = |id: Id, serial: u16| Seat { id, serial };
+        let before = vec![Seat::default(), seat(1, 1), seat(2, 2)];
+        let after = vec![Seat::default(), seat(1, 1), seat(2, 5), seat(3, 6)];
+        let mut k = Known::default();
+        k.hello(HOST_ID, &before, ms(0));
+        k.hello(2, &before, ms(100));
+        k.hello(3, &before, ms(100));
+        assert_eq!(k.able(1, &after, ms(400)).map(u8::from), [1, 1, 1, 1, 0, 0], "both said hello just before the roster came");
+    }
+
     async fn local() -> Endpoint {
         Endpoint::builder(presets::Minimal).alpns(vec![ALPN.to_vec()]).transport_config(patience()).bind().await.unwrap()
     }
