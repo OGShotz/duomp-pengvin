@@ -2286,6 +2286,118 @@ mod tests {
     }
 
     const RIFLE: u32 = 0x5DD5_E66D;
+    /// Piece 11, both games in one: the host's real people, told to the friend as a crowd, and what the friend does to
+    /// their copies told back, every message through its bytes. `shoot`: what the friend's player does to a copy.
+    struct Both11 {
+        host: Sender,
+        friend: Walkers,
+        bin: Bin,
+        now: f64,
+        me: Entity,
+        near: [Listener; 1],
+        /// The friend's character in the host's game, where the friend's player is.
+        theirs: Entity,
+    }
+    impl Both11 {
+        fn new() -> Both11 {
+            let me = pretend::with(|w| { w.humans = true; w.me });
+            let theirs = pretend::add(Thing { pos: body(me).pos, model: 70, ..Thing::default() });
+            let host = Sender { friends: vec![(1, theirs)], ..Sender::default() };
+            let near = [Listener { id: 1, at: body(me).pos, beside: true }];
+            Both11 { host, friend: Walkers::default().keeping_own(), bin: Bin::default(), now: pretend::time().unwrap().1, me, near, theirs }
+        }
+        fn frame(&mut self, i: u32, real: &[Entity]) {
+            pretend::step(16.0);
+            self.now += 16.0;
+            if i % 6 == 0 {
+                let mut made = self.friend.made();
+                made.push(self.theirs);
+                for (_, c) in self.host.look(self.now, self.me, &self.near, &made, true) {
+                    self.friend.hear_from(HOST_ID, Crowd::decode(&c.encode()).expect("a crowd"), self.now, true);
+                }
+                for (_, t) in self.host.armed(self.now, self.me, &self.near) {
+                    self.friend.hear_guns(HOST_ID, &guns::Told::decode(&t.encode()).expect("guns"), self.now);
+                }
+            }
+            // Made at once where they are told to be: how a copy is asked of the game is tried elsewhere.
+            for s in self.friend.people.values_mut().filter(|s| s.entity.is_none()) {
+                let e = pretend::add(Thing { pos: s.who.pos, model: s.who.model, hp: 150, most: 150, ..Thing::default() });
+                s.made(e, self.now);
+            }
+            let mut not = real.to_vec();
+            not.push(self.theirs);
+            self.friend.run(self.now, self.me, [0.0; 3], &|_| None, &not, true, &mut self.bin);
+            for (_, h) in self.friend.hits(self.now) {
+                self.host.hit(1, &Hits::decode(&h.encode()).expect("hits"), self.now);
+            }
+            self.host.settle(self.now, self.me);
+        }
+        fn copy_of(&self, e: Entity) -> Option<Entity> {
+            self.host.ids.get(&e).and_then(|k| self.friend.with_id(k.id))
+        }
+    }
+
+    #[test]
+    fn piece11_one_of_the_story_the_friend_shoots_dies_once_at_the_host_and_lies_dead_at_the_friend() {
+        let _game = pretend::start();
+        let real = pretend::add(Thing { pos: THERE, model: 7, hp: 150, most: 150, story: true, ..Thing::default() });
+        let mut b = Both11::new();
+        let (mut copy, mut shot_at) = (None, None);
+        let mut copies = HashSet::new();
+        for i in 0..900 {
+            b.frame(i, &[real]);
+            let c = b.copy_of(real);
+            copies.extend(c);
+            copy = copy.or(c);
+            if let Some(c) = copy.filter(|_| shot_at.is_none() && i > 150) {
+                pretend::with(|w| { let t = w.all.get_mut(&c).unwrap(); (t.hp, t.dead, t.harmed) = (0, true, true) });
+                shot_at = Some(i);
+            }
+        }
+        println!("piece11: friend knows {:?}, host sent {}, ids {:?}, made {}", b.friend.count(), b.host.sent, b.host.ids.values().map(|k| k.id).collect::<Vec<_>>(), pretend::often("made"));
+        let copy = copy.expect("the friend sees a copy");
+        let k = &b.host.ids[&real];
+        println!("piece11: shot at frame {shot_at:?}; real: dead {} hp {}, killed {} times; copy: dead {} seen {}; copies made {}; owed {}",
+            body(real).dead, body(real).hp, k.killed.1, body(copy).dead, !body(copy).unseen, copies.len(), b.host.owed.len());
+        assert!(body(real).dead, "dies in the host's game");
+        assert_eq!(k.killed.1, 1, "once");
+        assert!(body(copy).dead && b.copy_of(real) == Some(copy) && copies.len() == 1, "lies dead in the friend's game, the same body");
+        assert_eq!(odd(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn piece11_one_of_the_story_who_shoots_at_the_friend_is_seen_armed_aiming_and_firing_and_does_no_harm() {
+        let _game = pretend::start();
+        let me = pretend::with(|w| w.me);
+        let gun = pretend::add(Thing { model: 9, ..Thing::default() });
+        // In the host's game they fight the friend's character, which stands where the friend's player stands.
+        let mut b = Both11::new();
+        let real = pretend::add(Thing { pos: THERE, model: 7, hp: 150, most: 150, story: true, foe: b.theirs, weapon: RIFLE, has: vec![RIFLE], arm: gun, ..Thing::default() });
+        let mut copy = None;
+        let before = body(me).hp;
+        for i in 0..400 {
+            pretend::with(|w| w.all.get_mut(&real).unwrap().fires = i > 120 && i % 30 == 0);
+            b.frame(i, &[real]);
+            if let Some(c) = b.copy_of(real).filter(|_| copy.is_none()) {
+                pretend::with(|w| { let t = w.all.get_mut(&c).unwrap(); (t.has, t.arm) = (vec![RIFLE], gun) });
+                copy = Some(c);
+            }
+        }
+        let copy = copy.expect("the friend sees a copy");
+        let shots = pretend::often("SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY");
+        let bullets = pretend::with(|w| w.bullets.clone());
+        println!("piece11: the copy holds {:X}, aiming {:?}, aimed {} times, {shots} shots: {bullets:?}", body(copy).weapon, b.friend.people.values().next().map(|p| p.doing == Doing::Aiming), pretend::often("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD"));
+        assert_eq!(body(copy).weapon, RIFLE, "holds the weapon");
+        assert!(b.friend.people.values().any(|p| p.doing == Doing::Aiming), "aims");
+        assert!(shots >= 5, "fires");
+        let at = body(me).pos;
+        for (to, damage) in &bullets {
+            assert_eq!(*damage, 0, "a copy's shot does no harm");
+            assert!(distance(*to, [at[0], at[1], at[2] + 0.5]) > 0.5, "goes past the player");
+        }
+        assert_eq!(body(me).hp, before);
+    }
+
 
     #[test]
     fn an_armed_enemy_is_told_of_with_whom_they_fight_and_each_shot() {

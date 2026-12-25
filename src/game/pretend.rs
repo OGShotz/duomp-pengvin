@@ -97,6 +97,8 @@ pub struct World {
     pub fists: f32,
     pub sees: bool,
     pub humans: bool,
+    /// Where each shot that does no harm went, and the harm it was given.
+    pub bullets: Vec<([f32; 3], u64)>,
 }
 
 impl World {
@@ -337,6 +339,10 @@ pub fn call(name: &'static str, args: &[u64]) -> Option<[u64; 2]> {
                 w.all.get_mut(&Entity { lo: b[0], hi: b[1] }).into_iter().for_each(|t| (t.melee, t.target) = (ms + 700.0, Entity { lo: b[2], hi: b[3] }));
                 return [0; 2];
             }
+            "SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY" => {
+                w.bullets.push(([unf(args[2]), unf(args[2] >> 32), unf(args[3])], args[4]));
+                return [0; 2];
+            }
             "IS_WEAPON_VALID" => return [1, 0],
             "GET_WEAPONTYPE_GROUP" => return [crate::moves::name("group_rifle").into(), 0],
             _ => {}
@@ -355,7 +361,7 @@ pub fn call(name: &'static str, args: &[u64]) -> Option<[u64; 2]> {
                 w.all.entry(of).and_modify(|t| t.air = air);
                 return [0; 2];
             }
-            "SET_PED_INTO_VEHICLE" => {
+            "SET_PED_INTO_VEHICLE" | "TASK_WARP_PED_INTO_VEHICLE" => {
                 let car = Entity { lo: args[2], hi: args[3] };
                 w.all.values_mut().for_each(|t| t.seats.iter_mut().filter(|s| **s == of).for_each(|s| *s = Entity::default()));
                 if let Some(t) = w.all.get_mut(&car) { t.seats[(args[4] as i64 + 1) as usize] = of }
@@ -377,6 +383,7 @@ pub fn call(name: &'static str, args: &[u64]) -> Option<[u64; 2]> {
             "GET_ENTITY_MODEL" => [t.model, 0],
             "GET_ENTITY_SPEED" => [f(t.vel.iter().map(|v| v * v).sum::<f32>().sqrt()), 0],
             "GET_PED_IN_VEHICLE_SEAT" => cells(t.seats[(args[2] as i64 + 1) as usize]),
+            "IS_VEHICLE_SEAT_FREE" => [(t.car && t.seats[(args[2] as i64 + 1) as usize] == Entity::default()).into(), 0],
             "GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS" => [match t.model { BUS => 14, TRAILER => -1, _ => 3 } as i32 as u32 as u64, 0],
             "IS_ENTITY_IN_AIR" => [(t.air || flies(t.model) && t.pos[2] > 0.05).into(), 0],
             "IS_PED_FALLING" => [(t.air && !t.car && sits.is_none()).into(), 0],
