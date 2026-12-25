@@ -370,8 +370,13 @@ impl Leap {
     }
 }
 
+/// So long after a friend was last in the game, their character is taken away.
+const GONE_MS: f64 = 30_000.0;
+
 struct App {
     dir: PathBuf,
+    /// Since when no friend is in the game any more, while their character is still there.
+    gone_since: Option<f64>,
     start: Instant,
     log: Log,
     menu: Menu,
@@ -572,7 +577,7 @@ impl App {
             saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("The game ended twice soon after {w} came, so that is off now. The menu switches it on again"))), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
-            dir, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
+            dir, gone_since: None, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
             exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
@@ -901,6 +906,7 @@ impl App {
                 self.chat.start_over();
                 self.race.leave();
                 self.forget_friend();
+                self.away_with_the_body(self.now());
                 self.say("You left the game");
             }
             Act::Teleport => self.go_to_friend(me),
@@ -1145,7 +1151,8 @@ impl App {
 
     fn follow_in(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>) {
         let Some((who, until)) = self.follow_in else { return };
-        if now > until || who != me || mine.is_some() || !self.friend_here() || self.race.placing() {
+        let on_foot = self.track.latest().is_some_and(|f| f.ride.is_none() && f.flags & state::IN_VEHICLE == 0);
+        if now > until || who != me || mine.is_some() || !self.friend_here() || self.race.placing() || on_foot {
             return self.safe_again();
         }
         // Not into one that still stands where they were before.
@@ -1836,6 +1843,14 @@ impl App {
         self.settle_in();
     }
 
+    /// Nobody is there any more whose character it is. It stayed hidden and frozen where it was, for good.
+    fn away_with_the_body(&mut self, now: f64) {
+        self.gone_since = None;
+        let old = std::mem::take(&mut self.body);
+        self.give_up_body(old);
+        self.tidy_theirs(now);
+    }
+
     fn give_up_body(&mut self, mut old: Body) {
         old.give_up().into_iter().for_each(|e| self.bin.add(e, false));
         self.keep_seat(None, None);
@@ -1917,6 +1932,13 @@ impl App {
                 (self.summoned, self.maybe_another) = (None, self.joined.clone());
                 self.settle_in();
             }
+        }
+        // The same friend is often back in a few seconds, and then goes on as they were.
+        match (partner, self.partner) {
+            (None, Some(_)) => self.gone_since = Some(now),
+            (None, None) if self.gone_since.is_some_and(|t| now - t > GONE_MS) => self.away_with_the_body(now),
+            (None, None) => {}
+            _ => self.gone_since = None,
         }
         if partner != self.partner {
             (self.log)(&format!("lobby: the friend is player {partner:?} now, was {:?}; me {}", self.partner, status.me));
@@ -3307,7 +3329,8 @@ impl App {
             return off > LEAPT;
         }
         (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player goes after them"));
-        self.leap.out = Some(Out { car, own: drives && self.friend_car.entity() != Some(car), since: now, next: now + 250.0 });
+        let own = drives && (self.friend_car.entity() != Some(car) || self.meant(r) == Meant::Mine || self.my_car_of(r) == Some(car));
+        self.leap.out = Some(Out { car, own, since: now, next: now + 250.0 });
         cars::halt(car);
         game::get_out_now(me);
         true

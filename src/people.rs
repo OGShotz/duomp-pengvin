@@ -724,11 +724,14 @@ impl Health {
 }
 
 #[derive(Default)]
+/// Told a few times, as each may be lost. That somebody died is told for longer: the line may be gone for a while, and
+/// they would live on over there.
 pub struct Reports(HashMap<u16, (Id, Hit, u8, f64)>);
+const KILL_REPEATS: u8 = REPEATS + 9;
 
 impl Reports {
     pub fn add(&mut self, to: Id, h: Hit) {
-        self.0.insert(h.id, (to, h, REPEATS, 0.0));
+        self.0.insert(h.id, (to, h, if h.dead { KILL_REPEATS } else { REPEATS }, 0.0));
     }
 
     pub fn forget(&mut self, to: Id) {
@@ -744,7 +747,8 @@ impl Reports {
                     out.push((*to, Hits::default()));
                 }
                 out[i].1.0.push(*h);
-                (*left, *next) = (*left - 1, now + 600.0);
+                let done = if h.dead { KILL_REPEATS } else { REPEATS } - *left;
+                (*left, *next) = (*left - 1, now + if done + 1 < REPEATS { 600.0 } else { 2000.0 });
             }
             *left > 0
         });
@@ -1404,7 +1408,7 @@ impl Shown {
             return news;
         }
         if self.doing == Doing::Lying {
-            if !self.lie.fell {
+            if !self.lie.fell && !game::dead(e) {
                 game::get_out_now(e);
             }
             self.doing = Doing::Nothing;
@@ -2014,13 +2018,19 @@ mod tests {
         for frame in 0..600 {
             let now = f64::from(frame) * 16.0;
             if frame == 60 {
-                r.add(0, Hit { id: 4, lost: 75, dead: true });
+                r.add(0, Hit { id: 4, lost: 75, dead: false });
             }
             for h in r.due(now).into_iter().flat_map(|h| h.1.0) {
                 (said, taken) = (said + 1, taken + k.owes(1, h.lost));
             }
         }
         assert_eq!((said, taken), (2 + i32::from(REPEATS), 75));
+        assert!(r.0.is_empty());
+        // That somebody died gets through a line that is gone for ten seconds, and isn't told for ever.
+        r.add(0, Hit { id: 4, lost: 75, dead: true });
+        let told: Vec<f64> = (600..4000).map(|frame| f64::from(frame) * 16.0).filter(|now| !r.due(*now).is_empty()).collect();
+        assert_eq!((told.len(), told.iter().filter(|t| *t - told[0] < 2000.0).count()), (usize::from(KILL_REPEATS), usize::from(REPEATS)));
+        assert!(told.windows(2).all(|w| w[1] - w[0] < 2100.0) && (15_000.0..25_000.0).contains(&(told[told.len() - 1] - told[0])), "{told:?}");
         assert!(r.0.is_empty());
     }
 
@@ -2213,11 +2223,11 @@ mod tests {
         s.goes_on(300.0, 1, Act::Down, THERE, |_| false);
         assert_eq!(s.w.hits(s.now), [(0, Hits(vec![Hit { id: 1, lost: 0, dead: true }]))]);
         let mut said = 1;
-        for _ in 0..100 {
+        for _ in 0..300 {
             s.goes_on(100.0, 1, Act::Down, THERE, |_| false);
             said += s.w.hits(s.now).iter().map(|h| h.1.0.len()).sum::<usize>();
         }
-        assert_eq!(said, usize::from(REPEATS));
+        assert_eq!(said, usize::from(KILL_REPEATS));
         s.goes_on(10_000.0, 1, Act::Dead, THERE, |_| false);
         assert!(s.w.people[&1].entity == Some(all[0]) && s.w.hits(s.now).is_empty());
         assert_eq!(odd(), Vec::<String>::new());
@@ -2598,7 +2608,6 @@ mod tests {
     /// theirs yet), told to stand again, has its tasks cleared although it is dead. `Shown::drive` calls
     /// `game::get_out_now` for whoever was `Doing::Lying` without `lie.fell`, before it looks at `self.lying`.
     #[test]
-    #[ignore = "a dead copy told to get up has its tasks cleared"]
     fn a_copy_that_died_here_is_not_told_to_get_up() {
         let _game = pretend::start();
         let (mut s, all) = Street::with(1..=1);
@@ -2955,12 +2964,11 @@ mod tests {
             }
         }
 
-        /// Whatever the pretend game found odd in the friend's world, and in the host's. Leaves out what
-        /// [`a_copy_that_died_here_is_not_told_to_get_up`] shows, until that is put right.
+        /// Whatever the pretend game found odd in the friend's world, and in the host's.
         fn odd_in_both(&mut self) -> (Vec<String>, Vec<String>) {
             let host = odd();
             swap(&mut self.away);
-            let friend = odd().into_iter().filter(|o| o != "CLEAR_PED_TASKS: someone dead").collect();
+            let friend = odd();
             swap(&mut self.away);
             (friend, host)
         }
