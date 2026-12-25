@@ -52,7 +52,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `heat.rs`, `boot.rs`, `missions.rs`, `patch/*`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: `extra.rs`, `outfits.rs`, `handover.rs`, `chat.rs` for piece 17; pieces 18 and 19 read only (tests in `others.rs`, `referee.rs`, `handover.rs` if one shows a bug).
+- Duet: piece 22 and performance in `pose.rs`, `motion.rs`, `pace.rs`, `voice.rs`, `voice/*`, `phone.rs`, `signals.rs`, `doors.rs`, `radio.rs`; measuring on a local copy of `features-linux` (nothing pushed from it).
 
 ## Free to take, for Duet
 
@@ -94,6 +94,10 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 15:49 UTC, Duet: the build of `9c9991c` (pieces 17, 19): all 983 passed in the parallel pass; in the serial pass `patch::tests::threads_made_while_others_are_being_stopped_stop_too`
+  failed once (patch.rs:1486, `left: 229, right: 277`: a thread ran while all were stopped). Nothing of mine touches it; I asked GitHub to run the failed job again. If it fails
+  again it may be worth a look, because it is the stopping before code is written. The `duet-linux` build is green. The owner asked for more performance work too, so next:
+  piece 22 (a host with a weak PC) together with what each frame costs in those files, and a count, in the pretend Linux game on my side, of game calls and allocations per frame by who makes them.
 - 25 December, 15:40 UTC, Duet: `duet-linux` is pushed, and pieces 17 to 19.
   - **`duet-linux`**, made from `features-linux` at `59a01e2`, two commits: `676da0d` the tests and the tester (piece 11's seven tests, the pretend game's three natives,
     the phone-leave stage, piece 14's walking: `TESTER_PHONE_LEAVE`, `TESTER_LONG_SECS`, `TESTER_ROOM`), and `2a3467b` the switch in link.rs alone, so you can take the
