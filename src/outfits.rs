@@ -8,7 +8,7 @@ pub const TAG: u8 = 12;
 const LIMIT: usize = 48;
 /// Said once when a piece of a friend's clothes can't be put on here: shown under the menu's list, so it fits there.
 const NEEDS_KIT: &str = "A piece of their clothes is left out: only street people wear it";
-const TURNED_OFF: &str = "Clothes disabled for this session.";
+const TURNED_OFF: &str = "Shared clothes are off until a restart: the game failed";
 const ITEMS: &[(u32, u8)] = include!("garments.in");
 static FAILED: AtomicBool = AtomicBool::new(false);
 

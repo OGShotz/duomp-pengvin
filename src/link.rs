@@ -747,7 +747,7 @@ async fn host_kept(ep: Endpoint, secret: Secret, kept: Option<(PathBuf, SecretKe
                     h.tell_all();
                     h.publish(&shared);
                     drop(h);
-                    if saved.is_err() { shared.say("The new code only lasts until you stop hosting: it couldn't be saved") }
+                    if saved.is_err() { shared.say("The new join code works only while you host: it couldn't be saved") }
                 }
                 _ = tick.tick() => {
                     let h = hub.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1981,7 +1981,7 @@ mod tests {
         host_desk.give(packed.clone(), "one".into());
         until(|| desk.offer().filter(|o| o == "one")).await;
         host_desk.cancel();
-        until(|| desk.news().filter(|n| n.contains("took the offer"))).await;
+        until(|| desk.news().filter(|n| n.contains("took back the offer"))).await;
         assert!(desk.offer().is_none() && host_desk.doing().is_none());
         host_desk.give(packed.clone(), "two".into());
         until(|| desk.offer().filter(|o| o == "two")).await;
