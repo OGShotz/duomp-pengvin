@@ -139,7 +139,7 @@ impl Trip {
             return Step::Wait;
         };
         match to {
-            None => Step::Failed("Couldn't go to your friend: the ground there didn't load. Try again in a moment"),
+            None => Step::Failed("Couldn't go to your friend: the ground didn't load. Try again soon"),
             Some(_) if s.ready && !self.again && somewhere(at) && distance(at, self.to) > AWAY => {
                 (self.again, self.taken, self.to, self.began) = (true, false, at, now);
                 (self.look_at, self.steady, self.water) = (now, None, None);

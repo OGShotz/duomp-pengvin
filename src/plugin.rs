@@ -223,9 +223,13 @@ const MOST_USED: usize = 4;
 /// So many guards made peaceful at once, as in FasterMP: a crowd can't grow the list without end.
 const MOST_GUARDS: usize = 64;
 
-/// The players with whom the line is another than the last time they were in the game.
-fn new_lines(met: &mut std::collections::BTreeMap<Id, (u16, u16)>, seats: &[Seat], me: Id, mine: u16) -> Vec<Id> {
-    seats.iter().filter(|s| s.id != me && met.insert(s.id, (s.serial, mine)) != Some((s.serial, mine))).map(|s| s.id).collect()
+/// The players with whom the line is another than the last time they were in the game, and whether their game is still the
+/// one of before: only this player joined again, a few numbers later. A game that was begun anew counts from elsewhere.
+fn new_lines(met: &mut std::collections::BTreeMap<Id, (u16, u16)>, seats: &[Seat], me: Id, mine: u16) -> Vec<(Id, bool)> {
+    seats.iter().filter(|s| s.id != me).filter_map(|s| {
+        let was = met.insert(s.id, (s.serial, mine));
+        (was != Some((s.serial, mine))).then(|| (s.id, was.is_some_and(|w| w.0 == s.serial && (1..=32).contains(&mine.wrapping_sub(w.1)))))
+    }).collect()
 }
 
 fn old_news(p: &[u8]) -> bool {
@@ -277,6 +281,8 @@ struct Leap {
     barred: f64,
     /// The vehicle the player didn't get out of when they should have, and how often.
     kept_in: Option<(Entity, u8)>,
+    /// Since when a race or a mission of this game keeps the player from going after them.
+    bound: Option<f64>,
     /// The player's own vehicle that the friend was taken away in: it is fetched to them, empty, until then.
     fetch: Option<(Entity, f64)>,
 }
@@ -574,8 +580,8 @@ impl App {
         if off != [false; 3] {
             set.save(&dir);
         }
-        let went: Vec<&str> = ["body movements", "friends on the map", "weapons and things in their hands"].into_iter().zip(off).filter(|w| w.1).map(|w| w.0).collect();
-        let went_off = (!went.is_empty()).then(|| went.join(" and "));
+        let went: Vec<&str> = ["body moves", "map icons", "hands"].into_iter().zip(off).filter(|w| w.1).map(|w| w.0).collect();
+        let went_off = (!went.is_empty()).then(|| went.join(", "));
         let share_outfits = set.outfits;
         looks::ON.store(set.same_clothes, Relaxed);
         presets::ON.store(set.same_cars, Relaxed);
@@ -585,7 +591,7 @@ impl App {
         App {
             last_code, dead: [false; 2],
             update_said: None, update_at: 0.0, can_update: crate::update::can(&dir), asked: None, code_was: None,
-            saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("The game ended twice soon after {w} came, so that is off now. The menu switches it on again"))), saves_planned: saves::planned(&dir),
+            saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("Off after the game ended twice: {w}"))), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
             dir, gone_since: None, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
@@ -736,7 +742,7 @@ impl App {
                     let mins = made.elapsed().unwrap_or_default().as_secs() / 60;
                     let age = if mins < 120 { format!("{mins} min") } else { format!("{} hours", mins / 60) };
                     log(&format!("save: offering {slot}, {} bytes, {age} old", bytes.len()));
-                    desk.tell(format!("Offered your newest save, {age} old. Your friend must say yes in their menu"));
+                    desk.tell(format!("Offered your save, {age} old: your friend says yes in their menu"));
                     // From now on it is what everyone who joins gets, or the older one would come over it again.
                     let _ = saves::write_whole(&kept, &bytes);
                     *offered.lock().unwrap() = Some(crate::joinsave::hash(&bytes));
@@ -779,8 +785,8 @@ impl App {
         match act {
             Act::OwnSaves => match saves::plan_own(&self.dir) {
                 Ok(()) => {
-                    let from = saves::title_dir().ok().and_then(|t| saves::own_from(&t)).map_or(String::new(), |day| format!(" as they were on {day}. What you saved since is kept in a folder"));
-                    self.say_for(20_000.0, &format!("Close the game and start it again: then your own saves are back{from}"));
+                    let day = saves::title_dir().ok().and_then(|t| saves::own_from(&t));
+                    self.say_for(20_000.0, &day.map_or("Close the game and start it again: then your own saves are back".into(), |day| format!("Restart for your saves from {day}. Newer ones are kept")));
                 }
                 Err(e) => self.say(&format!("Can't do that: {e:#}")),
             },
@@ -989,7 +995,7 @@ impl App {
             }
             Act::NewestSave => {
                 self.share_save(true);
-                self.say("Your newest save goes to your friend when they next join: they restart once more");
+                self.say("Your friend gets your newest save at their next join, then restarts");
             }
             Act::JoinSave => {
                 self.set.join_save ^= true;
@@ -1003,7 +1009,7 @@ impl App {
                         saves::forget_plan(&self.dir);
                         self.saves_planned = saves::planned(&self.dir);
                     }
-                    self.say(if self.friends_save { "You join with your own save from now on. A friend's story is in now: Put my own saves back changes that" } else { "You join with your own save from now on" });
+                    self.say(if self.friends_save { "Own save from now on. A friend's story is in: Put my own saves back" } else { "You join with your own save from now on" });
                 }
             }
             Act::Police => self.set.no_police ^= true,
@@ -1871,8 +1877,8 @@ impl App {
         self.body.exact = old.exact.take();
     }
 
-    fn take_from_others(&mut self, now: f64, new: Id) -> bool {
-        let Some((body, track, feed, name, at)) = self.others.hand_over(new) else { return false };
+    fn take_from_others(&mut self, now: f64, new: Id, seats: &[Seat]) -> bool {
+        let Some((body, track, feed, name, at)) = seats.iter().find(|s| s.id == new).and_then(|s| self.others.hand_over(*s)) else { return false };
         let old = std::mem::replace(&mut self.body, body);
         old.entity.into_iter().for_each(|e| self.bin.add(e, false));
         self.body.exact = old.exact.or_else(crate::exact::Exact::open);
@@ -1970,19 +1976,20 @@ impl App {
             } else if let Some(new) = next {
                 self.promote(new);
             } else if let (None, Some(new)) = (self.partner, partner)
-                && self.take_from_others(now, new)
+                && self.take_from_others(now, new, &seats)
             {
             } else if let (Some(was), Some(new)) = (self.partner, partner) {
                 if !seats.iter().any(|s| s.id == was) && let Some(name) = self.joined.clone() {
                     self.chat.say(&format!("{name} left"), now);
                 }
+                self.others.only(&seats, &mut self.bin);
                 self.joined = self.others.name_of(new);
                 self.forget_friend();
                 let old = std::mem::take(&mut self.body);
                 self.give_up_body(old);
                 self.body.look = self.others.look_of(new);
                 self.tidy_theirs(now);
-                self.take_from_others(now, new);
+                self.take_from_others(now, new, &seats);
             }
             (self.partner, self.maybe_another) = (partner, None);
             self.settle_in();
@@ -1995,16 +2002,16 @@ impl App {
             }
             // How much each did to the other's people is told as a sum. Both begin it anew, or neither does: whichever of
             // the two had to join again got another serial, and that both know. If only one did, a scratch would kill.
-            for s in new_lines(&mut self.met, &seats, status.me, mine) {
+            for (s, same) in new_lines(&mut self.met, &seats, status.me, mine) {
                 self.crowd.new_player(s);
                 self.cops.0.new_player(s);
                 self.real_drivers.new_player(s);
                 self.real_riders.new_player(s);
-                self.riders.new_player(s);
-                self.fleet.new_player(s);
-                self.cop_fleet.new_player(s);
-                self.walkers.new_player(s);
-                self.cop_walkers.new_player(s);
+                self.riders.new_player(s, same);
+                self.fleet.new_player(s, same);
+                self.cop_fleet.new_player(s, same);
+                self.walkers.new_player(s, same);
+                self.cop_walkers.new_player(s, same);
             }
             for s in self.seats.iter().filter(|s| s.id != status.me && !seats.iter().any(|n| n.id == s.id && n.serial == s.serial)) {
                 let name = if Some(s.id) == partner { self.joined.clone() } else { self.mate_name(s.id).or_else(|| self.others.name_of(s.id)) };
@@ -2242,7 +2249,7 @@ impl App {
             let _ = was;
             let copied = status.code.as_deref().is_some_and(set_clipboard);
             status.code.as_deref().map(|c| crate::wine::keep_code(&self.dir, c));
-            let end = if copied { "The new join code is copied. Old codes don't work any more" } else { "There's a new join code: Copy join code gets it. Old codes don't work any more" };
+            let end = if copied { "New join code copied, old ones stop" } else { "Old codes stop: use Copy join code" };
             self.say_for(12_000.0, &who.map_or(end.to_owned(), |w| format!("Kicked {w}. {end}")));
         }
         if let Some(code) = status.moved.clone().filter(|c| self.last_code.as_ref() != Some(c)) {
@@ -2692,7 +2699,8 @@ impl App {
             self.crowd_at = now;
             let near = self.sides.for_people();
             if !near.is_empty() {
-                let not: Vec<Entity> = self.figures().into_iter().chain(self.cop_walkers.made()).chain(self.bin.people()).collect();
+                // Who is being made for a friend's car stands beside it for a moment, and isn't somebody of this street.
+                let not: Vec<Entity> = self.figures().into_iter().chain(self.cop_walkers.made()).chain(self.fleet.drivers()).chain(self.cop_fleet.drivers()).chain(self.riders.made()).chain(self.bin.people()).collect();
                 self.crowd.friends = self.figures_by_id();
                 for (id, crowd) in self.crowd.look(now, me, &near, &not, self.set.extras || self.set.people_acts) {
                     crowd.parts().into_iter().for_each(|c| self.tell(id, c.encode()));
@@ -2767,19 +2775,24 @@ impl App {
         self.walkers.keep_police = self.stars.0 > 0;
         self.own_cars.keep_police = self.stars.0 > 0;
         self.police_copies(now, me, pos, mine, status.connected, most, ahead);
-        for (id, h) in self.walkers.hits(now) {
-            self.tell(id, h.encode());
-        }
-        for (id, h) in self.cop_walkers.hits(now) {
-            self.tell(id, Police::Hits(h).encode());
+        // While the line is gone nothing is said into it: who was killed is told once it is back.
+        if status.connected {
+            for (id, h) in self.walkers.hits(now) {
+                self.tell(id, h.encode());
+            }
+            for (id, h) in self.cop_walkers.hits(now) {
+                self.tell(id, Police::Hits(h).encode());
+            }
         }
         let figures = self.cars_of.figures.clone();
         self.riders.run(now, me, [&self.fleet, &self.cop_fleet], &|id| figures.get(&id).copied(), self.body.busy(), &mut self.bin);
-        for (id, t) in self.riders.hits(now) {
-            self.tell(id, t.encode());
-        }
-        for (id, h) in self.fleet.harm.due(now).into_iter().chain(self.cop_fleet.harm.due(now)) {
-            self.tell(id, crate::drivers::Told::Harm(h).encode());
+        if status.connected {
+            for (id, t) in self.riders.hits(now) {
+                self.tell(id, t.encode());
+            }
+            for (id, h) in self.fleet.harm.due(now).into_iter().chain(self.cop_fleet.harm.due(now)) {
+                self.tell(id, crate::drivers::Told::Harm(h).encode());
+            }
         }
         spent::on(Part::Cars);
         self.check_cars(now, me, pos);
@@ -3360,14 +3373,22 @@ impl App {
             Moved::Theirs if !travel::somewhere(f.pos) => return off > LEAPT,
             Moved::Theirs => {}
         }
+        // Out of a race or a mission of this game nobody is taken: that would end it. What runs is looked up only now and
+        // then, and may be read wrong for a moment, so it has to last.
+        let bound = off > LEAPT && (self.race.on() || crate::missions::why().is_some());
+        if bound && self.leap.bound.is_none() {
+            // Nobody drives it any more.
+            cars::halt(car);
+        }
+        self.leap.bound = if bound { self.leap.bound.or(Some(now)) } else { None };
+        let bound = self.leap.bound.is_some_and(|b| now - b > 3000.0);
         // Nobody can go after them: the friend's copy is made anew where they are, and this one stays with the player.
-        if off > LEAPT && (game::teleport_off() || self.leap.holds(car)) && self.friend_car.entity() == Some(car) {
+        if off > LEAPT && (game::teleport_off() || self.leap.holds(car) || bound) && self.friend_car.entity() == Some(car) {
             (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player can't go after them and keeps this vehicle"));
             self.friend_car.part();
             return true;
         }
-        // Nor out of a race or a mission of this game: that would end it.
-        if game::teleport_off() || self.leap.holds(car) || self.race.placing() || self.race.on() || crate::missions::why().is_some() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
+        if game::teleport_off() || self.leap.holds(car) || self.race.placing() || self.leap.bound.is_some() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
             return off > LEAPT;
         }
         (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player goes after them"));
@@ -3965,7 +3986,7 @@ mod tests {
         let (mut host, mut guest) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
         let mut both = |seats: &[Seat]| {
             let mine = |me: Id| seats.iter().find(|s| s.id == me).map_or(0, |s| s.serial);
-            (new_lines(&mut host, seats, 0, mine(0)) == [1], new_lines(&mut guest, seats, 1, mine(1)) == [0])
+            (new_lines(&mut host, seats, 0, mine(0)).iter().any(|n| n.0 == 1), new_lines(&mut guest, seats, 1, mine(1)).iter().any(|n| n.0 == 0))
         };
         assert_eq!(both(&[seat(0, 0), seat(1, 40)]), (true, true));
         assert_eq!(both(&[seat(0, 0), seat(1, 40)]), (false, false));
@@ -3976,6 +3997,10 @@ mod tests {
         // The guest saw nobody for a moment, and is the same one still.
         assert!(new_lines(&mut guest, &[], 1, 0).is_empty());
         assert!(new_lines(&mut guest, &[seat(0, 0), seat(1, 42)], 1, 42).is_empty());
+        // Whether it is still the same game there: joined again, or their game begun anew.
+        assert_eq!(new_lines(&mut guest, &[seat(0, 0), seat(1, 43)], 1, 43), [(0, true)]);
+        assert_eq!(new_lines(&mut guest, &[seat(0, 0), seat(1, 900)], 1, 900), [(0, false)]);
+        assert_eq!(new_lines(&mut guest, &[seat(0, 0), seat(1, 901), seat(2, 902)], 1, 901), [(0, true), (2, false)]);
     }
 
     #[test]
@@ -4247,6 +4272,45 @@ mod tests {
         }
         println!("log: {:#?}", t.lines.lock().unwrap());
         assert!(t.lines.lock().unwrap().iter().any(|l| l.contains("this game moved the player")));
+        assert!(t.a.leap.out.is_none() && t.a.trip.is_none());
+    }
+
+    /// A mission of this game runs: nobody is taken out of it. The player keeps the vehicle where they are, and the friend's
+    /// is another one from then on, instead of standing beside the player for as long as the mission takes.
+    #[test]
+    fn whoever_is_kept_by_a_mission_stays_and_the_friend_is_seen_where_they_went() {
+        use crate::game::pretend;
+        let _game = pretend::start();
+        let mut t = Ride11::new("kept");
+        for _ in 0..200 {
+            t.frame(0.0, 0.0, DRIVER, true);
+        }
+        let copy = t.a.friend_car.entity().expect("a copy of their car");
+        let me = t.me;
+        pretend::with(|w| w.all.get_mut(&copy).unwrap().seats[1] = me);
+        let mut x = 0.0f32;
+        for _ in 0..60 {
+            x += 12.0 * 0.016;
+            t.frame(x, 12.0, DRIVER, true);
+        }
+        pretend::with(|w| w.scripts.push(0x4D27_C0B1));
+        let at = |e: Entity| pretend::with(|w| w.all[&e].pos);
+        let before = at(copy);
+        x += 900.0;
+        for i in 0..(9000 / 16) {
+            let sits = t.frame(x, 0.0, DRIVER, true);
+            assert_eq!(sits, Some((copy, 0)), "{} ms", i * 16);
+            assert!(distance(at(copy), before) < 30.0, "the copy went {} m with the player in it", distance(at(copy), before));
+            if i < 2500 / 16 {
+                assert_eq!(t.a.friend_car.entity(), Some(copy), "{} ms: a script seen for a moment changes nothing", i * 16);
+            }
+        }
+        // So far off nothing is made. They come back, and are seen in a vehicle of their own.
+        assert_eq!(t.a.friend_car.entity(), None);
+        x -= 750.0;
+        (0..200).for_each(|_| assert_eq!(t.frame(x, 0.0, DRIVER, true), Some((copy, 0))));
+        let theirs = t.a.friend_car.entity().expect("another copy");
+        assert!(theirs != copy && distance(at(theirs), [x, 0.0, Z11]) < 5.0 && distance(at(copy), before) < 30.0);
         assert!(t.a.leap.out.is_none() && t.a.trip.is_none());
     }
 

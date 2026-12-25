@@ -377,7 +377,7 @@ pub fn at_start(folder: &Path, title: Result<PathBuf>, started: &dyn Fn() -> boo
     let done = title.and_then(|t| if back { put_back(&t, started) } else { add(&t, &Save::unpack(&job)?, started) });
     let (text, changed) = match done {
         Ok(Some(text)) => (text, true),
-        Ok(None) => return tell(folder, "Saves not changed: the game was too quick. Close it fully and start it again"),
+        Ok(None) => return tell(folder, "Saves not changed: the game was too quick. Restart it fully"),
         Err(e) => (format!("Saves not changed: {e:#}"), false),
     };
     match host_file(&folder.join(HOST_PLANNED)).filter(|_| !back) {
@@ -503,7 +503,7 @@ fn add(title: &Path, save: &Save, started: &dyn Fn() -> bool) -> Result<Option<S
         return Err(e).context("can't put the save in place");
     }
     let _ = clear(&staging);
-    Ok(Some(format!("Your friend's save is in: load the newest story save ({}). Your own saves are kept", save.slot)))
+    Ok(Some(format!("Friend's save in: load the newest story ({}). Yours are kept", save.slot)))
 }
 
 fn put_back(title: &Path, started: &dyn Fn() -> bool) -> Result<Option<String>> {
@@ -538,10 +538,7 @@ fn put_back(title: &Path, started: &dyn Fn() -> bool) -> Result<Option<String>> 
     }
     let _ = clear(&staging);
     let day = taken(&own.file_name().unwrap_or_default().to_string_lossy()).and_then(|t| t.get(..10)).unwrap_or("before").to_owned();
-    Ok(Some(match aside.file_name().filter(|_| there) {
-        Some(kept) => format!("Your own saves from {day} are back. All that was saved since then, also on your own, is in the folder {}", kept.to_string_lossy()),
-        None => format!("Your own saves from {day} are back"),
-    }))
+    Ok(Some(format!("Your saves from {day} are back{}", if there { ". Newer ones are kept aside" } else { "" })))
 }
 
 #[cfg(test)]
@@ -782,7 +779,7 @@ pub mod tests {
         assert!(going_back(&f.0) && own_from(&t.0).is_some_and(|d| d.len() == 10 && d.starts_with("20")));
         at_start(&f.0, Ok(t.0.clone()), NO);
         let said = result(&f.0).unwrap();
-        assert!(said.contains(&own_from(&t.0).unwrap()) && said.contains(FRIENDS), "{said}");
+        assert!(said.contains(&own_from(&t.0).unwrap()) && said.contains("kept aside"), "{said}");
         assert!(!going_back(&f.0) && known(&f.0).installed.is_none());
     }
 

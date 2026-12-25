@@ -274,7 +274,7 @@ fn what_was_dealt_counts_from_nothing_after_a_new_line_and_only_with_that_player
         f.cars.get_mut(&id).unwrap().pilot = crate::drivers::Copy::after(120);
         f.harm.add(from, crate::people::Hit { id, lost: 120, dead: false });
     }
-    f.new_player(1);
+    f.new_player(1, false);
     assert_eq!((f.dealt.contains_key(&of(0, 6)), f.dealt.contains_key(&of(1, 6)), f.dealt.len()), (true, false, 2));
     assert_eq!([of(0, 5), of(1, 5)].map(|id| f.cars[&id].pilot.lost()), [120, 0]);
     let told: Vec<_> = f.harm.due(2000.0).into_iter().map(|h| h.0).collect();
