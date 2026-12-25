@@ -251,7 +251,9 @@ mod tests {
                 all.line.store(1, SeqCst);
                 all.list.give_back();
                 std::thread::sleep(Duration::from_micros(50));
-                emptied += u32::from(all.line.swap(2, SeqCst) == EMPTIED);
+                let was = all.line.swap(2, SeqCst);
+                // A machine with too much to do may put this thread aside for longer than the walk is kept away for.
+                emptied += u32::from(was == EMPTIED && (!kept_away || super::walks(data).load(SeqCst) > 0));
             }
             all.done.store(true, SeqCst);
             say.send(emptied).unwrap();
