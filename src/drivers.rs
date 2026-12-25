@@ -90,8 +90,8 @@ impl Real {
         }
     }
 
-    /// One a round. `car`: this game's car with a number, `not`: the players' own characters here.
-    pub fn settle(&mut self, now: f64, me: Entity, car: impl Fn(u16) -> Option<Entity>, not: &[Entity], friend: impl Fn(Id) -> Option<Entity>) {
+    /// One a round. `seat`: where they sit, `car`: this game's car with a number, `not`: the players' own characters here.
+    pub fn settle(&mut self, now: f64, me: Entity, seat: i32, car: impl Fn(u16) -> Option<Entity>, not: &[Entity], friend: impl Fn(Id) -> Option<Entity>) {
         self.owed.retain(|o| now - o.1 < OWED_MS);
         if self.owed.is_empty() || !self.pace.may(now, 30.0) {
             return;
@@ -101,7 +101,7 @@ impl Real {
         let here = game::position(me);
         for i in 0..self.owed.len() {
             let (h, _, by) = self.owed[i];
-            let who = car(h.id).filter(|c| game::alive(*c)).and_then(|c| game::in_seat(c, DRIVER));
+            let who = car(h.id).filter(|c| game::alive(*c)).and_then(|c| game::in_seat(c, seat));
             let Some(d) = who.filter(|d| *d != me && !not.contains(d) && !game::is_player(*d) && !game::dead(*d) && (!game::in_story(*d) || game::no_friend(*d, me))) else {
                 self.owed.swap_remove(i);
                 return;
@@ -123,7 +123,7 @@ impl Real {
                 Some(f) => game::hurt_by(d, by_how_much, f),
                 None => game::hurt(d, by_how_much),
             }
-            crate::arms::told("a driver hurt by the friend", &format!("car {}, hp {before} -> {}", h.id, game::health(d)));
+            crate::arms::told("somebody in a car hurt by the friend", &format!("car {}, seat {seat}, hp {before} -> {}", h.id, game::health(d)));
             self.done.insert((h.id, by), (h.lost, d, now));
             self.owed.swap_remove(i);
             return;
@@ -316,7 +316,7 @@ mod tests {
             while now < until {
                 pretend::step(16.0);
                 now += 16.0;
-                r.settle(now, me, |id| cars.iter().find(|c| c.0 == id).map(|c| c.1), &[body], |_| None);
+                r.settle(now, me, DRIVER, |id| cars.iter().find(|c| c.0 == id).map(|c| c.1), &[body], |_| None);
             }
             now
         };

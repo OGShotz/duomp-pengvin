@@ -42,6 +42,10 @@ struct Drive {
     next: u16,
     fleet: Fleet,
     friend: FriendCar,
+    /// Who rides along in every third car of the street, and their next word.
+    riders: riders::Riders,
+    along_at: f64,
+    seen: u32,
     rides: Vec<u64>,
     ride_ms: f64,
     tow: Tow,
@@ -66,7 +70,7 @@ impl Drive {
         let me = pretend::with(|w| w.me);
         let car = pretend::add(Thing { car: true, model: 90, seats: std::array::from_fn(|i| if i == 0 { me } else { Entity::default() }), ..Thing::default() });
         let now = pretend::time().expect("a game").1;
-        Drive { d: Dice(seed), now, me, car, way: 0.0, speed: 60.0, wants: 60.0, street: Vec::new(), next: 0, fleet: Fleet::default(), friend: FriendCar::default(), rides: vec![20, 21, 22], ride_ms: 7000.0, tow: Tow::default(), towed: 0.0, trailer: (0, 0), calm: now, bin: Bin::default(),
+        Drive { d: Dice(seed), now, me, car, way: 0.0, speed: 60.0, wants: 60.0, street: Vec::new(), next: 0, fleet: Fleet::default(), friend: FriendCar::default(), riders: Default::default(), along_at: 0.0, seen: 0, rides: vec![20, 21, 22], ride_ms: 7000.0, tow: Tow::default(), towed: 0.0, trailer: (0, 0), calm: now, bin: Bin::default(),
             apart: false, quiet: false, silent: 0.0, in_copy: None, hits: 0, early: 0, lost: 0, told: 0, nowhere: HashMap::new(), fitting: HashMap::new() }
     }
 
@@ -140,6 +144,14 @@ impl Drive {
                 change(car, |t| t.seats[0] = Entity::default());
             }
         }
+        // And at who sits beside them.
+        if self.d.once(10.0) && let Some(who) = self.riders.made().next() {
+            let by = self.d.of(20.0, 160.0) as u16;
+            change(who, |t| {
+                (t.most, t.hp) = (200, if t.most == 0 { 200 } else { t.hp }.saturating_sub(by));
+                t.dead |= t.hp == 0;
+            });
+        }
         if self.d.once(30.0) {
             let all: Vec<u16> = drivers.iter().map(|d| d.0).filter(|_| self.d.once(150.0)).collect();
             self.fleet.hear_dead(0, &all, self.now);
@@ -198,7 +210,22 @@ impl Drive {
         if self.now >= self.silent && self.d.once(300.0) {
             packets(self.street.clone(), self.now).into_iter().for_each(|t| if !self.d.once(100.0) { self.fleet.hear(t, self.now) });
         }
+        self.ride_along(here);
         self.mod_runs(drives, here, vel);
+    }
+
+    /// Who they are, their seat and what becomes of them follows from the number of the car and how long it was there.
+    fn ride_along(&mut self, here: [f32; 3]) {
+        if self.now < self.silent || self.now < self.along_at {
+            return;
+        }
+        self.along_at = self.now + if self.d.once(50.0) { 1500.0 } else { 150.0 };
+        let (turn, shots) = ((self.now / 4000.0) as u64, (self.now / 200.0) as u8);
+        let all: Vec<riders::Rider> = self.street.iter().filter(|c| c.driver != 0 && c.id % 3 == 0 && distance(c.pos, here) < riders::NEAR).flat_map(|c| (0..1 + c.id as u8 % 2).map(move |seat| {
+            let how = (u64::from(c.id) * 7 + u64::from(seat) + turn) % 16;
+            riders::Rider { car: c.id, seat, dead: how == 15, out: how == 14, model: 100_000 + u64::from(c.id) * 4 + u64::from(seat), weapon: if how < 8 { 0x5DD5_E66D } else { 0 }, at: if how < 4 { crate::guns::At::You } else { crate::guns::At::Nobody }, shots }
+        })).take(riders::MOST).collect();
+        self.riders.hear(0, self.now as u32, &all, self.now);
     }
 
     fn crashes(&mut self, drives: Entity, here: [f32; 3]) {
@@ -237,6 +264,9 @@ impl Drive {
         self.fleet.gone.clear();
         self.pull(model, &r, seat.map(|s| s.0), ahead, drives);
         self.fleet.run(self.now, self.me, ahead, Some(drives), &[], false, u32::MAX, &HashSet::new(), &mut self.bin, self.apart.then(|| Sides::for_test(false, ahead)).as_ref());
+        self.riders.run(self.now, self.me, [&self.fleet, &Fleet::default()], &|_| None, false, &mut self.bin);
+        self.told += self.riders.hits(self.now).len() as u32;
+        self.seen = self.seen.max(self.riders.made().count() as u32);
         (0..3).for_each(|_| self.bin.empty(self.now));
         place_wanted();
         self.told += self.fleet.harm.due(self.now).iter().map(|h| h.1.0.len() as u32).sum::<u32>();
@@ -346,19 +376,21 @@ fn two_people_drive_about_for_minutes_and_nothing_is_done_that_crashed_the_game(
         let mut g = drive(seed, 5000);
         let cars = pretend::with(|w| w.calls.get("SET_ENTITY_COORDS_NO_OFFSET").copied().unwrap_or(0));
         let made = pretend::with(|w| w.calls.get("made").copied().unwrap_or(0));
-        println!("seed {seed}: {} hits, {} too early, {made} made, {cars} put somewhere, {} by the exact way, {} taken over, {} in the bin, {} told of drivers hurt", g.hits, g.early, PLACED.load(Relaxed) - placed, ADOPTED.load(Relaxed) - took, g.bin.len(), g.told);
+        println!("seed {seed}: {} hits, {} too early, {made} made, {cars} put somewhere, {} by the exact way, {} taken over, {} in the bin, {} told of drivers hurt, {} rode along at once", g.hits, g.early, PLACED.load(Relaxed) - placed, ADOPTED.load(Relaxed) - took, g.bin.len(), g.told, g.seen);
         let odd = pretend::with(|w| w.odd.clone());
         assert!(odd.is_empty(), "seed {seed}: {odd:#?}");
         assert!(g.hits > 10 && cars > 50 && made > 60, "nothing happened");
         told += g.told;
         assert_eq!(g.lost, 0, "a car that was nowhere is put right again");
         g.fleet.stop();
+        g.riders.stop(None);
         for _ in 0..3000 {
             step(16.0);
             g.now += 16.0;
             // Nobody steers them any more, and they roll out as they would: who sits in one is only taken away once it stands.
             pretend::with(|w| w.all.values_mut().filter(|t| t.car).for_each(|t| t.vel = t.vel.map(|v| v * 0.99)));
             g.fleet.run(g.now, g.me, g.here(), None, &[], true, 0, &HashSet::new(), &mut g.bin, None);
+            g.riders.run(g.now, g.me, [&g.fleet, &Fleet::default()], &|_| None, true, &mut g.bin);
             g.friend.tidy(g.now, g.me, None, true, &mut g.bin);
             g.bin.empty(g.now);
         }
