@@ -7,7 +7,7 @@
 //! All of it is from FasterMP (pose.rs, GPL-3.0-or-later): the places in the game, how the bones an animation moves are
 //! told from those that are worked out, and that the latter are never written, as bodies and shirts tear then. Ours
 //! only shows people on foot, goes in and out softly, and reads the player's own body by checked copies.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -117,7 +117,7 @@ fn unpack(p: [u8; 6]) -> Turn {
 }
 
 /// Which body it is for: the model, how many bones everyone with it has, and a print of what hangs on what.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Rig {
     model: u64,
     shared: u16,
@@ -224,27 +224,40 @@ impl Bones {
     fn moves(&self, i: usize) -> bool { !Self::is(&self.driven, i) && (i < 4 || Self::is(&self.animated, i)) }
 }
 
-static BONES: Mutex<Vec<(Rig, Arc<Bones>)>> = Mutex::new(Vec::new());
+static BONES: Mutex<Kept<Rig, Arc<Bones>>> = Mutex::new(Kept::new());
 const MOST_RIGS: usize = 256;
 fn bones_of(rig: Rig) -> Arc<Bones> {
     let mut all = BONES.lock().unwrap_or_else(|e| e.into_inner());
-    kept(&mut all, rig, MOST_RIGS, || Arc::new(Bones::new(rig.shared.into())))
+    all.get(rig, MOST_RIGS, || Arc::new(Bones::new(rig.shared.into())))
 }
 
-/// With people in the street in it as well, there are many: one's own is not to be among those forgotten. What was
-/// asked for goes to the end, so the first to go is the one asked for longest ago, not the first ever learned: after
-/// an evening of other people one's own and the friends', asked for each frame, would have gone again and again.
-fn kept<K: PartialEq, V: Clone>(all: &mut Vec<(K, V)>, key: K, most: usize, new: impl FnOnce() -> V) -> V {
-    if let Some(i) = all.iter().position(|b| b.0 == key) {
-        let found = all.remove(i);
-        let v = found.1.clone();
-        all.push(found);
-        return v;
+/// With people in the street in it as well, there are many: one's own is not to be among those forgotten. The first
+/// to go is the one asked for longest ago, not the first ever learned: after an evening of other people one's own and
+/// the friends', asked for each frame, would have gone again and again. Found by key and marked with when it was
+/// asked for, as it is asked for a dozen times a frame: only one that is new looks through them all.
+struct Kept<K, V> {
+    all: BTreeMap<K, (u64, V)>,
+    asked: u64,
+}
+
+impl<K: Ord + Copy, V: Clone> Kept<K, V> {
+    const fn new() -> Self { Kept { all: BTreeMap::new(), asked: 0 } }
+
+    fn get(&mut self, key: K, most: usize, new: impl FnOnce() -> V) -> V {
+        self.asked += 1;
+        if let Some(found) = self.all.get_mut(&key) {
+            found.0 = self.asked;
+            return found.1.clone();
+        }
+        if self.all.len() >= most
+            && let Some(oldest) = self.all.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k)
+        {
+            self.all.remove(&oldest);
+        }
+        let v = new();
+        self.all.insert(key, (self.asked, v.clone()));
+        v
     }
-    if all.len() >= most { all.remove(0); }
-    let v = new();
-    all.push((key, v.clone()));
-    v
 }
 
 #[derive(Clone)]
@@ -598,6 +611,7 @@ pub struct Poses {
     ran: f64,
     /// Kept a while, so that nothing is ever freed on one of the game's threads that still had it.
     old: VecDeque<(Instant, Arc<Known>)>,
+    known_were: usize,
 }
 
 impl Poses {
@@ -615,8 +629,9 @@ impl Poses {
             _ => (Who::from(from), Pose::decode(p)),
         };
         let Some((time, rig, pose)) = told else { return true };
-        if self.theirs.len() > 24 { self.theirs.retain(|_, t| t.at.elapsed().as_millis() < OLD_MS) }
+        // The clock read once, not once for each who is heard of.
         let (now, to) = (Instant::now(), Arc::new(pose));
+        if self.theirs.len() > 24 { self.theirs.retain(|_, t| now.saturating_duration_since(t.at).as_millis() < OLD_MS) }
         let new = match self.theirs.get(&who).filter(|t| t.rig == rig && now.duration_since(t.at).as_millis() < OLD_MS) {
             Some(t) if time.wrapping_sub(t.time) as i32 <= 0 => return true,
             // It goes on from what is shown right now, not from what was to be shown in the end.
@@ -649,7 +664,7 @@ impl Poses {
     fn street(&mut self, now: f64, time: u32, street: &[(u16, Entity)], known: &mut Known) -> Vec<(u16, Vec<u8>)> {
         self.street.retain(|e, _| street.iter().any(|s| s.1 == *e));
         let mut learned = false;
-        let mut due: Vec<(f64, u16, Entity, Option<usize>)> = Vec::new();
+        let mut due: Vec<(f64, u16, Entity, Option<usize>, Arc<Bones>)> = Vec::new();
         for (id, e) in street {
             let new = !self.street.contains_key(e);
             // The first look takes longest: one in a frame.
@@ -662,19 +677,19 @@ impl Poses {
             }
             let w = &self.street[e];
             let bones = bones_of(w.rig);
-            if bones.known() && now - w.sent_at >= STREET_MS { due.push((w.sent_at, *id, *e, skeleton)) }
+            if bones.known() && now - w.sent_at >= STREET_MS { due.push((w.sent_at, *id, *e, skeleton, bones.clone())) }
             if let Some(s) = skeleton { known.insert(s, (bones, None)); }
         }
         due.sort_by(|a, b| a.0.total_cmp(&b.0));
         due.truncate(STREET_AT_ONCE);
-        due.into_iter().filter_map(|(_, id, e, skeleton)| {
+        due.into_iter().filter_map(|(_, id, e, skeleton, bones)| {
             let w = self.street.get_mut(&e)?;
             w.sent_at = now;
             let Some(s) = skeleton.and_then(|k| look(k, Some(&w.hang))).filter(|s| (s.parts.len() as u16, s.hang.print) == (w.rig.shared, w.rig.print)) else {
                 self.street.remove(&e);
                 return None;
             };
-            let p = chosen(&s.parts, &s.hang.reach, &[], &bones_of(w.rig), STREET_TURNS).encode(time, w.rig);
+            let p = chosen(&s.parts, &s.hang.reach, &[], &bones, STREET_TURNS).encode(time, w.rig);
             Some((id, [&[TAG, STREET], &id.to_le_bytes()[..], &p[2..]].concat()))
         }).collect()
     }
@@ -688,7 +703,8 @@ impl Poses {
         let gone = (now - std::mem::replace(&mut self.ran, now)).clamp(0.0, 100.0);
         let players = all.iter().filter(|a| a.id < person(0)).count();
         let each = EACH_MS[players.clamp(1, 3) - 1];
-        let mut known = Known::new();
+        // As many as the last frame had: made anew each frame, it is then made at once and not grown bit by bit.
+        let mut known = Known::with_capacity(self.known_were);
         let mut out = Told { own: None, street: self.street(now, time, street, &mut known) };
         if let Some(me) = own {
             let skeleton = skeleton_of(me);
@@ -727,6 +743,7 @@ impl Poses {
             known.insert(s, (bones, target));
         }
         ANY.store(!known.is_empty(), Relaxed);
+        self.known_were = known.len();
         self.now(Some((Instant::now(), Arc::new(known))));
         out
     }
@@ -1014,18 +1031,22 @@ mod tests {
 
     #[test]
     fn what_is_asked_for_each_frame_is_never_forgotten_however_many_others_come() {
-        let mut all: Vec<(u32, u32)> = Vec::new();
-        let mut made = 0;
-        let mut get = |all: &mut Vec<(u32, u32)>, key: u32| kept(all, key, 4, || { made += 1; key * 10 });
+        let mut all: Kept<u32, u32> = Kept::new();
+        let made = std::cell::Cell::new(0);
+        let get = |all: &mut Kept<u32, u32>, key: u32| all.get(key, 4, || { made.set(made.get() + 1); key * 10 });
         assert_eq!(get(&mut all, 1), 10);
         // Many in the street, one after the other, and one's own asked for in between.
         for other in 100..1000 {
             assert_eq!(get(&mut all, other), other * 10);
             assert_eq!(get(&mut all, 1), 10);
-            assert!(all.len() <= 4);
+            assert!(all.all.len() <= 4);
         }
-        assert_eq!(made, 901, "one's own was learned once");
-        assert_eq!(all.iter().map(|a| a.0).collect::<Vec<_>>(), [997, 998, 999, 1], "the oldest went");
+        assert_eq!(made.get(), 901, "one's own was learned once");
+        assert_eq!(all.all.keys().copied().collect::<Vec<_>>(), [1, 997, 998, 999], "the oldest went");
+        // What was asked for again stays, whatever came after it; the one asked for longest ago goes.
+        for key in [997, 1, 999, 5] { get(&mut all, key); }
+        assert_eq!(all.all.keys().copied().collect::<Vec<_>>(), [1, 5, 997, 999]);
+        assert_eq!(made.get(), 902);
     }
 
     #[test]

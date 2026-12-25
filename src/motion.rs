@@ -359,7 +359,11 @@ pub fn trim(here: [f32; 3], to: [f32; 3], dt: f32) -> Option<[f32; 3]> {
     if !(off > 0.02) {
         return None;
     }
-    let share = (0.14 * (dt * 60.0).clamp(0.25, 2.0)).min(8.0 * dt.clamp(0.0, 0.1) / off);
+    // A frame longer than a thirtieth of a second takes as much of the way as the frames it stands for would have
+    // (0.72 of it left after each thirtieth), up to a quarter of a second: at 20 a second the body keeps as close as at
+    // 30, and after a frame of 200 ms it isn't left far behind. Up to a thirtieth as it always was.
+    let part = if dt * 30.0 > 1.0 { 1.0 - 0.72f32.powf((dt * 30.0).min(7.5)) } else { 0.14 * (dt * 60.0).clamp(0.25, 2.0) };
+    let share = part.min(8.0 * dt.clamp(0.0, 0.25) / off);
     Some(std::array::from_fn(|i| here[i] + (to[i] - here[i]) * share))
 }
 
@@ -766,6 +770,23 @@ mod tests {
         assert!(trim([0.0; 3], [0.01, 0.0, 0.0], 0.016).is_none() && trim([0.0; 3], [f32::NAN, 0.0, 0.0], 0.016).is_none());
         let far = trim([0.0; 3], [100.0, 0.0, 0.0], 0.016).unwrap();
         assert!((far[0] - 0.128).abs() < 1e-3, "{far:?}");
+    }
+
+    #[test]
+    fn a_slow_frame_closes_the_gap_as_the_quick_frames_it_stands_for_would() {
+        let steps = |dt: f32, n: u32| (0..n).fold([0.0f32; 3], |here, _| trim(here, [0.5, 0.0, 0.0], dt).unwrap_or(here))[0];
+        // A tenth of a second at 30 and at 20 a second, and one frame of 200 ms against six of a thirtieth.
+        let (at30, at20) = (steps(1.0 / 30.0, 3), steps(0.05, 2));
+        assert!((at30 - at20).abs() < 1e-3, "{at30} {at20}");
+        let (at30, slow) = (steps(1.0 / 30.0, 6), steps(0.2, 1));
+        assert!((at30 - slow).abs() < 1e-3, "{at30} {slow}");
+        // As it was up to a thirtieth, never past where it goes, and never faster than 8 m/s however long the frame.
+        assert!((steps(1.0 / 30.0, 1) - 0.14).abs() < 1e-6 && (steps(1.0 / 60.0, 1) - 0.07).abs() < 1e-6);
+        for dt in [0.05f32, 0.2, 0.5, 3.0] {
+            let to = trim([0.0; 3], [100.0, 0.0, 0.0], dt).unwrap()[0];
+            assert!(to > 0.0 && to <= 8.0 * dt.min(0.25) + 1e-4, "{dt}: {to}");
+            assert!(trim([0.0; 3], [0.3, 0.0, 0.0], dt).unwrap()[0] < 0.3);
+        }
     }
 
     #[test]
