@@ -54,7 +54,11 @@ impl Told {
 const OWED_MS: f64 = 5000.0;
 const DONE_MS: f64 = 90_000.0;
 const MOST_OWED: usize = 40;
-const REACH: f32 = 100.0;
+/// Further off than people in the street are hurt: a driver sits there whether they are alive or not, and one who isn't
+/// hurt here at all lives on, so another one would soon take the wheel in front of whoever shot them.
+const REACH: f32 = 400.0;
+/// So near the friend must stand for the game to be told that it was them.
+const BY_THEM: f32 = 150.0;
 const LOOK_MS: f64 = 300.0;
 const AGAIN_MS: f64 = 1500.0;
 
@@ -114,7 +118,7 @@ impl Real {
             // As a shot would: nobody who sits in a car is ended by their health alone.
             let before = game::health(d);
             let by_how_much = if h.dead { before.max(1000) } else { more };
-            match friend(by).filter(|f| game::alive(*f) && !game::in_vehicle(*f) && distance(game::position(*f), at) < REACH) {
+            match friend(by).filter(|f| game::alive(*f) && !game::in_vehicle(*f) && distance(game::position(*f), at) < BY_THEM) {
                 Some(f) => game::hurt_by(d, by_how_much, f),
                 None => game::hurt(d, by_how_much),
             }
@@ -253,10 +257,11 @@ mod tests {
         let me = pretend::with(|w| w.me);
         let near = [10.0, 0.0, 0.0];
         let (c, d) = car(near, Thing::default());
-        let (far, there) = car([150.0, 0.0, 0.0], Thing::default());
+        let (far, there) = car([450.0, 0.0, 0.0], Thing::default());
+        let (way_off, seen) = car([250.0, 0.0, 0.0], Thing::default());
         let (story, ally) = car(near, Thing { story: true, stands: 1, ..Thing::default() });
         let (friends, body) = car(near, Thing::default());
-        let cars = [(1, c), (2, far), (3, story), (4, friends)];
+        let cars = [(1, c), (2, far), (3, story), (4, friends), (6, way_off)];
         let mut r = Real::default();
         let mut now = pretend::time().unwrap().1;
         let mut goes_on = |r: &mut Real, ms: f64| {
@@ -268,14 +273,14 @@ mod tests {
             }
             now
         };
-        let all = |lost, dead| Hits((1..=5).map(|id| Hit { id, lost, dead }).collect());
+        let all = |lost, dead| Hits((1..=6).map(|id| Hit { id, lost, dead }).collect());
         let at = goes_on(&mut r, 16.0);
         // The same is said four times.
         for _ in 0..4 {
             r.hit(1, &all(50, false), at);
             goes_on(&mut r, 600.0);
         }
-        assert_eq!([d, there, ally, body].map(|e| hp(e).0), [150, 200, 200, 200]);
+        assert_eq!([d, seen, there, ally, body].map(|e| hp(e).0), [150, 150, 200, 200, 200]);
         let at = goes_on(&mut r, 16.0);
         r.hit(1, &all(80, false), at);
         r.hit(2, &all(20, false), at);
@@ -284,7 +289,8 @@ mod tests {
         let at = goes_on(&mut r, 16.0);
         r.hit(1, &all(80, true), at);
         goes_on(&mut r, 6000.0);
-        assert_eq!([d, there, ally, body].map(|e| hp(e).1), [true, false, false, false]);
+        assert_eq!([d, seen, there, ally, body].map(|e| hp(e).1), [true, true, false, false, false]);
+        pretend::remove(seen);
         assert!(r.owed.is_empty() && pretend::often("SET_ENTITY_HEALTH") == 0);
         // And that one is told to be dead, at once and then now and then.
         let mut said = Vec::new();
