@@ -27,3 +27,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal; rustup default stable
       - run: cargo test --release --lib --locked --no-fail-fast
+      # Some measure time, which a small machine with many at once spoils: those of the guards again, one by one.
+      - if: always()
+        run: cargo test --release --lib --locked --no-fail-fast patch:: -- --test-threads 1
