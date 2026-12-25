@@ -1188,6 +1188,7 @@ pub fn let_go(car: Entity, driver: Option<Entity>, speed: f32) {
     struct Held([u64; 2]);
     if let Some(d) = driver.filter(|d| alive(*d)) {
         call("SET_ENTITY_INVINCIBLE", &[d.lo, d.hi, 0]);
+        only_mine_to_hurt(d, false);
         call("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", &[d.lo, d.hi, 0]);
         visible(d, true);
         if !floats(car) && !crate::cars::air::flies(car) {
@@ -1203,7 +1204,7 @@ pub fn let_go(car: Entity, driver: Option<Entity>, speed: f32) {
 }
 pub fn hold(car: Entity, driver: Option<Entity>) {
     whole(car);
-    if let Some(d) = driver {
+    if let Some(d) = driver.filter(|d| alive(*d)) {
         finish(d);
         call("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", &[d.lo, d.hi, 1]);
         call("SET_PED_KEEP_TASK", &[d.lo, d.hi, 1]);

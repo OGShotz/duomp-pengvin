@@ -731,6 +731,10 @@ impl Reports {
         self.0.insert(h.id, (to, h, REPEATS, 0.0));
     }
 
+    pub fn forget(&mut self, to: Id) {
+        self.0.retain(|_, r| r.0 != to);
+    }
+
     pub fn due(&mut self, now: f64) -> Vec<(Id, Hits)> {
         let mut out: Vec<(Id, Hits)> = Vec::new();
         self.0.retain(|_, (to, h, left, next)| {
@@ -888,6 +892,13 @@ struct Source {
 }
 
 impl Walkers {
+    /// A new line to player `id`: what was dealt to their people counts from nothing again, as it does there.
+    pub fn new_player(&mut self, id: Id) {
+        self.dealt.retain(|n, _| !crate::cars::sides::is_from(*n, id));
+        self.people.values_mut().filter(|s| s.from == id).for_each(|s| s.health.lost = 0);
+        self.reports.forget(id);
+    }
+
     pub fn keeping_own(mut self) -> Self {
         self.keep_own = true;
         self

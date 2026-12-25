@@ -375,7 +375,7 @@ fn born_at(here: [f32; 3], ahead: [f32; 3], due: [f32; 3], vel: [f32; 3]) -> Opt
         return None;
     }
     places::look();
-    [0.6, 1.0, 1.5].into_iter().map(|s| std::array::from_fn(|i| due[i] + vel[i] * s))
+    [0.6, 1.0].into_iter().map(|s| std::array::from_fn(|i| due[i] + vel[i] * s))
         .find(|on| distance(*on, here) > distance(due, here) && !in_the_way(here, ahead, *on) && places::near(&[*on], CONTACT).is_empty())
 }
 
@@ -509,6 +509,9 @@ pub fn drive(e: Entity, pos: [f32; 3], rot: [f32; 3], vel: [f32; 3]) {
 
 /// Puts a vehicle that nobody of this game sits in any more somewhere else at once. False: not yet.
 pub fn send(e: Entity, pos: [f32; 3], rot: [f32; 3]) -> bool {
+    if !game::alive(e) {
+        return true;
+    }
     let here = places::position(e);
     if distance(here, pos) < 5.0 {
         return true;
@@ -1774,6 +1777,13 @@ impl Fleet {
         self.hear_from(crate::link::HOST_ID, t, now);
     }
 
+    /// A new line to player `id`: what was dealt to their drivers counts from nothing again, as it does there.
+    pub fn new_player(&mut self, id: Id) {
+        self.dealt.retain(|n, _| !sides::is_from(*n, id));
+        self.cars.values_mut().filter(|s| s.from == id).for_each(|s| s.pilot.forgiven());
+        self.harm.forget(id);
+    }
+
     pub fn hear_from(&mut self, from: Id, t: Traffic, now: f64) {
         let Some(s) = self.sources.get_mut(usize::from(from)) else { return };
         let restart = s.received == 0 || s.time.saturating_sub(t.time) >= 5000;
@@ -1806,6 +1816,8 @@ impl Fleet {
                         && (0..3).map(|i| s.car.vel[i] * car.vel[i]).sum::<f32>() > 0.0;
                     s.change.told((s.car.vel, s.car.rot[2]), (car.vel, car.rot[2]), t.time.saturating_sub(s.stamp) as f32 / 1000.0);
                     (s.car, s.heard, s.stamp, s.came, s.correction) = (car, now, t.time, came, [0.0; 3]);
+                    // Told of again: it is theirs, for as long as the player here doesn't drive it.
+                    s.drove = false;
                     let fresh = s.due(now);
                     if goes_on && (0.03..4.0).contains(&distance(prior, fresh)) {
                         s.correction = std::array::from_fn(|i| prior[i] - fresh[i]);
@@ -2011,12 +2023,11 @@ impl Fleet {
                 return false;
             }
             // The player here drove it to where the other game has no more of it: it stays there as this game's own.
-            if let Some(e) = s.wheels.entity.filter(|e| s.drove && !moving && s.driver.is_none() && game::alive(*e) && !game::dead(*e)) {
-                if letting.may(now, AWAY_MS) {
-                    game::let_go(e, None, 0.0);
-                    return false;
-                }
-                return true;
+            if let Some(e) = s.wheels.entity.filter(|e| s.drove && !moving && game::alive(*e) && !game::dead(*e)) {
+                // Whoever was pulled out of it goes with the other game.
+                s.driver.take().into_iter().for_each(|d| bin.add(d, false));
+                bin.stays(e);
+                return false;
             }
             s.driver.into_iter().for_each(|d| bin.add(d, false));
             s.wheels.entity.into_iter().for_each(|e| {
@@ -2072,7 +2083,7 @@ impl Fleet {
                 if away.contains(&e) {
                     game::put_away(e, false);
                 }
-                s.wheels = Wheels { entity: Some(e), model: s.car.model, ..Wheels::default() };
+                (s.wheels, s.drove) = (Wheels { entity: Some(e), model: s.car.model, ..Wheels::default() }, false);
                 // The game took the car before this one away, and its driver waited for another.
                 s.driver.take().into_iter().for_each(|old| bin.add(old, false));
                 (s.driver, s.seen, s.sit_at) = (d, d.is_some(), None);
@@ -2232,7 +2243,7 @@ impl Shown {
     fn wants(&self, now: f64) -> bool {
         match self.wheels.entity {
             None => now >= self.wheels.retry_at && !self.twin.is_some_and(|t| crate::damage::loose(t.0)),
-            Some(e) => DRIVERS.load(Relaxed) != 0 && self.car.driver != 0 && self.driver.is_none() && now >= self.driver_retry
+            Some(e) => DRIVERS.load(Relaxed) != 0 && self.car.driver != 0 && !self.drove && self.driver.is_none() && now >= self.driver_retry
                 && !(distance(self.car.vel, [0.0; 3]) < 0.5 && crate::paint::unfitted(e)),
         }
     }
@@ -2259,7 +2270,7 @@ impl Shown {
         if self.wheels.entity.is_some_and(|e| !game::alive(e)) {
             TAKEN.fetch_add(1, Relaxed);
             game::note(&format!("the game took car {:016X} away, {:.0} m from me", c.model, distance(pos, game::position(me))));
-            self.wheels = Wheels { retry_at: now + 2000.0, ..Wheels::default() };
+            (self.wheels, self.drove) = (Wheels { retry_at: now + 2000.0, ..Wheels::default() }, false);
             self.sit_at = self.driver.map(|_| now);
         }
         let Some(e) = self.wheels.entity else {
@@ -2290,7 +2301,7 @@ impl Shown {
         if self.driver.is_some_and(|d| !game::alive(d)) {
             (self.driver, self.driver_retry) = (None, now + 5000.0);
         }
-        if let Some(d) = self.driver.filter(|d| self.sit_at.is_some_and(|at| now >= at) && !in_use(e) && game::steady(*d)) {
+        if let Some(d) = self.driver.filter(|d| self.sit_at.is_some_and(|at| now >= at) && !self.drove && !in_use(e) && game::steady(*d)) {
             self.sit_at = Some(now + 500.0);
             if game::in_seat(e, DRIVER) == Some(d) {
                 (self.sit_at, self.sat) = (None, 0);
