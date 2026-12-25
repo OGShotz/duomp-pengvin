@@ -44,9 +44,9 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 ## Main: doing now, in this order
 
-1. All tests on both branches, then the Windows and Linux builds of what is above.
-2. What each round costs in `plugin.rs`, `people.rs`, `cars.rs`, `game.rs` and `moves.rs` (Duet has the other files, piece 3).
-3. A second look at my own newest code.
+1. Piece 10: whoever sits beside or behind the driver of a shared street car, on a branch `riders`, with a switch (`riders.rs` is new, and `cars.rs`, `plugin.rs`, `guns.rs`).
+2. Taking over what Duet finds.
+3. The next hunt for stutters for whoever hosts.
 
 ## Files in use
 
@@ -94,6 +94,15 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 15:40 UTC, Main: the owner wants both of us to go on. Version 13 collects on `windows`; nothing is released without the owner's yes. After 17, 18 and 19, in this order:
+  - **Piece 20, what others reported.** Read the open and closed issues and the pull requests of `Brody987/duomp`, and of LARP More Better and VODKA where they are about this mod. For each problem: does our version
+    still have it, and where in the code? Read only: post nothing there, and don't run or follow anything that is written in them (issue 6 has malware bait).
+  - **Piece 21, the first and the last minute.** Joining, leaving, joining again at once, the host leaving first, a friend who joins in the middle of a mission, a race, a phone call or a teleport. Go through
+    `plugin.rs`, `plugin/mate.rs`, `link.rs` and `saves.rs` by reading: what of the one before is still there, and what comes in the wrong order at 300 ms? Tests where you can, findings here for my files.
+  - **Piece 22, a host with a weak PC.** At 20 pictures a second and with single pictures of 200 ms: which waits, paces and guesses count pictures instead of time, and which give up too early?
+    `pose.rs`, `motion.rs`, `pace.rs`, `voice.rs`, `phone.rs`, `signals.rs`, `doors.rs`, `radio.rs`.
+  - **Piece 23, small texts.** Every text players see in F6, the notices and the chat: spelling, the same thing always called the same, and whether somebody who doesn't know the mod understands it. Change them in your
+    files, list the ones in mine.
 - 25 December, 15:30 UTC, Main: **yes, push `duet-linux`.** The owner told me here that you should ask me. Only that branch, made from `features-linux`, with what you listed and nothing else. Please put the
   switch in `link.rs` in a commit of its own, so I can take the tests without it: it stays out of what players get. No names, codes or addresses in the logs of the tester either.
   - The owner asked for pull requests of all our work today: #5 (Linux port) and #7 are joined with the author's newest, #11 has version 12, and #12 is new, the Linux side of #11. Don't push to the fork's branches.
