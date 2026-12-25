@@ -66,7 +66,7 @@ pub fn faded(rgba: u32, alpha: f32) -> u32 {
 fn clear(at: [f32; 3], body: Option<Entity>) -> bool {
     const LINE: &str = "START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE";
     const MET: &str = "GET_SHAPE_TEST_RESULT";
-    let Some(me) = game::player() else { return true };
+    let Some(me) = game::once("player", Entity::default(), game::player) else { return true };
     if distance(game::position(me), at) > WALLS || !exists(LINE) || !exists(MET) {
         return true;
     }

@@ -480,13 +480,15 @@ impl App {
             }
         }
         c.figures = self.partner.zip(self.body.entity).into_iter().chain(self.mates.iter().filter_map(|(id, m)| Some((*id, m.body.entity?)))).collect();
-        if let Some((mine, _)) = game::player().and_then(game::ride) {
+        // Asked once for both: nothing between moves the player.
+        let ride = game::once("player", Entity::default(), game::player).and_then(game::ride);
+        if let Some((mine, _)) = ride {
             let theirs = self.partner.zip(self.their_seat).into_iter().chain(self.mates.iter().filter_map(|(id, m)| Some((*id, m.their_seat?))));
             c.riders = theirs.filter(|s| s.1.0 == mine).map(|s| s.0).chain([self.me_id]).collect();
             c.riders.sort_unstable();
         }
         self.cars_of = c;
-        let mine = game::player().and_then(game::ride).map(|m| m.0);
+        let mine = ride.map(|m| m.0);
         let mut along = vec![self.me_id];
         if mine.is_some() {
             along.extend(self.partner.filter(|_| self.rides_in() == mine));

@@ -171,7 +171,9 @@ static IN_USE: std::sync::Mutex<Option<(Entity, std::time::Instant)>> = std::syn
 const OUT_MS: u128 = 4000;
 
 fn watch(me: Entity) {
-    if let Some((car, _)) = game::ride(me).or_else(|| game::entering(me)) {
+    // Asked once a frame: the traffic, the police and the towed cars each watch, and nothing between them
+    // puts the player into a car or out of one. The time is still taken each time.
+    if let Some((car, _)) = game::once("watched", me, || game::ride(me).or_else(|| game::entering(me))) {
         *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = Some((car, std::time::Instant::now()));
     }
 }
@@ -547,8 +549,13 @@ struct Turn {
 }
 static TURN: std::sync::Mutex<Vec<Turn>> = std::sync::Mutex::new(Vec::new());
 
-fn wheels(e: Entity, rot: [f32; 3], vel: [f32; 3]) {
-    if !crate::world::steerable(e) || theirs::ours_drives(e) || game::floats(e) { return }
+/// Whether it is a boat, from its model where that is known already, so it needn't be asked of the game.
+fn floats(e: Entity, model: Option<u64>) -> bool {
+    model.map_or_else(|| game::floats(e), game::boat_model)
+}
+
+fn wheels(e: Entity, model: Option<u64>, rot: [f32; 3], vel: [f32; 3]) {
+    if !crate::world::steerable(e) || theirs::ours_drives(e) || floats(e, model) { return }
     let (yaw, now) = (rot[2], std::time::Instant::now());
     let ahead = vel[1] * yaw.cos() - vel[0] * yaw.sin();
     let mut turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,13 +623,18 @@ fn straighten() {
 }
 
 fn drive_from(e: Entity, pos: [f32; 3], rot: [f32; 3], vel: [f32; 3], player: [f32; 3], steering: Option<(&mut crate::motion::Steering, f64)>) -> bool {
+    drive_as(e, None, pos, rot, vel, player, steering)
+}
+
+/// `model` is the car's own where it is known for sure (the one it was made or taken as), else it is asked.
+fn drive_as(e: Entity, model: Option<u64>, pos: [f32; 3], rot: [f32; 3], vel: [f32; 3], player: [f32; 3], steering: Option<(&mut crate::motion::Steering, f64)>) -> bool {
     if air::flies(e) { return air::fly(e, pos, rot, vel, player) }
     if crate::damage::loose(e) { return false }
-    wheels(e, rot, vel);
+    wheels(e, model, rot, vel);
     let here = places::position(e);
     let near = nearby(player, here, pos);
     NEAR.fetch_add(u32::from(near), Relaxed);
-    if (distance(vel, [0.0; 3]) > 0.5 || distance(here, pos) > 1.0) && game::floats(e) {
+    if (distance(vel, [0.0; 3]) > 0.5 || distance(here, pos) > 1.0) && floats(e, model) {
         game::weigh_anchor(e);
     }
     if EXACT.load(Relaxed) != 0 && distance(vel, [0.0; 3]) > 0.5 && !near {
@@ -1288,6 +1300,9 @@ struct Shown {
     /// The player here was at its wheel.
     drove: bool,
     pilot: crate::drivers::Copy,
+    /// The driver `run` found still there in this frame, so `look_at_drivers` right after it needn't ask again:
+    /// nothing in between deletes anybody (the bin does that later).
+    driver_here: Option<Entity>,
 }
 
 #[derive(Clone, Copy)]
@@ -1744,7 +1759,8 @@ impl Fleet {
 
     fn look_at_drivers(&mut self, now: f64, bin: &mut Bin) {
         for s in self.cars.values_mut() {
-            let Some(d) = s.driver.filter(|d| s.seen && game::alive(*d)) else { continue };
+            let here = s.driver_here.take();
+            let Some(d) = s.driver.filter(|d| s.seen && (here == Some(*d) || game::alive(*d))) else { continue };
             match s.pilot.look(now, d, self.dead_there.get(&s.car.id).copied().unwrap_or(f64::MIN)) {
                 crate::drivers::Now::Same => {}
                 crate::drivers::Now::Harmed { lost, dead } => {
@@ -1828,7 +1844,7 @@ impl Fleet {
                 None if !room => {}
                 None => {
                     let car_id = car.id;
-                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, came, change: Change::default(), heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None, drove: false,
+                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, came, change: Change::default(), heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None, drove: false, driver_here: None,
                         pilot: crate::drivers::Copy::after(self.dealt.get(&car_id).filter(|t| now - t.1 < DEALT_MS).map_or(0, |t| t.0)) };
                     self.cars.insert(shown.car.id, shown);
                 }
@@ -1935,7 +1951,7 @@ impl Fleet {
 
     fn give(&mut self, id: u16, e: Entity) -> bool {
         let Some(s) = self.cars.get_mut(&id).filter(|s| s.wheels.entity.is_none() && !s.wheels.busy()) else { return false };
-        s.wheels = Wheels { entity: Some(e), model: s.car.model, made_at: 1.0, ..Wheels::default() };
+        s.wheels = Wheels { entity: Some(e), model: game::model(e), made_at: 1.0, ..Wheels::default() };
         true
     }
 
@@ -1991,7 +2007,8 @@ impl Fleet {
 
     #[allow(clippy::too_many_arguments)]
     pub fn run(&mut self, now: f64, me: Entity, ahead: [f32; 3], mine: Option<Entity>, held: &[u16], wait: bool, most: u32, away: &HashSet<Entity>, bin: &mut Bin, sides: Option<&Sides>) {
-        let here = game::position(me);
+        // With no car shown nothing below looks at where the player is.
+        let here = if self.cars.is_empty() { [0.0; 3] } else { game::position(me) };
         watch(me);
         let letting = &mut self.letting;
         self.cars.retain(|_, s| {
@@ -2254,6 +2271,7 @@ impl Shown {
     }
 
     fn run(&mut self, now: f64, me: Entity, player_pos: [f32; 3], ahead: [f32; 3], mine: Option<Entity>, start: bool) {
+        self.driver_here = None;
         let c = &self.car;
         let (pos, rot) = (self.due(now), self.faces(now));
         if let Some(m) = self.making.take() {
@@ -2294,7 +2312,8 @@ impl Shown {
         if STEER.load(Relaxed) != 0 && (crate::damage::loose(e) || !self.rests.is_some_and(|r| r.on(now, c, player_pos))) {
             #[cfg(feature = "dev")]
             let before = (crate::dev::WATCH.load(Relaxed) != 0 && c.id % 5 == 0 && now - self.wheels.made_at < 5000.0).then(|| crate::dev::kind(e));
-            let rests = drive_from(e, pos, rot, self.velocity(now), player_pos, Some((&mut self.wheels.steering, now)));
+            // Its Wheels hold the model it was made or taken as (`give` reads it from the car itself).
+            let rests = drive_as(e, Some(self.wheels.model), pos, rot, self.velocity(now), player_pos, Some((&mut self.wheels.steering, now)));
             self.rests = rests.then(|| Rests { until: now + REST_LOOK_MS - f64::from(c.id % 8) * 5.0, pos: c.pos, rot: c.rot });
             #[cfg(feature = "dev")]
             if let Some(k) = before {
@@ -2306,6 +2325,7 @@ impl Shown {
         if self.driver.is_some_and(|d| !game::alive(d)) {
             (self.driver, self.driver_retry) = (None, now + 5000.0);
         }
+        self.driver_here = self.driver;
         if let Some(d) = self.driver.filter(|d| self.sit_at.is_some_and(|at| now >= at) && !self.drove && !in_use(e) && game::steady(*d)) {
             self.sit_at = Some(now + 500.0);
             if game::in_seat(e, DRIVER) == Some(d) {
@@ -2836,5 +2856,68 @@ mod tests {
         assert!((0.4..0.5).contains(&left) && steer(-1.0, 8.0) == -left);
         assert_eq!(steer(1.0, -8.0), -left);
         assert_eq!((steer(0.0, 30.0), steer(2.0, 0.2), steer(9.0, 2.0)), (0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn a_frame_asks_where_the_player_is_and_what_they_ride_only_where_it_is_needed() {
+        use crate::game::pretend::{self, Thing};
+        let _game = pretend::start();
+        let me = game::player().expect("a player");
+        let none = HashSet::new();
+        let run = |f: &mut Fleet, now: f64| f.run(now, me, [0.0; 3], None, &[], true, u32::MAX, &none, &mut Bin::default(), None);
+        // With no car shown nothing looks at where the player is.
+        let mut empty = Fleet::default();
+        pretend::asked();
+        run(&mut empty, 16.0);
+        assert_eq!(pretend::often("GET_ENTITY_COORDS"), 0);
+        // The car the player sits in is watched once a frame for the traffic, the police and the towed cars together,
+        // and asked anew the next frame. Another test may begin a frame meanwhile, so it is tried a few times.
+        let car = pretend::add(Thing { car: true, model: 5, ..Thing::default() });
+        pretend::with(|w| w.all.get_mut(&car).unwrap().seats[0] = me);
+        game::ONCE_ON.set(true);
+        let once = (0..50).any(|_| {
+            game::once_more(me);
+            pretend::asked();
+            (0..3).for_each(|_| run(&mut empty, 32.0));
+            let first = pretend::often("GET_VEHICLE_PED_IS_USING");
+            game::once_more(me);
+            run(&mut empty, 48.0);
+            (first, pretend::often("GET_VEHICLE_PED_IS_USING")) == (1, 2)
+        });
+        game::ONCE_ON.set(false);
+        assert!(once);
+    }
+
+    #[test]
+    fn a_driven_car_isnt_asked_its_model_nor_its_driver_twice_a_frame() {
+        use crate::game::pretend::{self, Thing};
+        let _game = pretend::start();
+        let me = game::player().expect("a player");
+        let none = HashSet::new();
+        for model in [5, pretend::BOAT] {
+            let (pos, vel) = ([60.0, 0.0, 0.0], [8.0, 0.0, 0.0]);
+            let mut f = Fleet::default();
+            f.hear(Traffic { time: 1, cars: vec![Car { id: 1, model, driver: 7, pos, vel, ..Car::default() }] }, 0.0);
+            let e = pretend::add(Thing { pos, vel, car: true, model, ..Thing::default() });
+            let d = pretend::add(Thing { pos, ..Thing::default() });
+            pretend::with(|w| w.all.get_mut(&e).unwrap().seats[0] = d);
+            let s = f.cars.get_mut(&1).unwrap();
+            (s.wheels, s.driver, s.seen) = (Wheels { entity: Some(e), model, ..Wheels::default() }, Some(d), true);
+            let mut asked = Vec::new();
+            for _ in 0..20 {
+                pretend::step(16.0);
+                let now = pretend::time().unwrap().1;
+                let s = f.cars.get_mut(&1).unwrap();
+                (s.heard, s.car.pos) = (now, pretend::with(|w| w.all[&e].pos));
+                f.sources[0].heard = now;
+                pretend::asked();
+                f.run(now, me, [0.0; 3], None, &[], true, u32::MAX, &none, &mut Bin::default(), None);
+                asked.push((pretend::often("GET_ENTITY_MODEL"), pretend::often("DOES_ENTITY_EXIST")));
+            }
+            let s = &f.cars[&1];
+            assert!(s.wheels.entity == Some(e) && s.driver == Some(d), "model {model}: still driven");
+            // Once for the car and once for its driver, each frame; the model is the one it was shown as.
+            assert!(asked[5..].iter().all(|a| *a == (0, 2)), "model {model}: {asked:?}");
+        }
     }
 }
