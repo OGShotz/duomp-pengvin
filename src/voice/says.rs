@@ -21,6 +21,8 @@ pub enum To {
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
     Frame(Vec<u8>),
+    /// How loud the microphone is, 0 to 1: some ten times a second while it is open.
+    Level(f32),
     /// The microphone or the speakers can't be used.
     NoMic,
     NoSpeakers,
