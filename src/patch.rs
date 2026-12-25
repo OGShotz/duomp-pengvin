@@ -40,7 +40,7 @@ mod vehicles;
 mod wheels;
 
 const PAGE: usize = 0x1000;
-const CODE: usize = 4 * PAGE;
+const CODE: usize = 6 * PAGE;
 const ONE: u8 = 0x7C;
 const COUNTS: usize = 0x100;
 const KEEP: usize = 0x800;
