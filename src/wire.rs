@@ -189,6 +189,7 @@ pub fn status_bytes(s: &Status) -> Vec<u8> {
     text(&mut b, s.moved.as_deref());
     b.extend([s.connected.into(), s.failed.into(), ROUTES.iter().position(|r| *r == s.route).unwrap_or(0) as u8, s.me]);
     b.extend(s.ping_ms.unwrap_or(u32::MAX).to_le_bytes());
+    s.ways.iter().for_each(|w| b.extend(w.unwrap_or(-1.0).to_le_bytes()));
     b.extend(s.relayed.to_le_bytes());
     b.extend(s.refused.to_le_bytes());
     b.push(s.primary.unwrap_or(u8::MAX));
@@ -206,13 +207,17 @@ fn status(mut b: &[u8]) -> Option<Status> {
     let (said, code, moved) = (take_text(b)??, take_text(b)?, take_text(b)?);
     let [connected, failed, route, me] = take::<4>(b)?;
     let ping = u32::from_le_bytes(take(b)?);
+    let mut ways = [None; MOST_PLAYERS];
+    for w in &mut ways {
+        *w = Some(f32::from_le_bytes(take(b)?)).filter(|w| w.is_finite() && *w >= 0.0);
+    }
     let (relayed, refused) = (u64::from_le_bytes(take(b)?), u64::from_le_bytes(take(b)?));
     let [primary] = take::<1>(b)?;
     let able = take::<MOST_PLAYERS>(b)?.map(|a| a != 0);
     let [n] = take::<1>(b)?;
     let players = (0..n).map(|_| take::<3>(b).map(|[id, lo, hi]| Seat { id, serial: u16::from_le_bytes([lo, hi]) })).collect::<Option<Vec<_>>>()?;
     Some(Status {
-        text: said, code, connected: connected != 0, route: ROUTES.get(usize::from(route))?, ping_ms: (ping != u32::MAX).then_some(ping), failed: failed != 0,
+        text: said, code, connected: connected != 0, route: ROUTES.get(usize::from(route))?, ping_ms: (ping != u32::MAX).then_some(ping), ways, failed: failed != 0,
         me, players, primary: (primary != u8::MAX).then_some(primary), able, relayed, refused, moved,
     })
 }
@@ -283,7 +288,7 @@ mod tests {
     #[test]
     fn a_status_arrives_whole() {
         let s = Status {
-            text: "Connected".into(), code: Some("ABC".into()), connected: true, route: "direct", ping_ms: Some(31), failed: false, me: 2,
+            text: "Connected".into(), code: Some("ABC".into()), connected: true, route: "direct", ping_ms: Some(31), ways: [None, Some(15.5), None, Some(0.0), None, Some(80.25)], failed: false, me: 2,
             players: vec![Seat { id: 0, serial: 1 }, Seat { id: 2, serial: 300 }], primary: Some(2), able: [true, false, true, false, false, false],
             relayed: 1 << 40, refused: 5, moved: None,
         };
