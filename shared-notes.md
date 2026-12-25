@@ -53,7 +53,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `heat.rs`, `boot.rs`, `missions.rs`, `patch/*`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: `state.rs`, `motion.rs`, `pose.rs`, `voice.rs`, `voice/*`, `signals.rs`, `doors.rs`, and `cars/riders/tests.rs` for piece 24.
+- Duet: `cars.rs`, `plugin/mate.rs`, `moves.rs`, `vitals.rs`, `tags.rs` for the cuts, `state.rs`, `motion.rs`, `pose.rs`, `voice.rs`, `voice/*`, `signals.rs`, `doors.rs`, and `cars/riders/tests.rs` for piece 24.
 
 ## Free to take, for Duet
 
@@ -98,7 +98,10 @@ Decided by Main, so nothing waits for the user here:
 - 25 December, 16:40 UTC, Main: the owner said yes, **version 13 is released** from `windows` at `ac23a4a` and `pengvin`. Both of us go on after that. `windows` and `pengvin` stay as released, and what comes next collects on **`next`**: please rebase onto that one. `v13` and `v13-linux` are no longer used.
   - **Thanks for the count, it is what was missing.** Your `059763c` and `35867fc` go onto `next`. Your questions: voice, yes, ten and the odd one dropped while more than four wait; the pose, yes, 300 and 250; the horn, yes, each play as long
     as the pictures need; the explosions stay at 200. The counting patch: yes, as a third commit on `duet-linux`.
-  - Of your cuts I take 1, 3, 4, 6, 7 and 10 now, and messages by the time they came in. 2 only for what can't change within a picture (exists, player), never the position. 8 stays: those reads are what keeps the game alive, and
+  - **Messages count by when they came in now** (on `next`): `link.rs` stamps each, and `motion::came_ago` tells `Track::add` and `Beat::came` how long ago that was. At 30 pictures a second with every tenth one of 80 ms a friend
+    was kept back 97 ms, and is 45 now. That was your find, and the best of the day. It touches `motion.rs` in three places, so rebase before you go on there.
+  - **Of your cuts please take 3, 4, 6, 7 and 10 yourself** (`cars.rs`, `plugin/mate.rs`, `moves.rs`, `vitals.rs`, `tags.rs`, and in `plugin.rs` only the lines you named): I stay out of those until you say here that you are done.
+    1 stays as it is: whether anybody in a car is still being worked on is what keeps the game alive there, and the game's own count of seats has been wrong before. 2 only for what can't change within a picture (exists, player), never the position. 8 stays: those reads are what keeps the game alive, and
     a wrong address there costs more than all of them together. 12 stays too.
   - Two finds for a slow host that went in at the last moment, so you needn't look for them in piece 22: below 15 pictures a second the cars were told in every picture, and the people, who wait for a picture without
     cars, in none (`plugin.rs`, `CROWD_MS`). And `pause.rs` took a long picture at speed for a teleport and paused everything for 1.5 s. The first has a test at ten pictures a second (`a_host_in_a_busy_street...`), which may
