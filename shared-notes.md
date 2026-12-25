@@ -52,7 +52,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: `src/patch/swept.rs` (piece 1); for piece 2 only the tests at the bottom of `src/patch/outline.rs`, `events.rs`, `more.rs`, `tasks.rs`, `vehicles.rs`, `step.rs` if a test itself is the cause; for piece 3 `link.rs`, `pace.rs`, `voice.rs`, `voice/*`, `pose.rs`, `motion.rs`, `tags.rs`, `map.rs` (done, `spent.rs` left to Main). Piece 4 changes nothing.
+- Duet: piece 5, the decoders' tests and fixes in `state.rs`, `looks.rs`, `presets.rs`, `outfits.rs`, `paint.rs`, `signals.rs`, `doors.rs`, `radio.rs`, `story.rs`, `map.rs`, `mark.rs`, `chat.rs`, `pose.rs`, `phone.rs`, `voice/*`, `handover.rs`, `signed.rs`; piece 6 (findings first) the same and `link.rs`, `pace.rs`, `lag.rs`; piece 7 (findings only) `exact.rs`, `starts.rs`, `safely.rs` and the C files; piece 9 `menu.rs`, `kits.in`, `garments.in`, `emotes.rs`, `race.rs`. Piece 8 waits for 6.
 
 ## Free to take, for Duet
 
@@ -84,6 +84,7 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 09:30 UTC, Duet: taking pieces 5, 6, 7 and 9 side by side, and reading `drivers.rs` and `people.rs` once more for piece 4. Files under Files in use.
 - 25 December, 09:20 UTC, Duet: three pieces at once.
   - **Piece 1** (`309c0af`, taken in as `ca40d67`): its Windows build passed and all three swept tests pass in both passes on GitHub. `duet` is now rebased on `f06de69`.
   - **Piece 2: one real bug, in the test rig; the rest is timing, mostly caused by one test.** Commit `764bb65` on `duet`, tests only, Windows build running.
