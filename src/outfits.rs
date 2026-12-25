@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub const TAG: u8 = 12;
 const LIMIT: usize = 48;
+/// Said once when a piece of a friend's clothes can't be put on here: shown under the menu's list, so it fits there.
+const NEEDS_KIT: &str = "A piece of their clothes is left out: only street people wear it";
+const TURNED_OFF: &str = "Clothes disabled for this session.";
 const ITEMS: &[(u32, u8)] = include!("garments.in");
 static FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -402,7 +405,7 @@ impl Sync {
             Ok(packet) => packet,
             Err(reason) => {
                 FAILED.store(!cfg!(test), Relaxed);
-                self.notice = Some("Clothes disabled for this session.");
+                self.notice = Some(TURNED_OFF);
                 log(&format!("outfits disabled for this session: {reason}"));
                 None
             }
@@ -538,8 +541,7 @@ impl Sync {
             }
             3 => {
                 if !self.needs_kit {
-                    self.notice =
-                        Some("One piece of their clothes can't be shown here, only the game's own people wear it");
+                    self.notice = Some(NEEDS_KIT);
                     self.needs_kit = true;
                 }
                 log(&format!(
@@ -585,6 +587,14 @@ mod tests {
         let dressed = Outfit { model: 1, items: vec![shirt, pants, shoes] };
         assert_eq!(difference(&dressed, &have, &[]), None);
     }
+
+    #[test]
+    fn what_the_clothes_say_fits_the_menu() {
+        for text in [NEEDS_KIT, TURNED_OFF] {
+            assert!(crate::menu::tests::fits_under_the_list(text, 0.28), "{text}");
+        }
+    }
+
     fn look(ids: &[Piece]) -> Outfit {
         Outfit {
             model: 123,

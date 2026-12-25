@@ -22,6 +22,18 @@ const TRIES: usize = 3;
 const SLOW: Duration = Duration::from_secs(30);
 const MOST_LABEL: usize = 64;
 
+// What each side is told as a save goes over, kept on this PC: shown under the menu's list, so each fits there.
+const HAS_STORY: &str = "Your friend has your story save. They restart and join by themselves";
+const HAS_SAVE: &str = "Your friend has your save. They restart, load it and join again";
+const GOT_SAVE: &str = "Got the save. Restart, load the newest story save, then rejoin";
+const ENDED: &str = "The connection ended before the save went over. Nothing changed";
+fn waits(host: &str) -> String {
+    format!("{host}'s story waits for you: Alt+F4, then start again")
+}
+fn got_story(host: &str) -> String {
+    format!("Got {host}'s story. Alt+F4, then start again to play it")
+}
+
 #[derive(Default)]
 struct State {
     parcel: Option<(Vec<u8>, String)>,
@@ -199,7 +211,7 @@ impl Desk {
         to.finish()?;
         timeout(SLOW * 2, from.read_exact(&mut said)).await.context("no answer")??;
         ensure!(said[0] == KEPT, "your friend's game couldn't keep it");
-        Ok(Some("Your friend has your story save. They restart their game and join again by themselves".into()))
+        Ok(Some(HAS_STORY.into()))
     }
 
     async fn send_one(&self, conn: &Connection) -> Result<Option<String>> {
@@ -232,7 +244,7 @@ impl Desk {
         to.finish()?;
         timeout(SLOW * 2, from.read_exact(&mut said)).await.context("no answer")??;
         ensure!(said[0] == KEPT, "your friend's game couldn't keep it");
-        Ok("Your friend has your save. They must restart the game, load it and join again".into())
+        Ok(HAS_SAVE.into())
     }
 
     async fn take_one(&self, conn: &Connection) -> Result<Option<String>> {
@@ -281,7 +293,7 @@ impl Desk {
         }
         let folder = self.folder.clone().context("nowhere to keep it")?;
         tokio::task::spawn_blocking(move || saves::plan_friends(&folder, &packed)).await??;
-        Ok("Got the save. Close the game, start it again, load the newest story save, then rejoin".into())
+        Ok(GOT_SAVE.into())
     }
 
     async fn take_join(&self, to: &mut SendStream, from: &mut RecvStream) -> Result<Option<String>> {
@@ -301,7 +313,7 @@ impl Desk {
                 Choice::Have => Some(format!("You play in {host}'s story already")),
                 Choice::Waiting => {
                     self.lock().loading = Some(Loading { host: host.clone(), got: size, size, step: Step::Ready });
-                    Some(format!("{host}'s story waits for you: close the game with Alt+F4 and start it again"))
+                    Some(waits(&host))
                 }
                 _ => None,
             });
@@ -328,7 +340,7 @@ impl Desk {
         let _ = to.finish();
         planned?;
         self.step(Step::Ready);
-        Ok(Some(format!("Got {host}'s story. Close the game with Alt+F4 and start it again: you'll load into it")))
+        Ok(Some(got_story(&host)))
     }
 
     async fn fill(&self, asm: &mut Assembly, to: &mut SendStream, from: &mut RecvStream) -> Result<()> {
@@ -365,7 +377,7 @@ impl Drop for End<'_> {
     fn drop(&mut self) {
         let mut s = self.0.lock();
         if s.doing.take().is_some() || s.offer.is_some() {
-            s.news.push("The connection ended before the save went over. Nothing was changed".into());
+            s.news.push(ENDED.into());
         }
         if let Some(l) = s.loading.as_mut().filter(|l| matches!(l.step, Step::Getting | Step::Checking)) {
             l.step = Step::Failed("the connection dropped. It goes on where it stopped once you're back".into());
@@ -415,5 +427,16 @@ mod tests {
             }
         });
         assert!(asm.got() <= size && asm.size() == size);
+    }
+
+    #[test]
+    fn what_each_side_is_told_fits_the_menu() {
+        // The longest name a player can have.
+        let host = "Christopher_Johnson1";
+        assert_eq!(crate::state::clean_name(host), host);
+        let told = [HAS_STORY.into(), HAS_SAVE.into(), GOT_SAVE.into(), ENDED.into(), waits(host), got_story(host)];
+        for text in told {
+            assert!(crate::menu::tests::fits_under_the_list(&text, 0.28), "{text}");
+        }
     }
 }

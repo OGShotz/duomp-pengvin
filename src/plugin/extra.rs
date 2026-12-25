@@ -70,10 +70,15 @@ impl App {
             self.free_roam();
         }
         if s.later {
-            self.say(&format!("{} {} from the next start of the game", s.name, if on { "on" } else { "off" }));
+            self.say(&later(s.name, on));
         }
         self.tell_rules();
     }
+}
+
+/// What is said of a switch that is only looked at as the game starts: shown under the menu's list, so it fits there.
+fn later(name: &str, on: bool) -> String {
+    format!("{name}: {} after a restart", if on { "on" } else { "off" })
 }
 
 #[cfg(test)]
@@ -99,5 +104,16 @@ mod tests {
         let here: Vec<u8> = SWITCHES.iter().filter_map(|s| s.rule).collect();
         assert!(RULES.iter().all(|r| here.contains(&r.id()) || ["no_police", "pvp", "share_paint"].contains(&r.key)));
         assert!(!super::super::rules::HOSTS.is_empty() && SWITCHES.iter().all(|s| s.name.len() <= 36));
+    }
+
+    #[test]
+    fn what_a_switch_for_the_next_start_says_fits_the_menu() {
+        // Any switch could be one of these one day, so all of them are tried.
+        for s in SWITCHES {
+            for on in [true, false] {
+                let text = later(s.name, on);
+                assert!(crate::menu::tests::fits_under_the_list(&text, 0.28), "{text}");
+            }
+        }
     }
 }
