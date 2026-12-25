@@ -42,6 +42,10 @@ const SHIFTED: f32 = 0.005;
 const STREET_TURNS: usize = 64;
 const STREET_MS: f64 = 66.0;
 const STREET_AT_ONCE: usize = 3;
+/// So many people in the street are heard of at most, whatever the other game sends: the host tells each friend of
+/// at most nine at a time (and a few who take their place), so this is room enough for four times as many. The
+/// oldest go first; the players' own bodies are never dropped for them.
+const STREET_HEARD: usize = 64;
 
 /// A player, or somebody in the street.
 pub type Who = u32;
@@ -624,6 +628,12 @@ impl Poses {
             }
             None => Theirs { time, rig, from: to.clone(), to: to.clone(), told: to, at: now, gap: 0.05 },
         };
+        if who >= person(0) && !self.theirs.contains_key(&who) {
+            while self.theirs.keys().filter(|w| **w >= person(0)).count() >= STREET_HEARD {
+                let Some(oldest) = self.theirs.iter().filter(|(w, _)| **w >= person(0)).min_by_key(|(_, t)| t.at).map(|(w, _)| *w) else { break };
+                self.theirs.remove(&oldest);
+            }
+        }
         self.theirs.insert(who, new);
         true
     }
@@ -950,6 +960,28 @@ mod tests {
         assert!(all.hear(0, &told) && all.told_of(0));
         for cut in 1..p.len() { assert!(all.hear(0, &p[..cut])) }
         assert_eq!(all.theirs.len(), 2);
+    }
+
+    #[test]
+    fn however_many_in_the_street_are_told_of_only_the_newest_are_kept_and_a_friend_always() {
+        let rig = Rig { model: 1, shared: 4, print: 2 };
+        let say = |time: u32| Pose { turns: vec![Some(about(2, 1.0)); 4], places: vec![(0, [0.0; 3])] }.encode(time, rig);
+        let street = |id: u16, time: u32| [&[TAG, STREET], &id.to_le_bytes()[..], &say(time)[2..]].concat();
+        let mut p = Poses::default();
+        assert!(p.hear(1, &say(100)) && p.told_of(1));
+        // Numbered by the host, each a little later than the one before, so which is oldest is never a tie.
+        let base = Instant::now();
+        for id in 1..=200u16 {
+            assert!(p.hear(0, &street(id, 100)));
+            p.theirs.get_mut(&person(id)).unwrap().at = base.checked_sub(std::time::Duration::from_micros(u64::from(1000 - id))).unwrap();
+            assert!(p.theirs.len() <= STREET_HEARD + 1);
+        }
+        let kept = |p: &Poses| { let mut k: Vec<Who> = p.theirs.keys().copied().collect(); k.sort(); k };
+        let newest: Vec<Who> = std::iter::once(1).chain((137..=200).map(person)).collect();
+        assert_eq!(kept(&p), newest, "the oldest in the street went, the friend stayed");
+        // One already heard of goes on without anyone else going.
+        assert!(p.hear(0, &street(137, 101)));
+        assert_eq!((kept(&p), p.theirs[&person(137)].time), (newest, 101));
     }
 
     #[test]
