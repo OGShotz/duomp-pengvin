@@ -28,7 +28,10 @@ pub(super) fn with(n: usize) -> &'static [usize] {
     match n {
         OWNER_JOB | OWNER_READ | OWNER_WRITE => &[OWNER_JOB, OWNER_READ, OWNER_WRITE, OWNER_CLEAN, OWNER_WALK, OWNER_WALK_2],
         _ => match super::events::with(n) {
-            [] => super::known::with(n),
+            [] => match super::outline::with(n) {
+                [] => super::known::with(n),
+                both => both,
+            },
             both => both,
         },
     }

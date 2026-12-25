@@ -434,6 +434,22 @@ impl App {
         self.mates.iter().filter(|(_, m)| now - m.heard_at < 4000.0).filter_map(|(id, m)| Some((*id, m.track.now(now)?))).collect()
     }
 
+    /// The friends' bodies, and which of them may show how the player's own moves.
+    pub(super) fn posed(&self, now: f64) -> Vec<crate::pose::Shown> {
+        let one = |id: Id, track: &Track, body: &Body, vitals: &Vitals, swings: &Swings| {
+            let entity = body.entity.filter(|e| body.shown() && game::alive(*e))?;
+            let on_foot = track.latest().is_some_and(|f| f.ride.is_none() && f.flags & (state::DEAD | state::IN_VEHICLE) == 0);
+            let may = on_foot && !track.stale(now) && !vitals.is_down() && !body.moves.untouchable() && !body.moves.lies() && !swings.at_work() && !game::in_vehicle(entity);
+            Some(crate::pose::Shown { id, body: entity, may })
+        };
+        let friend = one(self.partner.unwrap_or(HOST_ID), &self.track, &self.body, &self.vitals, &self.swings);
+        friend.into_iter().chain(self.mates.iter().filter_map(|(id, m)| one(*id, &m.track, &m.body, &m.vitals, &m.swings))).collect()
+    }
+
+    pub(super) fn mates_posed(&mut self, whole: &[Id]) {
+        self.mates.iter_mut().for_each(|(id, m)| m.body.posed = whole.contains(id));
+    }
+
     pub(super) fn mates_ride(&self, now: f64) -> bool {
         self.mates.values().any(|m| now - m.heard_at < 4000.0 && (m.they_climb.as_ref().is_some_and(|w| now - w.2 < CLIMB_MS) || m.track.latest().is_some_and(|f| f.ride.is_some())))
     }

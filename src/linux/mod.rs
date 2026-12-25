@@ -27,6 +27,7 @@ pub(crate) mod pe;
 pub mod remote;
 pub(crate) mod typed;
 pub(crate) mod update;
+pub mod voice;
 pub(crate) mod wine;
 
 use std::cell::Cell;

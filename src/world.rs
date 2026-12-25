@@ -128,17 +128,17 @@ pub fn steerable(e: crate::game::Entity) -> bool {
     if let Some(k) = crate::game::pretend::kind(e) {
         return k != crate::game::pretend::HITCHED;
     }
-    fn look(e: crate::game::Entity) -> Option<bool> {
-        static SAME: OnceLock<bool> = OnceLock::new();
-        let base = base()?;
-        if !*SAME.get_or_init(|| bytes(base + CONTROLS, 12).is_some_and(|b| b == [0x89, 0xC8, 0x25, 0, 0, 0x3E, 0, 0x3D, 0, 0, 0x04, 0])) {
-            return None;
-        }
-        let (_, id) = object(e)?;
-        // SAFETY: the game's own look-up, its first bytes just checked. It only reads.
-        unsafe { safely::call("the look-up of a car's controls", base + CONTROLS, [id.into()]) }.map(|c| c != 0)
+    controls_of(e).is_some()
+}
+pub fn controls_of(e: crate::game::Entity) -> Option<usize> {
+    static SAME: OnceLock<bool> = OnceLock::new();
+    let base = base()?;
+    if !*SAME.get_or_init(|| bytes(base + CONTROLS, 12).is_some_and(|b| b == [0x89, 0xC8, 0x25, 0, 0, 0x3E, 0, 0x3D, 0, 0, 0x04, 0])) {
+        return None;
     }
-    look(e).unwrap_or(false)
+    let (_, id) = object(e)?;
+    // SAFETY: the game's own look-up, its first bytes just checked. It only reads.
+    unsafe { safely::call("the look-up of a car's controls", base + CONTROLS, [id.into()]) }.map(|c| c as usize).filter(|c| *c != 0)
 }
 
 const HURT: usize = 0x111_DC50;

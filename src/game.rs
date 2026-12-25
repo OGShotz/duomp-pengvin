@@ -573,6 +573,11 @@ pub fn face(e: Entity, heading: f32) {
     }
     call("SET_ENTITY_HEADING", &[e.lo, e.hi, f(heading)]);
 }
+/// Once per picture, for somebody whose legs aren't moved by the game here, so nothing begins anew (FasterMP turns
+/// everybody that often).
+pub fn face_at_once(e: Entity, heading: f32) {
+    call("SET_ENTITY_HEADING", &[e.lo, e.hi, f(heading)]);
+}
 pub fn load_ground(p: [f32; 3]) {
     call("REQUEST_COLLISION_AT_COORD", &[xy(p), f(p[2])]);
 }

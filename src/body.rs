@@ -19,6 +19,8 @@ const PLAIN_MS: f64 = 15_000.0;
 const ANYONE_MS: f64 = 30_000.0;
 const UNSEEN_MS: f64 = 8000.0;
 const REST_MS: f64 = 300.0;
+/// Turned less than this (radians) from where they face is as good as the same.
+const EVEN: f32 = 0.01;
 
 #[derive(Default)]
 pub struct Body {
@@ -31,6 +33,8 @@ pub struct Body {
     pub feedback: crate::exact::Feedback,
     pub entity: Option<Entity>,
     pub doing: &'static str,
+    /// The game draws them with the turns of their own bones (see [`crate::pose`]).
+    pub posed: bool,
     pub tries: u32,
     pub jumps: u32,
     last_at: f64,
@@ -681,14 +685,20 @@ impl Body {
             let blend = if speed < 1.5 { speed / 1.5 } else if speed < 5.0 { 1.0 + (speed - 1.5) / 3.5 } else { (2.0 + (speed - 5.0) / 2.0).min(3.0) };
             let behind = (f.pos[0] - here[0]) * dir[0] + (f.pos[1] - here[1]) * dir[1];
             let rate = if gait == 3 && behind > 0.8 { 1.15 } else { 1.0 };
-            let heading = if wrap(f.heading - travel).abs() < 1.05 { f.heading } else { travel };
+            // Drawn with their own legs, they go sideways and backwards as they do over there.
+            let heading = if self.posed || wrap(f.heading - travel).abs() < 1.05 { f.heading } else { travel };
             game::steer(e, heading, blend.max(1.0), rate);
             let turn = wrap(heading - game::heading(e));
-            if turn.abs() > 0.05 {
+            if self.posed {
+                if turn.abs() > EVEN { game::face_at_once(e, heading) }
+            } else if turn.abs() > 0.05 {
                 let most = 12.57 * dt.clamp(0.0, 0.1).max(0.1);
                 game::face(e, game::heading(e) + turn.clamp(-most, most));
             }
-            if let Some(to) = crate::motion::trim(here, f.pos, dt).filter(|_| !at_once) {
+            if self.posed {
+                // Their feet are where theirs are, so nothing slides when the body is right where theirs is.
+                if !at_once { place(self, f.pos, f.vel) }
+            } else if let Some(to) = crate::motion::trim(here, f.pos, dt).filter(|_| !at_once) {
                 place(self, to, [0.0; 3]);
             } else if !at_once {
                 self.unplaced();
@@ -707,7 +717,10 @@ impl Body {
             // Turning on the spot as FasterMP does: the wanted heading first, the game's own turn after a
             // moment, and set outright only if that hasn't done it.
             let off_by = wrap(f.heading - game::heading(e)).abs();
-            if off_by > 0.35 {
+            if self.posed {
+                if off_by > EVEN { game::face_at_once(e, f.heading) }
+                self.turning_since = now;
+            } else if off_by > 0.35 {
                 let waited = now - self.turning_since;
                 game::steer(e, f.heading, 0.0, 1.0);
                 if waited > 400.0 {

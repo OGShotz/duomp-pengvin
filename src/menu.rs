@@ -41,6 +41,9 @@ pub enum Act {
     Bring,
     PasteName,
     Names,
+    Voice,
+    VoiceFar,
+    Poses,
     Emote,
     ShareTime,
     ShareTraffic,
@@ -96,6 +99,9 @@ pub struct Facts {
     pub test: bool,
     pub name: String,
     pub names: Names,
+    pub voice: String,
+    pub voice_far: bool,
+    pub poses: bool,
     pub emote: Option<&'static str>,
     pub share_time: bool,
     pub share_traffic: bool,
@@ -223,6 +229,9 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
     }
     v.push((Act::PasteName, format!("My name: {} (paste a new one)", s.name)));
     v.push((Act::Names, format!("Names and health bars: {}", Names::ALL[s.names as usize].2)));
+    v.push((Act::Voice, format!("Voice chat: {}", s.voice)));
+    v.push((Act::VoiceFar, format!("Voices are heard: {}", if s.voice_far { "Everywhere" } else { "Nearby" })));
+    v.push((Act::Poses, format!("Friends move their whole body: {}", on(s.poses))));
     v.push((Act::Look, format!("My friend sees me as: {}", LOOKS[usize::from(s.look) % LOOKS.len()].0)));
     if let Some((lights, blinkers)) = s.lamps {
         v.push((Act::Lights, format!("Car lights: {lights}")));

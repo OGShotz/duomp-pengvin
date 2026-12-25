@@ -114,6 +114,12 @@ mod signals;
 #[cfg(any(windows, target_os = "linux"))]
 mod swing;
 #[cfg(any(windows, target_os = "linux"))]
+mod tags;
+#[cfg(any(windows, target_os = "linux"))]
+mod voice;
+#[cfg(any(windows, target_os = "linux"))]
+mod pose;
+#[cfg(any(windows, target_os = "linux"))]
 mod spent;
 #[cfg(any(windows, target_os = "linux"))]
 mod turns;

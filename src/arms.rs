@@ -231,6 +231,8 @@ struct Theirs {
     asked: Option<([f32; 3], f64)>,
     e: Option<Entity>,
     at: [f32; 3],
+    vel: [f32; 3],
+    moved: f64,
     over: bool,
 }
 
@@ -307,9 +309,12 @@ impl Arms {
         let room = self.thrown.len();
         for (n, is) in all.into_iter().enumerate() {
             match self.thrown.iter_mut().find(|t| !t.over && same(&t.is, &is)) {
-                Some(t) => (t.is, t.heard) = (is, now),
+                Some(t) => {
+                    t.vel = flight(t.vel, t.is.pos, is.pos, now - t.heard);
+                    (t.is, t.heard) = (is, now);
+                }
                 None if room + n < 2 * MOST_FLYING => {
-                    self.thrown.push(Theirs { is, heard: now, since: now, asked: None, e: None, at: is.pos, over: false });
+                    self.thrown.push(Theirs { is, heard: now, since: now, asked: None, e: None, at: is.pos, vel: [0.0; 3], moved: now, over: false });
                 }
                 None => {}
             }
@@ -432,10 +437,10 @@ impl Arms {
         if self.thrown.is_empty() {
             return;
         }
-        let (owns, me) = (game::owns_things(), game::player());
+        let (owns, me, who) = (game::owns_things(), game::player(), self.who);
         self.thrown.retain_mut(|t| {
             t.over |= !extras || now - t.heard > 1000.0 || now - t.since > LIES_MS;
-            t.round(now, owns, me)
+            t.round(now, owns, me, who)
         });
     }
 
@@ -461,10 +466,33 @@ impl Arms {
     }
 }
 
+/// How fast it flies, from two places told of `ms` apart. It bounces and lands, so the newest counts most.
+fn flight(was: [f32; 3], from: [f32; 3], to: [f32; 3], ms: f64) -> [f32; 3] {
+    if !(10.0..=500.0).contains(&ms) {
+        return if ms < 10.0 { was } else { [0.0; 3] };
+    }
+    let is: [f32; 3] = std::array::from_fn(|i| (to[i] - from[i]) / (ms / 1000.0) as f32);
+    if distance(is, [0.0; 3]) > 250.0 { [0.0; 3] } else { std::array::from_fn(|i| was[i] * 0.3 + is[i] * 0.7) }
+}
+
+/// Where it is shown `gone` ms after it was last at `at`, when it was at `told` `age` ms ago.
+fn flown(at: [f32; 3], told: [f32; 3], vel: [f32; 3], age: f64, gone: f64) -> [f32; 3] {
+    let (on, dt) = ((age.clamp(0.0, 200.0) / 1000.0) as f32, (gone.clamp(0.0, 100.0) / 1000.0) as f32);
+    let to: [f32; 3] = std::array::from_fn(|i| told[i] + vel[i] * on);
+    if distance(at, to) > 12.0 {
+        return to;
+    }
+    let share = 1.0 - (-dt * 18.0).exp();
+    std::array::from_fn(|i| {
+        let next = at[i] + vel[i] * dt;
+        next + (to[i] - next) * share
+    })
+}
+
 impl Theirs {
-    fn round(&mut self, now: f64, owns: bool, me: Option<Entity>) -> bool {
+    fn round(&mut self, now: f64, owns: bool, me: Option<Entity>, who: crate::link::Id) -> bool {
         if let Some(e) = self.e {
-            return game::alive(e) && if self.over { self.end(now, e, owns) } else { self.follow(e) };
+            return game::alive(e) && if self.over { self.end(now, e, owns) } else { self.follow(now, e, who) };
         }
         let Some((spot, since)) = self.asked else {
             let near = me.is_some_and(|me| distance(game::position(me), self.is.pos) < 150.0);
@@ -507,8 +535,9 @@ impl Theirs {
         now - self.heard < 120_000.0
     }
 
-    fn follow(&mut self, e: Entity) -> bool {
-        self.at = if distance(self.at, self.is.pos) > 8.0 { self.is.pos } else { std::array::from_fn(|i| (self.at[i] + self.is.pos[i]) * 0.5) };
+    fn follow(&mut self, now: f64, e: Entity, who: crate::link::Id) -> bool {
+        let gone = now - std::mem::replace(&mut self.moved, now);
+        self.at = flown(self.at, self.is.pos, self.vel, now - self.heard + crate::lag::of(who), gone);
         call("SET_ENTITY_COORDS_NO_OFFSET", &[e.lo, e.hi, xy(self.at), f(self.at[2]), 0, 0, 0, f(-1.0)]);
         true
     }
@@ -702,6 +731,34 @@ pub fn told(what: &'static str, how: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn something_thrown_flies_evenly_between_the_places_told() {
+        let real = |ms: f64| {
+            let t = (ms / 1000.0) as f32;
+            [18.0 * t, 0.0, (9.0 * t - 4.9 * t * t).max(0.0)]
+        };
+        let (mut at, mut told, mut vel, mut heard) = (real(0.0), real(0.0), [0.0; 3], 0.0f64);
+        let (mut old, mut worst, mut hops) = (at, 0.0f32, (0.0f32, 0.0f32));
+        for frame in 1..110u32 {
+            let now = f64::from(frame) * 16.667;
+            if now - heard >= 50.0 {
+                vel = flight(vel, told, real(now), now - heard);
+                (told, heard) = (real(now), now);
+            }
+            let was = (at, old);
+            at = flown(at, told, vel, now - heard, 16.667);
+            old = std::array::from_fn(|i| (old[i] + told[i]) * 0.5);
+            if frame > 15 {
+                worst = worst.max(distance(at, real(now)));
+                let uneven = |a: [f32; 3], b: [f32; 3]| (distance(a, b) / 0.016_667 - 18.0).abs();
+                hops = (hops.0.max(uneven(at, was.0).min(99.0)), hops.1.max(uneven(old, was.1).min(99.0)));
+            }
+        }
+        assert!(worst < 0.5 && hops.0 < hops.1 * 0.7, "{worst} m off, uneven by {} instead of {} m/s", hops.0, hops.1);
+        assert_eq!(flight([1.0; 3], [0.0; 3], [900.0, 0.0, 0.0], 50.0), [0.0; 3]);
+        assert_eq!(flown([0.0; 3], [50.0, 0.0, 0.0], [0.0; 3], 0.0, 16.0), [50.0, 0.0, 0.0]);
+    }
 
     #[test]
     fn a_thing_made_for_one_player_is_never_taken_for_anothers() {

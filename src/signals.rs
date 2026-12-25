@@ -615,6 +615,8 @@ pub struct Signals {
     copy_blink: Blink,
     glimpsed: f64,
     sirens: [Sirens; 2],
+    held: crate::cars::pedals::Told,
+    theirs_held: Option<(crate::cars::pedals::Pedals, u32, f64)>,
 
     seen: Seen,
     waiting: VecDeque<Waiting>,
@@ -633,7 +635,7 @@ impl Default for Signals {
         Signals {
             me: (RandomState::new().hash_one(Instant::now()) as u32).max(1),
             peer: 0, gone: VecDeque::new(), mine: None, presses: 0, number: 0, told: (u32::MAX, f64::MIN), theirs: None,
-            horn: Horn::default(), copy: None, again: 0, theirs_at: f64::MIN, own: None, steady: Steady::default(), blink: Blink::default(), copy_blink: Blink::default(), glimpsed: f64::MIN, sirens: Default::default(), seen: Seen::default(),
+            horn: Horn::default(), copy: None, again: 0, theirs_at: f64::MIN, own: None, steady: Steady::default(), blink: Blink::default(), copy_blink: Blink::default(), glimpsed: f64::MIN, sirens: Default::default(), held: Default::default(), theirs_held: None, seen: Seen::default(),
             waiting: VecDeque::new(), came: 0, sent_at: f64::MIN, out_cap: Cap::default(), got: 0, owe: false,
             to_show: VecDeque::new(), in_cap: Cap::default(), last: None,
         }
@@ -696,6 +698,18 @@ impl Signals {
         self.blast_packet(now).map(|p| p.encode()).or_else(|| self.car_packet(now).map(|p| p.encode()))
     }
 
+    /// What the player holds of the car they drive, when it is due.
+    pub fn hold(&mut self, now: f64, car: Entity) -> Option<Vec<u8>> {
+        let p = crate::cars::pedals::read(car)?;
+        self.held.due(now, self.me, p)
+    }
+    /// What the friend holds goes to the copy of the car they drive.
+    pub fn held(&self, now: f64, car: Entity) {
+        if let Some((p, _, _)) = self.theirs_held.filter(|t| now - t.2 < 500.0) {
+            crate::cars::pedals::give(car, p);
+        }
+    }
+
     fn drive(&mut self, mine: Option<Lamps>) {
         let honks = |l: Option<Lamps>| l.is_some_and(|l| l.horn);
         if honks(mine) && !honks(self.mine) {
@@ -735,7 +749,11 @@ impl Signals {
         if packet.first() != Some(&TAG) {
             return false;
         }
-        if let Some(p) = CarPacket::decode(packet) {
+        if let Some((from, number, p)) = crate::cars::pedals::decode(packet) {
+            if self.know(from) && self.theirs_held.is_none_or(|t| number > t.1) {
+                self.theirs_held = Some((p, number, now));
+            }
+        } else if let Some(p) = CarPacket::decode(packet) {
             if self.know(p.from) && self.theirs.is_none_or(|(t, _)| p.number > t.number) {
                 self.theirs = Some((p, now));
             }
@@ -779,7 +797,7 @@ impl Signals {
         if self.gone.len() > 8 {
             self.gone.pop_front();
         }
-        (self.got, self.theirs, self.horn) = (0, None, Horn::default());
+        (self.got, self.theirs, self.theirs_held, self.horn) = (0, None, None, Horn::default());
         self.sirens.iter_mut().for_each(|s| s.theirs = None);
         true
     }

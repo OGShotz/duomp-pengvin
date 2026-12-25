@@ -7,7 +7,7 @@ publish = false
 description = "Two-player online: join by code, no port forwarding"
 
 [workspace]
-members = ["pengvin/win", "pengvin/pengvin-mod", "pengvin/tester"]
+members = ["pengvin/win", "pengvin/pengvin-mod", "pengvin/tester", "pengvin/voice"]
 default-members = ["."]
 
 [lib]
@@ -41,6 +41,11 @@ miniz_oxide = "0.9"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "sync", "io-util"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Threading", "Win32_System_Kernel", "Win32_System_Diagnostics_Debug", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_UI_Input_KeyboardAndMouse"] }
+
+# Voice chat: the sound card, the codec, and what takes the noise out. On Linux pengvin/voice has them.
+cpal = "0.17.3"
+nnnoiseless = { version = "0.5.2", default-features = false }
+opus-pure = "0.2.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 duomp-win = { path = "pengvin/win" }

@@ -238,8 +238,9 @@ mod linux {
         }
     }
 
-    extern "C" fn key_down(_: u8) -> bool {
-        false
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn key_down(vk: u8) -> bool {
+        HELD.load(SeqCst) == usize::from(vk)
     }
     unsafe extern "C" fn run(_: usize, run: *const ProgramRun, got: *mut ProgramStarted) -> i32 {
         let (r, got) = unsafe { (&*run, &mut *got) };
@@ -493,6 +494,32 @@ mod linux {
         game.key(0x0D);
         let theirs = if who == "host" { "hellöfriend" } else { "hellöhöst" };
         game.until("the friend's words are there", 20, || shown(theirs));
+        // The voice: only where there is sound (`pengvin/voice/sound.sh`), which is recorded in the file of that name.
+        if let Some(heard) = std::env::var_os("DUOMP_SOUND") {
+            // One after the other, so that it is known whom one hears.
+            let talks = |who: &str| {
+                HELD.store(0x4E, SeqCst);
+                unsafe { game.0.on_key.unwrap()(0, 0x4E, true, 0, 0) };
+                game.until("the own voice goes out", 15, || shown("Talking"));
+                game.frames(120);
+                HELD.store(0, SeqCst);
+                unsafe { game.0.on_key.unwrap()(0, 0x4E, false, 0, 0) };
+                game.until("and no more after the key is let go", 5, || !shown("Talking"));
+                fs::write(room.join(format!("{who}.talked")), "").unwrap();
+            };
+            let size = || fs::metadata(&heard).map_or(0, |m| m.len()) as usize;
+            let hears = |other: &str| {
+                let from = size();
+                let done = room.join(format!("{other}.talked"));
+                game.until("the other has talked", 30, || done.exists());
+                game.frames(30);
+                let all = fs::read(&heard).unwrap();
+                let most = all[from.min(all.len()) & !1..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs()).max().unwrap_or(0);
+                println!("TESTER {who}: hears the other, {most} at the loudest");
+                assert!(most > 300, "the other's voice isn't heard");
+            };
+            if who == "host" { talks("host"); hears("friend") } else { hears("host"); talks("friend") }
+        }
         // What a frame costs with a friend there, and how much is asked of the game.
         let calls = || CALLS.lock().unwrap().values().sum::<u64>();
         let before = calls();

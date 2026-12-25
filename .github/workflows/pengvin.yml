@@ -26,10 +26,11 @@ jobs:
             target
           key: test-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: test-
+      - run: sudo apt-get update -q > /dev/null; sudo apt-get install -yq libasound2-dev > /dev/null
       - name: Look for mistakes
         run: cargo check --lib --bin duomp-net 2>&1 | tee check.txt; exit ${PIPESTATUS[0]}
       - name: Look for mistakes in the pretend game
-        run: cargo check -p tester -p duomp-win --tests 2>&1; cargo check --lib --tests 2>&1
+        run: cargo check -p tester -p duomp-win -p duomp-voice --tests 2>&1; cargo check --lib --tests 2>&1
       - name: Test
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"
@@ -66,8 +67,11 @@ jobs:
             target
           key: linux-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: linux-
+      - run: sudo apt-get update -q > /dev/null; sudo apt-get install -yq libasound2-dev libasound2-plugins pulseaudio pulseaudio-utils > /dev/null
       - name: Build
-        run: cargo build --release --lib --bin duomp-net 2>&1 | tee build.txt; exit ${PIPESTATUS[0]}
+        run: |
+          cargo build --release --lib --bin duomp-net 2>&1 | tee build.txt; [ ${PIPESTATUS[0]} = 0 ] || exit 1
+          cargo build --release -p duomp-voice 2>&1 | tail -30; exit ${PIPESTATUS[0]}
       - name: Build the pretend game
         run: cargo build --release -p tester 2>&1 | tail -30; exit ${PIPESTATUS[0]}
       - uses: actions/cache/save@v4
@@ -80,14 +84,15 @@ jobs:
       - name: Pack
         run: |
           mkdir -p out/duomp
-          cp target/release/libduomp.so target/release/duomp-net pengvin/package/mod.toml README.md LICENSE CREDITS.md out/duomp/
-          cp -r pengvin/package/licenses out/duomp/
-          strip --strip-debug out/duomp/libduomp.so out/duomp/duomp-net
-          chmod 755 out/duomp/duomp-net
+          cp target/release/libduomp.so target/release/duomp-net target/release/duomp-voice pengvin/package/mod.toml README.md LICENSE CREDITS.md out/duomp/
+          cp -r pengvin/package/licenses out/duomp/; cp LICENSE-voice.txt out/duomp/licenses/
+          strip --strip-debug out/duomp/libduomp.so out/duomp/duomp-net out/duomp/duomp-voice
+          chmod 755 out/duomp/duomp-net out/duomp/duomp-voice
+          ! ldd out/duomp/libduomp.so out/duomp/duomp-net | grep asound # only the voice's own program needs it
           nm -D --defined-only out/duomp/libduomp.so | grep -w pengvin_mod_entry
           tar -C out --owner=0 --group=0 -czf duomp-pengvin-0.4.8.tar.gz duomp
           sha256sum duomp-pengvin-0.4.8.tar.gz | tee duomp-pengvin-0.4.8.tar.gz.sha256; tar -tzvf duomp-pengvin-0.4.8.tar.gz
-          objdump -T out/duomp/libduomp.so out/duomp/duomp-net | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+          objdump -T out/duomp/libduomp.so out/duomp/duomp-net out/duomp/duomp-voice | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
       - uses: actions/upload-artifact@v4
         with:
           name: duomp-pengvin
@@ -100,7 +105,12 @@ jobs:
       - name: Try the finished mod in a pretend game, two players over the internet
         run: |
           rm -rf try && mkdir try && tar -C try -xzf duomp-pengvin-0.4.8.tar.gz
-          timeout 300 target/release/tester try/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}
+          timeout 300 bash pengvin/voice/sound.sh target/release/tester try/duomp 2>&1 | tail -250; exit ${PIPESTATUS[0]}
+      - name: The voice's program with a pretend microphone, and without any sound at all
+        run: |
+          cargo test --release -p duomp-voice --no-run 2>&1 | tail -3
+          timeout 60 bash pengvin/voice/sound.sh cargo test --release -p duomp-voice --test goes -- --nocapture 2>&1 | tail -30; [ ${PIPESTATUS[0]} = 0 ] || exit 1
+          (printf '\x01\x01\x00\x01'; sleep 3) | timeout 20 target/release/duomp-voice voice 2>/dev/null | od -An -tx1 | tee none.txt; grep -q '02 00 00' none.txt
       - name: Where a frame's time goes
         if: always()
         continue-on-error: true

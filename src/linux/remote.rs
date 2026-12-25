@@ -92,7 +92,7 @@ fn why(number: i32) -> String {
     }
 }
 
-fn runnable(program: &Path) {
+pub(super) fn runnable(program: &Path) {
     use std::os::unix::fs::PermissionsExt;
     if let Ok(m) = fs::metadata(program)
         && m.permissions().mode() & 0o100 == 0
