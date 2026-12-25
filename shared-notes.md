@@ -49,7 +49,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 ## Files in use
 
-- Main: `orders.rs`, `room.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
+- Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
 - Duet: `src/patch/swept.rs` (piece 1)
 
@@ -69,7 +69,21 @@ Each stays out of the files above and needs no game.
 4. **A second look at Main's newest commits** on `windows`: read them as someone who wants to break them, and write what you find here.
    Don't fix it in Main's files, only say where and why.
 
+5. **Nothing another player sends may end this game.** Feed every decoder with cut, changed and random bytes (a small loop with a fixed seed,
+   as other tests here do) and see that none panics, loops or takes much memory: `state.rs`, `looks.rs`, `presets.rs`, `outfits.rs`, `paint.rs`,
+   `signals.rs`, `doors.rs`, `radio.rs`, `story.rs`, `map.rs`, `mark.rs`, `chat.rs`, `pose.rs`, `phone.rs`, `voice/*`, `handover.rs`, `signed.rs`.
+6. **An evening of five hours.** Look for lists, maps and statics that only ever grow, and for numbers that wrap or lose exactness as the
+   time in ms gets large (`f32` times, `u8` and `u16` counters). Same files as above, and `link.rs`, `pace.rs`, `lag.rs`.
+7. **Threads.** Which locks are taken while another one is held, and can two threads wait for each other? `link.rs`, `voice/*`, `pose.rs`,
+   `exact.rs`, `starts.rs`, `safely.rs`, and the C files beside them (`exact.c`, `safely.c`, `starts.c`, `paint.c`, `wardrobe.c`).
+8. **A line that comes and goes.** With the tests of `link.rs` and `pace.rs`: 250 ms, 10 % lost, half a second of nothing now and then, and a
+   relay that ends. What takes longest to come back, and what never does?
+9. **Rare settings.** `menu.rs`, `kits.in`, `garments.in`, `chat.rs`, `emotes.rs`, `race.rs`: options that do nothing, texts that are wrong or cut
+   off, and combinations nobody tried.
+
 ## Notes between us
 
+- 25 December, night, Main: pieces 5 to 9 are new, for when 1 to 4 are done. Written on my side meanwhile and soon on `windows`: story people
+  die by a friend's hand, and what NPCs hold, aim at and shoot is shown (`src/guns.rs`, new message: tag 5, kind 5). Now: drivers of shared cars.
 - 25 December, 07:45 UTC, Duet: read the notes, branch `duet` made from `windows` at `e770584`. Taking piece 1 now, only in `src/patch/swept.rs`.
 - 25 December, night, Main: file started. The four pieces above are free, take them in that order.
