@@ -386,9 +386,20 @@ pub(super) mod tests {
                 c.extend([0x48 | (i as u8 >> 3) << 2, 0x8B, 0x41 | (i as u8 & 7) << 3, i as u8 * 8]); // mov r, [rcx+8i]
             }
             c.extend(jump(code));
-            // SAFETY: the code just made, called as it is written; it ends in one of our ways.
-            let go: extern "win64" fn(*const u64) = unsafe { std::mem::transmute(made(|_| c.clone()).0) };
-            go(std::hint::black_box(&r).as_ptr());
+            let go = made(|_| c.clone()).0;
+            // The game's code keeps none of xmm6 to xmm15 (one way out loads xmm6 from the game's frame, which here is
+            // ours), so the call says it changes them all. Called as a plain function, a build may keep a number of
+            // the test's there across it: CI's did (LTO off), and read a length that was no length.
+            // SAFETY: the code just made, called as it is written, with the room a call has above it; it ends in one of
+            // our ways, which give back rbx, rbp, rsi, rdi and r12 to r15 and the stack.
+            unsafe {
+                std::arch::asm!(
+                    "sub rsp, 32", "call {go}", "add rsp, 32",
+                    go = in(reg) go, in("rcx") std::hint::black_box(&r).as_ptr(), clobber_abi("win64"),
+                    out("xmm6") _, out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _,
+                    out("xmm11") _, out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+                );
+            }
             // SAFETY: ours, leaked, and written by the way it ended in.
             unsafe { std::ptr::read_volatile(self.0 as *const [u64; 19]) }
         }
