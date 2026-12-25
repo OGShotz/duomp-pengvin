@@ -118,7 +118,9 @@ impl World {
         if (moves || matches!(name, "SET_ENTITY_VELOCITY" | "SET_ENTITY_ANGULAR_VELOCITY")) && !to(args).iter().all(|v| v.is_finite()) {
             odd("not a number");
         }
-        let order = name != "CLEAR_AREA" && ["SET_", "TASK_", "CLEAR_", "ACTIVATE_", "DELETE_"].iter().any(|s| name.starts_with(s));
+        // These are for the world, not for somebody in it.
+        let world = ["CLEAR_AREA", "SET_TIME_SCALE"].contains(&name) || name.contains("_DENSITY_MULTIPLIER");
+        let order = !world && ["SET_", "TASK_", "CLEAR_", "ACTIVATE_", "DELETE_"].iter().any(|s| name.starts_with(s));
         let Some(t) = self.all.get(&e) else {
             if order { odd("nobody there") }
             return;
