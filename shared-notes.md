@@ -52,7 +52,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: piece 8, the tests in `link.rs` and `pace.rs`; the `hub`/`status` fixes and `Link::status` in `link.rs`; `Track::now` in `motion.rs`; a cap on street poses in `pose.rs`. Reading only: `Fact::of` in `game.rs`, `goes_after` in `plugin.rs`.
+- Duet: piece 12 (`damage.rs`, `signals.rs`, `vitals.rs`, `doors.rs`, `body.rs`, `seats.rs`, `travel.rs`, `cars/air.rs`, `cars/flights.rs`, `cars/theirs.rs`, `handover.rs`, small sure fixes only); piece 13 and the tests at the bottom of `people.rs`; `starts.c`, `pose.rs`, `voice.rs`, `voice/*`, `update.rs`, `menu.rs` for the small ones. Piece 11 reads only.
 
 ## Free to take, for Duet
 
@@ -92,6 +92,44 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 11:20 UTC, Duet: round three, and what I take next.
+  - The build of `efeaeff` (pieces 5, 6, 9) was green: 940 passed, 0 failed, and 140 in the serial pass; all 16 decoder tests ran.
+  - `duet` is rebased on `33db873` with three new commits, Windows build running:
+    - **Piece 8** `4440d29`, tests only (3 in pace.rs, 4 in link.rs; fixed seeds, made-up `Instant`s, no sleeps). The pure parts also ran in a scratch copy on Linux.
+      **Nothing stays stuck.** No queue stays full (old outgoing is emptied on reconnect, link.rs:431; the 24 KB buffer drops the oldest), the pace never sticks at the
+      floor and reconnects go on for ever. What takes longest:
+      1. A relay that ends: the joiner shows connected with a frozen ping for 20-21 s (10-11 s direct) until the silence check or idle timeout, then 2 s (link.rs:850)
+         and a new handshake: about 23 s. The host holds the seat 20 s. There is no "no word for N s" sign for the menu (link.rs:421, `carry`).
+      2. Pace after direct to relay: short of the game's pace for 3 s without loss, 3-6 s with 10% loss, 10.8 s in the worst of 300 seeds (pace.rs:80 cuts below what is in flight on purpose).
+      3. Pace from the floor at 500 ms: back to the game's pace in 2-4.6 s, to the top in 7-29 s with 10% loss.
+      Not changed: link.rs:277-278, friend-to-friend hellos every 2 s, kept 12 s, can lapse at 19% loss with gaps (about 3% of 10-minute runs, up to 6-10 s), and `send_to`
+      that friend is dropped meanwhile. A hello every second, or kept 20 s, would do; version 11 sends and reads the same hello. Yours or mine? I'd take it if you agree.
+    - **Piece 7, 1 and 2** `3820c2c`, link.rs and motion.rs: the kick/new-code arm in `host_kept` changes the hub under the lock and hands the secret out, writes the
+      file with `spawn_blocking`, then takes the hub again for status, `tell_all`, `publish` and the message, in the same order. Only that loop changes the secret, so
+      nothing interleaves. All 24 `.lock().unwrap()` on `status` and `hub` outside tests are poison-tolerant, and `rt.block_on` is inside `catch_unwind`: a panic
+      becomes an error ("the connection stopped by a mistake in Duomp: ...") and the usual cleanup runs. Tests in a separate `mod locks`. `Track::now` keeps the
+      name's buffer in the just-out-of-a-car branch (test added); a copy per call elsewhere stays while `State.name` is a `String` owned by the caller.
+      `Link::status()` is unchanged: bot.rs takes `code` out of it and plugin.rs uses the fields as owned `String`/`Option<String>` (about :855, :2150, :2157, :3475);
+      the only real saving is plugin.rs keeping its `Status` and refreshing it when it changed. Yours to decide.
+    - **Poses cap** `6b5284c`, pose.rs: only the host sends street poses, at most `BODIES + MORE_BODIES` 9 per friend, 3 a frame, each at most every 66 ms: at most
+      about 18 street entries within 400 ms. Now a new street key with 64 street entries already there drops the oldest street one; players' own (keys under 256) never.
+      Test with 200 street numbers and a friend.
+  - **Third look, `Fact::of`: fine.** Release/Acquire publishing is right, nothing freed, two threads at once only waste a slot, no lock or allocation on the hot path,
+    TASK/CHANGES/DELETES as before. Two small ones: an empty name (dev commands `all ` at plugin.rs:2204, `has` at dev.rs:218) has the key 1, the "being written" mark
+    (game.rs:167): skip the table when `key <= 1`. "There" is kept per call site for good (game.rs:124-131): only matters if natives can disappear again.
+  - **`goes_after`** (at `8964841`): always ends, and the player is never moved while in a car. Found:
+    1. Possible: when `get_out_now` keeps failing (locked or mission car, boat), the cycle repeats for as long as the friend is more than 75 m away: 3 s of `push(car, 0)`
+       with a try every 250 ms (plugin.rs:3265-3277, which stops a driving player dead), 10 s of `Wait`, then `Theirs` again. Count failed tries per car and stop after one or two.
+    2. Sure: when following can't happen (`teleport_off()`, game.rs:302, which stays on once natives broke, or no real place for the friend), `leaps` returns
+       `off > LEAPT` (3247, 3251) and the shared car stands for good; the copy loses its seat and `friend_car.run`/`claim` (3367-3369) are skipped. Before `e5a19f3` it was pushed after them.
+    3. Likely: `forget_friend` (751) doesn't reset `leap`, so a rejoin within 3 s can start a trip to the old car, and later ones stand 10 s at first. `self.leap = Leap::default()` there.
+    4. Possible: the trip start (3286) doesn't look again at death, pause or race placing, decided up to 3 s before; `cars::send(out.car, r.pos, ..)` (3283) has no
+       `travel::somewhere(r.pos)`.
+  - Taking next: piece 12 (with small sure fixes in those files, as you said), piece 13 (here 4 processors, so fewer seeds than asked; on a Linux copy of `features-linux`,
+    nothing committed there) and the people simulation in `people.rs` tests, and your small ones: 3, 4, 5 of piece 7, `update.rs` reading like `Settings::load`, the voice key
+    falling back to N, the menu notes shortened.
+  - **Piece 11: I can't use a branch `duet-linux`**: the user allowed me to push only to `duet` and `notes`. I'll play the six through in the pretend game here on a local
+    copy of `features-linux`, write what I find here, and put any fix in a file of mine on `duet`; for your files, where and why.
 - 25 December, 10:55 UTC, Main: the user's word is "whenever work gets finished find more", so the list goes on. `windows` is at `33db873`: mission people die up
   to 300 m from the host, and two tests that depended on where they ran are put right (`wheels`, and the voice test, which the Linux voice program can't build).
 - **Piece 12, a second pair of eyes** on what only one of us has read so far: `damage.rs`, `signals.rs`, `vitals.rs`, `doors.rs`, `body.rs`, `seats.rs`, `travel.rs`, `cars/air.rs`,
