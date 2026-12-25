@@ -215,4 +215,94 @@ mod tests {
         assert_eq!(left(WAITS * 3 / 8), [false, false, true, true, true, true]);
         assert_eq!(left(0), [false, false, false, false, true, true]);
     }
+
+    /// What a game sends a second.
+    const RATE: u64 = 170_000;
+
+    /// That game over a line of `way(frame)` ms there and back that loses a frame of 16 ms with `loss`, and everything
+    /// while `dark(frame)`. The time is made up and goes on from one call to the next, so it is the same on every PC
+    /// however busy.
+    struct Line { c: Even, at: Instant, seed: u32 }
+
+    impl Line {
+        fn new(seed: u32) -> Line { Line { c: Even::new(1200), at: Instant::now(), seed } }
+
+        /// What goes out in each frame, and the window after it.
+        fn run(&mut self, frames: u64, loss: f64, way: impl Fn(u64) -> u64, dark: impl Fn(u64) -> bool) -> Vec<(u64, u64)> {
+            (0..frames).map(|i| {
+                self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                self.at += Duration::from_millis(16);
+                let (now, way, c) = (self.at, way(i), &mut self.c);
+                let sends = (RATE * 16 / 1000).min(c.window() * 16 / way);
+                if dark(i) || f64::from(self.seed >> 8) / f64::from(1u32 << 24) < loss {
+                    c.on_congestion_event(now, now, false, false, sends, 0);
+                } else {
+                    c.came(now, sends, Duration::from_millis(way));
+                }
+                (sends, c.window())
+            }).collect()
+        }
+    }
+
+    /// Of what the game had to send, so many in a hundred went.
+    fn went(frames: &[(u64, u64)]) -> u64 { frames.iter().map(|f| f.0).sum::<u64>() * 100 / (frames.len() as u64 * (RATE * 16 / 1000)) }
+
+    /// The longest time in ms that the window held less than the game sends over a way of `way` ms.
+    fn short_for(frames: &[(u64, u64)], way: u64) -> u64 {
+        let (mut longest, mut now) = (0, 0);
+        for f in frames {
+            now = if f.1 < RATE * way / 1000 { now + 16 } else { 0 };
+            longest = longest.max(now);
+        }
+        longest
+    }
+
+    #[test]
+    fn a_line_that_comes_and_goes_still_carries_what_the_game_sends() {
+        // 250 ms each way, a tenth lost, and every 8 s half a second of nothing: a minute of it.
+        let dark = |i: u64| i >= 190 && (i - 190) % 500 < 31;
+        for seed in [5, 17, 99] {
+            let mut line = Line::new(seed);
+            let all = line.run(3750, 0.10, |_| 500, dark);
+            assert!(went(&all) >= 90, "seed {seed}: {}", went(&all));
+            assert!(short_for(&all, 500) <= 8000, "seed {seed}: {} ms", short_for(&all, 500));
+            assert!(all.iter().all(|f| f.1 >= LEAST && f.1 <= MOST));
+            // Once the line is good again, nothing of it is left behind.
+            let good = line.run(1000, 0.0, |_| 500, |_| false);
+            assert_eq!(good.last().unwrap().1, MOST, "seed {seed}");
+            assert!(went(&good) >= 95, "seed {seed}: {}", went(&good));
+        }
+    }
+
+    #[test]
+    fn after_the_line_was_given_up_on_the_pace_is_back_in_seconds() {
+        // A new connection, after a relay that ended, carries the game at once over a long way.
+        assert!(START >= RATE * 500 / 1000);
+        for seed in [3, 8, 21] {
+            let mut line = Line::new(seed);
+            let all = line.run(625, 0.10, |_| 500, |_| false);
+            assert!(went(&all) >= 90, "seed {seed}: {}", went(&all));
+            // Everything that was on its way was lost at once: the least window, from which it has to come up again.
+            line.c.on_congestion_event(line.at, line.at, true, false, 90_000, 0);
+            assert_eq!(line.c.window(), LEAST);
+            let after = line.run(1250, 0.10, |_| 500, |_| false);
+            let back = after.iter().position(|f| f.1 >= RATE * 500 / 1000).map(|f| f as u64 * 16);
+            assert!(back.is_some_and(|ms| ms <= 8000), "seed {seed}: {back:?}");
+            assert!(went(&after[after.len() / 2..]) >= 90, "seed {seed}: {}", went(&after[after.len() / 2..]));
+        }
+    }
+
+    #[test]
+    fn a_way_that_gets_longer_costs_a_few_seconds_and_no_more() {
+        // Straight there and back in 60 ms, then through a relay in 500.
+        for (seed, loss) in [(1, 0.0), (5, 0.10), (42, 0.10)] {
+            let mut line = Line::new(seed);
+            let before = line.run(600, loss, |_| 60, |_| false);
+            assert!(went(&before) >= 95, "seed {seed}: {}", went(&before));
+            let after = line.run(3150, loss, |_| 500, |_| false);
+            assert!(short_for(&after, 500) <= 9000, "seed {seed}: {} ms", short_for(&after, 500));
+            assert!(went(&after) >= 85, "seed {seed}: {}", went(&after));
+            if loss == 0.0 { assert_eq!(after.last().unwrap().1, MOST) }
+        }
+    }
 }
