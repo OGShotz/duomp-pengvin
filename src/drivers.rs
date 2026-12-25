@@ -75,7 +75,9 @@ pub struct Real {
 
 impl Real {
     pub fn new_player(&mut self, id: Id) {
-        self.owed.retain(|o| o.2 != id);
+        // Whom they killed is dead, whoever plays there now.
+        self.owed.retain(|o| o.2 != id || o.0.dead);
+        self.owed.iter_mut().filter(|o| o.2 == id).for_each(|o| o.0.lost = 0);
         self.done.retain(|k, _| k.1 != id);
     }
 

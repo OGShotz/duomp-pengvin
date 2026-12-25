@@ -253,7 +253,7 @@ fn saves(root: &Path) {
             return;
         }
         if started() || began.elapsed() > Duration::from_secs(60) {
-            return crate::saves::tell(root, "Saves not changed: the last game was still closing. Close it fully and start it again");
+            return crate::saves::tell(root, "Saves not changed: the last game was still closing. Restart it fully");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
