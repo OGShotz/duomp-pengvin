@@ -409,6 +409,13 @@ impl Bin {
         self.list.iter().filter(|x| !x.past.hidden).count() + self.leaving.len()
     }
 
+    /// What is known of one that is still here, for the tests.
+    #[cfg(test)]
+    pub(super) fn tells(&self, e: Entity) -> String {
+        let (t, all) = (self.clock.ms, self.list.iter().map(|x| (x.entity, x.vehicle)).collect::<Vec<_>>());
+        self.list.iter().find(|x| x.entity == e).map_or("not in the bin".into(), |x| format!("in the bin at {t:.0}, looked at again at {:.0}, {:?}, {:?}", x.next, x.past, facts(t, x, false, &self.halts, &all)))
+    }
+
     pub(super) fn cars(&self) -> usize {
         self.vehicles().count()
     }
