@@ -79,6 +79,8 @@ struct Settings {
     flinch: bool,
     share_scenes: bool,
     auto_update: bool,
+    /// Whether a game is created by itself when this game starts.
+    host_at_start: bool,
     free_roam: bool,
     guards: bool,
     share_doors: bool,
@@ -154,6 +156,7 @@ impl Settings {
             flinch: on("flinch", true),
             share_scenes: on("share_scenes", false),
             auto_update: on("auto_update", true),
+            host_at_start: on("host_at_start", false),
             free_roam: on("free_roam", true),
             guards: on("crash_guards", true),
             share_doors: on("doors_shared", true),
@@ -201,7 +204,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("host_at_start", self.host_at_start), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
@@ -392,10 +395,34 @@ impl Leap {
 /// So long after a friend was last in the game, their character is taken away.
 const GONE_MS: f64 = 30_000.0;
 
+/// Hosting by itself, once after the game's start: when the player has stood in their story for a moment, unless they
+/// went online themselves before.
+#[derive(Default)]
+struct FirstHost {
+    since: Option<f64>,
+    over: bool,
+}
+
+impl FirstHost {
+    const AFTER_MS: f64 = 5000.0;
+
+    /// `taken`: a game is on already or was, or the friend's story is loaded, which is joined again. Yes only once.
+    fn now(&mut self, now: f64, there: bool, taken: bool) -> bool {
+        self.over |= taken;
+        if self.over || !there {
+            self.since = None;
+            return false;
+        }
+        self.over = now - *self.since.get_or_insert(now) >= Self::AFTER_MS;
+        self.over
+    }
+}
+
 struct App {
     dir: PathBuf,
     /// Since when no friend is in the game any more, while their character is still there.
     gone_since: Option<f64>,
+    first_host: FirstHost,
     start: Instant,
     log: Log,
     menu: Menu,
@@ -600,7 +627,7 @@ impl App {
             saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("Off after the game ended twice: {w}"))), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
-            dir, gone_since: None, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
+            dir, gone_since: None, first_host: FirstHost::default(), start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
             exact_tried: false, boarding: None, undecided: false, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
@@ -720,6 +747,7 @@ impl App {
             pvp: self.set.pvp,
             look: self.set.look,
             auto_update: self.can_update.then_some(self.set.auto_update),
+            host_at_start: self.set.host_at_start,
             others: if self.hosting { status.players.iter().filter(|s| s.id != HOST_ID).map(|s| (*s, self.name_at(*s))).collect() } else { Vec::new() },
             asked: self.asked.filter(|a| self.now() - a.1 < 5000.0).map(|a| a.0),
             pvp_on: self.vitals.pvp_on(),
@@ -1076,6 +1104,10 @@ impl App {
             Act::ShareWeather => self.set.share_weather ^= true,
             Act::Pvp => self.set.pvp ^= true,
             Act::AutoUpdate => self.set.auto_update ^= true,
+            Act::HostAtStart => {
+                self.set.host_at_start ^= true;
+                self.say(if self.set.host_at_start { "From the next start on you host by yourself" } else { "You only host when you create a game" });
+            }
             Act::Look => {
                 self.set.look = (self.set.look + 1) % crate::menu::LOOKS.len() as u8;
                 game::note(&format!("look for the friend: {}", crate::menu::LOOKS[usize::from(self.set.look)].0));
@@ -2439,6 +2471,7 @@ impl App {
         if self.slow.due(now, status.ping_ms.filter(|_| status.connected)) {
             self.chat.say(&format!("The connection is slow right now ({} ms): your friend may jump about", status.ping_ms.unwrap_or(0)), now);
         }
+        self.host_at_start(now, me, &status);
         self.rejoin_host(now, me.is_some());
         let partner = self.lobby(now, &status);
         self.linked = status.connected && partner.is_some();
@@ -3380,6 +3413,15 @@ impl App {
         self.loading_step = step;
     }
 
+    /// Before `rejoin_host`, which forgets that the friend's story is loaded.
+    fn host_at_start(&mut self, now: f64, me: Option<Entity>, status: &Status) {
+        let taken = self.link.is_some() || self.test || self.rejoin.is_some();
+        if self.first_host.now(now, me.is_some() && !self.menu.open && !self.pause.on(now), taken) && self.set.host_at_start {
+            self.act(Act::Create, me, status);
+            self.chat.say("You're hosting: friends can join with your code. F6 has it, and the switch for this", now);
+        }
+    }
+
     fn rejoin_host(&mut self, now: f64, in_world: bool) {
         let Some(host) = self.rejoin.clone().filter(|_| in_world && self.link.is_none() && !self.test) else { return };
         let Some(code) = self.last_code.clone() else {
@@ -4307,6 +4349,32 @@ mod tests {
         assert!(distance(here, [x, 0.0, Z11]) < 30.0, "the player stayed {} m behind", distance(here, [x, 0.0, Z11]));
         assert!(t.a.leap.out.is_none());
         assert!(now_in.is_some_and(|m| Some(m.0) == theirs && m.0 != copy), "in their car again");
+    }
+
+    #[test]
+    fn hosting_by_itself_comes_once_and_never_over_what_the_player_chose() {
+        // In the story for five seconds in a row, then once and never again.
+        let mut h = FirstHost::default();
+        assert!(!h.now(0.0, false, false) && !h.now(60_000.0, true, false) && !h.now(63_000.0, true, false));
+        assert!(!h.now(64_000.0, false, false), "a menu or a loading screen begins the wait anew");
+        assert!(!h.now(65_000.0, true, false) && !h.now(69_900.0, true, false) && h.now(70_000.0, true, false));
+        assert!(!h.now(70_016.0, true, false) && !h.now(500_000.0, true, false), "not again after leaving");
+        // Whoever joined or created one before stays with that, also once they have left.
+        let mut h = FirstHost::default();
+        assert!(!h.now(0.0, true, false) && !h.now(1000.0, true, true) && !h.now(90_000.0, true, false));
+    }
+
+    #[test]
+    fn the_switch_for_hosting_by_itself_is_off_at_first_and_kept() {
+        let dir = std::env::temp_dir().join(format!("duomp-host-start-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut set = Settings::load(&dir);
+        assert!(!set.host_at_start);
+        set.host_at_start = true;
+        set.save(&dir);
+        assert!(Settings::load(&dir).host_at_start);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// The friend's car is right beside the player, their own a little further off. What the button does.
