@@ -263,7 +263,7 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
         v.push((Act::Lights, format!("Car lights: {lights}")));
         v.push((Act::Blinkers, format!("Indicators: {blinkers}")));
     }
-    v.push((Act::Race, if s.racing { "Stop the race".into() } else { "Start a race: 3 laps, everyone in your car's model".into() }));
+    v.push((Act::Race, if s.racing { "Stop the race".into() } else { format!("Start a race: {} laps, everyone in your car's model", crate::race::LAPS) }));
     let whose = if s.hosts { " (host decides)" } else { "" };
     v.push((Act::Police, format!("No police or attackers: {}{whose}", on(s.no_police))));
     let pvp = match (s.pvp, s.pvp_on) {
@@ -272,7 +272,8 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
         _ => "off",
     };
     v.push((Act::Pvp, format!("PvP: {pvp}{whose}")));
-    v.push((Act::Paint, format!("Same car paint and tuning: {}{whose}", if s.paint_off { "on, but can't work on this PC" } else { on(s.paint) })));
+    // Short enough for the panel with " (host decides)" after it: the longer words ran past its edge.
+    v.push((Act::Paint, format!("Same car paint and tuning: {}{whose}", if s.paint_off { "on, not on this PC" } else { on(s.paint) })));
     if s.hosting && s.has_code {
         v.push((Act::NewCode, if s.asked == Some(Act::NewCode) { "New join code: Enter again to change it".into() } else { "New join code (the old one stops working)".into() }));
     }
@@ -319,7 +320,7 @@ impl Menu {
             if std::mem::take(&mut self.page) { self.at = self.left }
             return None;
         }
-        if !self.open {
+        if !self.open || items.is_empty() {
             return None;
         }
         self.at = self.at.min(items.len() - 1);
@@ -482,6 +483,35 @@ mod tests {
         assert!([Act::Test, Act::Debug, Act::CarCheck].iter().all(|a| alone.contains(a) == cfg!(feature = "dev")));
     }
 
+    #[test]
+    fn every_line_fits_the_panel_even_with_the_longest_words() {
+        let name = "Christopher_Johnson1".to_string();
+        let mut all = Vec::new();
+        for (paint_off, hosts, asked, doing) in [(false, false, None, None), (true, true, Some(Act::NewCode), Some("waiting for your friend's yes"))] {
+            let seats = [crate::link::Seat { id: 1, serial: 1 }, crate::link::Seat { id: 2, serial: 2 }];
+            let asked = asked.or(Some(Act::Kick(seats[0])));
+            for (online, hosting, can_send_save, save_planned, racing) in [(true, true, true, true, false), (false, false, false, false, true), (true, false, false, false, false)] {
+                let f = Facts { online, hosting, has_code: true, can_rejoin: true, friend: true, friend_car: true, name: name.clone(), names: Names::Far,
+                    voice: "Open, whenever you speak".into(), voice_key: "F24".into(), voice_volume: 200, streets: [100, 100], emote: Some("smoke"),
+                    lamps: Some(("high beams", "hazards")), paint: true, paint_off, hosts, pvp: true, racing, can_send_save, save_planned,
+                    save_doing: doing.map(String::from), save_offer: Some("SARC0015, 23 hours old".into()), friends_save: true, share_save: true,
+                    save_choice: true, look: 2, auto_update: Some(false), others: seats.iter().map(|s| (*s, name.clone())).collect(), asked, ..Facts::default() };
+                all.extend(items(&f));
+                all.extend(items(&Facts { page: true, ..f }));
+            }
+        }
+        // 62 letters of the game's font at this size are about 0.235 of the screen's width at 16:9, the panel has 0.256 for them.
+        for (act, label) in all {
+            assert!(label.chars().count() <= 62, "{act:?}: {label}");
+        }
+    }
+
+    #[test]
+    fn the_race_is_offered_with_as_many_laps_as_it_has() {
+        let label = |racing| items(&Facts { racing, ..Facts::default() }).into_iter().find(|i| i.0 == Act::Race).unwrap().1;
+        assert!(label(false).starts_with(&format!("Start a race: {} laps", crate::race::LAPS)) && label(true) == "Stop the race");
+    }
+
     fn acts(s: &Facts) -> Vec<Act> {
         items(s).into_iter().map(|i| i.0).collect()
     }
@@ -539,5 +569,9 @@ mod tests {
         assert_eq!(m.key(ENTER, &list[..2]), Some(Act::Join));
         m.key(F6, &list);
         assert!(!m.open);
+        // An empty list is no crash: keys do nothing then.
+        m.key(F6, &list);
+        assert_eq!([UP, DOWN, ENTER].map(|vk| m.key(vk, &[])), [None; 3]);
+        assert!(m.open);
     }
 }
