@@ -1461,7 +1461,6 @@ fn release_models() {
 pub struct Creating(std::sync::Arc<std::sync::Mutex<Asked>>, u64);
 
 impl Creating {
-    #[cfg(test)]
     pub fn model(&self) -> u64 {
         self.1
     }
