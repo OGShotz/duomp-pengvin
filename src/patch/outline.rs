@@ -113,7 +113,7 @@ pub(super) fn sites(b: usize, data: usize) -> Vec<Site> {
 #[cfg(test)]
 mod tests {
     use super::super::more::tests::{RSI, Rig, WAY, alike, at, mark};
-    use super::super::tests::{counted, made, thing};
+    use super::super::tests::{as_a_thread_of_the_game, counted, made, thing};
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
     use std::time::{Duration, Instant};
@@ -188,7 +188,7 @@ mod tests {
         let shape = thing(&[]);
         let (cars, shape) = (cars.iter().map(|c| at(c)).collect::<Vec<_>>(), at(&shape));
         let worked: u32 = std::thread::scope(|s| {
-            let all: Vec<_> = (0..6).map(|t| { let cars = &cars; s.spawn(move || (0..3000).map(|i| ask(cars[if t < 4 { i / 50 % 3 } else { i % 40 }], shape)).sum::<u32>()) }).collect();
+            let all: Vec<_> = (0..6).map(|t| { let cars = &cars; s.spawn(move || { as_a_thread_of_the_game(); (0..3000).map(|i| ask(cars[if t < 4 { i / 50 % 3 } else { i % 40 }], shape)).sum::<u32>() }) }).collect();
             all.into_iter().map(|t| t.join().unwrap()).sum()
         });
         assert_eq!(MADE.load(SeqCst), worked);
@@ -216,9 +216,9 @@ mod tests {
             [&BEGUN, &GO_ON].into_iter().for_each(|b| b.store(false, SeqCst));
             let before = counted(data, WORKS);
             std::thread::scope(|s| {
-                let first = s.spawn(move || ask(car, shape));
+                let first = s.spawn(move || { as_a_thread_of_the_game(); ask(car, shape) });
                 while !BEGUN.load(SeqCst) { std::thread::yield_now() }
-                let all: Vec<_> = (0..3).map(|_| s.spawn(move || { let made = ask(car, shape); (made, HALF.load(SeqCst)) })).collect();
+                let all: Vec<_> = (0..3).map(|_| s.spawn(move || { as_a_thread_of_the_game(); let made = ask(car, shape); (made, HALF.load(SeqCst)) })).collect();
                 let began = Instant::now();
                 while counted(data, WORKS) < before + 3 && began.elapsed() < Duration::from_secs(1) { std::thread::yield_now() }
                 let there = counted(data, WORKS) == before + 3;
@@ -282,9 +282,9 @@ mod tests {
         let shape = at(&shape);
         LOST_ONE.store(lost + 0x70, SeqCst);
         std::thread::scope(|s| {
-            let first = s.spawn(move || ask(lost, shape));
+            let first = s.spawn(move || { as_a_thread_of_the_game(); ask(lost, shape) });
             while !BEGUN.load(SeqCst) { std::thread::yield_now() }
-            let all: Vec<_> = (0..6).map(|_| s.spawn(move || (0..40).map(|_| ask(other, shape)).sum::<u32>())).collect();
+            let all: Vec<_> = (0..6).map(|_| s.spawn(move || { as_a_thread_of_the_game(); (0..40).map(|_| ask(other, shape)).sum::<u32>() })).collect();
             assert!(all.into_iter().map(|t| t.join().unwrap()).sum::<u32>() > 0);
             GO_ON.store(true, SeqCst);
             first.join().unwrap();
@@ -305,7 +305,7 @@ mod tests {
         let (car, shape) = (thing(&[]), thing(&[]));
         let (car, shape) = (at(&car), at(&shape));
         std::thread::scope(|s| {
-            let first = s.spawn(move || ask(car, shape));
+            let first = s.spawn(move || { as_a_thread_of_the_game(); ask(car, shape) });
             while !BEGUN.load(SeqCst) { std::thread::yield_now() }
             let began = Instant::now();
             // Not before it is known for lost: what is there until then is half made.
