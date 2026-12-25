@@ -286,3 +286,21 @@ fn a_seat_somebody_else_took_isnt_fought_over() {
     assert_eq!(game::in_seat(car, 0), Some(me));
     assert!(g.riders.made().count() == 1 && odd().is_empty(), "{:?}", odd());
 }
+
+#[test]
+fn nobody_sits_down_beside_a_player_who_is_getting_in() {
+    let _game = pretend::start();
+    let mut g = Two::new();
+    while g.copy().is_none() {
+        g.go(33.0);
+    }
+    let car = g.copy().unwrap();
+    for _ in 0..200 {
+        *IN_USE.lock().unwrap() = Some((car, std::time::Instant::now()));
+        g.go(33.0);
+        assert!(g.there().iter().all(Option::is_none));
+    }
+    *IN_USE.lock().unwrap() = None;
+    g.go(12_000.0);
+    assert!(g.there()[0].is_some() && g.there()[2].is_some() && odd().is_empty(), "{:?}", odd());
+}

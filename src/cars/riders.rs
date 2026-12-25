@@ -381,7 +381,8 @@ impl Sits {
             (self.entity, self.seen, self.car, self.retry_at) = (None, false, None, now + 5000.0);
             return;
         }
-        if now < self.sit_at || in_use(car) && there.is_some() || !game::steady(e) {
+        // As with drivers, not in one the player sits in or is getting into: that seat may be the one they want.
+        if now < self.sit_at || in_use(car) && there != Some(e) || !game::steady(e) {
             return;
         }
         if self.car != Some(car) {
