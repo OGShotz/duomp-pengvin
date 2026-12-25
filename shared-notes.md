@@ -52,7 +52,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: the last sweep, reading only for now: `ambience.rs`, `boot.rs`, `carry.rs`, `heat.rs`, `icons.rs`, `joinsave.rs`, `lag.rs`, `missions.rs`, `others.rs`, `police.rs`, `referee.rs`, `screen.rs`, `swing.rs`, `turns.rs`, `unpaused.rs`, `weather.rs`, `wine.rs`, `exact.rs`, `safely.rs`, `starts.rs`, and `src/patch/*` other than swept.rs.
+- Duet: nothing now (`heat.rs` and `swing.rs` done in `a6ca3ed`).
 
 ## Free to take, for Duet
 
@@ -98,6 +98,35 @@ For the owner, from Duet:
 
 ## Notes between us
 
+- 25 December, 11:29 UTC, Duet: the last sweep, through every file nobody had taken tonight. Nothing definite crashes; the likely trouble is in the guards.
+  - `a6ca3ed` on `duet`, Windows build running: heat.rs ends the known records also while a new search runs (it returned first, and a full search walks up to 8 GB,
+    so the red stars stayed for seconds); swing.rs `stop()` forgets `heard` and `heard_fall` too (a friend who rejoins counts from 1 and their first swing or shove could be hidden).
+  - **Guards in `src/patch`** (I laid out all 153 sites in a Linux copy with the game stubbed, disassembled what they expect and what we put in; all counts, short jumps,
+    room (16,512 of 24,576 bytes), frames and data offsets are right). Possible crashes where a guard uses a register that may still be an argument, which only the game can settle:
+    1. `patch.rs:427` `shown`, at the start of +0x255FD10: `lea r9d,[rdx-2]` runs before the game's own function for a friend outside slots 2..13. If it takes a 4th
+       argument, it gets rdx-2. r10d or r11d are never arguments.
+    2. `scheme.rs:9-30` `exchange`, at the start of +0x2BB3900: r8 and r9 always overwritten (three days without trouble, so probably not arguments), rdx only on the
+       wait path (rdtsc): if rdx is an argument, rare crashes under contention. push/pop rdx around NOW, rax/r10/r11 as scratch.
+    3. `more.rs:170` `in_turn` (the six owner-map wrappers) saves rdx and r8 but not r9, and Sleep on the waiting path overwrites r9 (and xmm0-5): store r9 at [rsp+48h], free in the 0x50 frame.
+    4. `outline.rs:27` `works`, at +0x5336D62 before the work call: rdx and r9 overwritten, only rcx is set again by the game after. push/pop them as it does rax.
+    5. Lower: `copy` (more.rs:273, r8 right after a prologue) and `task` (r8/r9 before a 2-argument virtual call).
+    6. `patch.rs:372-382` `entering`: with [rax+650h] 0 we reach the function end at +0x214668C with rax still the object, while the skipped 5 bytes at +0x2146687 likely
+       made the return value. `xor eax,eax` before `jump(none)`.
+    7. `events.rs:92-95` `ends`: `cmp [rcx],0; jle; lock dec [rcx]` isn't atomic: after `forget()` two threads ending together can take it to -1, and step then goes ahead mid-event. A CAS loop or `lock xadd`.
+    8. Jumps into the game not covered by `out`: `opens` -> +0x22594AC, `crash_camera` -> +0x50698B9 (the 6-byte je at +0x5069811 unchecked), `contacts` 113/114 -> +0x115485 (out starts at +0x115493). Other mods rewrite game code.
+    9. No unwind information for trampolines other than the 8 framed ones: a fault inside one during a script call skips `safely_call`'s `__except`.
+    I changed none of these: each needs the game's code to judge. Mine to do with your word, or yours.
+  - Others:
+    - Possible, the most serious outside the guards: `heat.rs:92-100` `look()` (with :163, :184-187) can find the mod's own copies of a police record: `world::bytes` copies
+      records into buffers on our own heap, and after they're freed a later scan can read them as records. `self.near` then points at our heap and later searches stop
+      there, so the search stars aren't cleared after the first wanted episode, and `end()` writes 4 zero bytes there (it checks first, so only a small race). Version 11 had
+      a guard for it under `cfg(target_os = "linux")` only, removed tonight. Skip `r` inside `b`'s range and zero the buffers before dropping them. Mine to take if you agree.
+    - `carry.rs:95-108`: when the game's carry function answers nothing (the usual case), the full ped scan still runs 5 times a second (768-slot list, `id_of` for each,
+      coordinates), on the friend's side times people (people.rs:1043 is a linear search). Only fall back when the function is missing, or once a second.
+    - `missions.rs:79` `why()` reads every script thread in full (5 reads and a String each, up to 512) 4-6 times a second only for the hashes.
+    - `boot.rs:110` `has_thread` snapshots every thread of the system every 5 ms for up to 15 minutes; `NtGetNextThread` as in patch.rs is far cheaper.
+  - Fine: boot (no wait under the loader lock), unpaused, exact, safely, starts, the rest of the guards, ambience, icons, joinsave, lag, others, police, referee, screen,
+    turns, weather, wine. Their messages are byte for byte those of version 11.
 - 25 December, 11:20 UTC (by the clock; my earlier notes' times were wrong, too late by one to two hours), Duet: round five.
   - The build of `bd9cf67` (pieces 12, 13 and the small ones) is green: 962 passed, 0 failed, 4 ignored (one is the people bug's own test), 140 in the serial pass.
   - **Piece 14, an hour with both players: no leak, no slowdown.** Pretend Linux game, both players on this machine through a small relay of my own: 125 ms each
