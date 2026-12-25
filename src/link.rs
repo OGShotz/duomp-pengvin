@@ -429,7 +429,30 @@ fn route(conn: &Connection, shared: &Shared) {
     let mut s = shared.status.lock().unwrap_or_else(PoisonError::into_inner);
     let route = path.as_ref().map_or("", |p| if p.is_ip() { "direct" } else { "through a relay" });
     if route != s.route { (shared.log)(&format!("link: route {route}")); s.route = route; }
-    s.ping_ms = path.map(|p| p.rtt().as_millis() as u32);
+    s.ping_ms = path.as_ref().map(|p| p.rtt().as_millis() as u32);
+    let Some(p) = path else { return };
+    let (n, ping) = (p.stats(), p.rtt().as_millis() as u32);
+    let line = WENT.lock().unwrap_or_else(PoisonError::into_inner).look(ping, [n.sent_packets, n.lost_packets, n.udp_tx.bytes, n.udp_rx.datagrams, n.udp_rx.bytes]);
+    drop(s);
+    if let Some(line) = line { (shared.log)(&line) }
+}
+
+/// What went over the line since the last time, for the log. The counters belong to a path, and begin anew with another.
+struct Went { looks: u32, least: u32, most: u32, was: [u64; 5] }
+static WENT: Mutex<Went> = Mutex::new(Went { looks: 0, least: u32::MAX, most: 0, was: [0; 5] });
+
+impl Went {
+    const EACH: u32 = 5;
+    /// Asked once a second. `is`: packets out, lost of them, bytes out, packets in, bytes in.
+    fn look(&mut self, ping: u32, is: [u64; 5]) -> Option<String> {
+        (self.looks, self.least, self.most) = (self.looks + 1, self.least.min(ping), self.most.max(ping));
+        if self.looks < Self::EACH { return None }
+        let [out, lost, sent, came, got] = std::array::from_fn(|i| is[i].checked_sub(self.was[i]).unwrap_or(is[i]));
+        let line = format!("line: ping {} to {} ms, out {out} packets, {lost} lost ({:.1}%), {} KB a second, in {came} packets, {} KB a second",
+            self.least, self.most, lost as f64 * 100.0 / out.max(1) as f64, sent / 1024 / u64::from(Self::EACH), got / 1024 / u64::from(Self::EACH));
+        *self = Went { looks: 0, least: u32::MAX, most: 0, was: is };
+        Some(line)
+    }
 }
 
 fn one_way(conn: &Connection) -> Option<f32> {
@@ -1277,6 +1300,19 @@ mod tests {
         let (again, old) = l.take_at(1, at(130)).expect("their place");
         assert_eq!((again.id, old, l.primary()), (1, None, Some(1)));
         assert!(l.seats().len() == MOST_PLAYERS && seats[1..].iter().all(|s| l.holds(*s)));
+    }
+
+    #[test]
+    fn the_log_says_every_five_seconds_what_went_over_the_line() {
+        let mut w = Went { looks: 0, least: u32::MAX, most: 0, was: [0; 5] };
+        let lines: Vec<_> = (1..=10u64).filter_map(|s| w.look(200 + s as u32, [s * 100, s * 2, s * 10_240, s * 60, s * 5120])).collect();
+        assert_eq!(lines, [
+            "line: ping 201 to 205 ms, out 500 packets, 10 lost (2.0%), 10 KB a second, in 300 packets, 5 KB a second",
+            "line: ping 206 to 210 ms, out 500 packets, 10 lost (2.0%), 10 KB a second, in 300 packets, 5 KB a second",
+        ]);
+        // Another path counts from the beginning.
+        let new = (1..=5u64).filter_map(|s| w.look(40, [s * 10, 0, 0, s, 0])).last().unwrap();
+        assert!(new.contains("out 50 packets, 0 lost (0.0%)") && new.contains("in 5 packets"), "{new}");
     }
 
     /// Shows a bug: the host presses Kick on a friend in the menu just as that friend's game joined again (a broken line,

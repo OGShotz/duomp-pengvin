@@ -88,6 +88,7 @@ pub enum Act {
     Debug,
     Look,
     AutoUpdate,
+    Log,
     NewCode,
     Kick(crate::link::Seat),
 }
@@ -153,6 +154,7 @@ pub struct Facts {
     pub save_choice: bool,
     pub look: u8,
     pub auto_update: Option<bool>,
+    pub log: bool,
     pub others: Vec<(crate::link::Seat, String)>,
     pub asked: Option<Act>,
 }
@@ -288,6 +290,7 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
     if let Some(update) = s.auto_update {
         v.push((Act::AutoUpdate, format!("Update by itself when the game starts: {}", on(update))));
     }
+    v.push((Act::Log, format!("Write down what happens, to find mistakes: {}", on(s.log))));
     let dev = cfg!(feature = "dev");
     if dev && !s.online {
         v.push((Act::Test, format!("Test friend (copies you): {}", on(s.test))));
@@ -585,7 +588,7 @@ pub(crate) mod tests {
         m.key(F6, &list);
         assert_eq!(m.key(ENTER, &list), Some(Act::Create));
         m.key(UP, &list);
-        assert_eq!(m.key(ENTER, &list), Some(if cfg!(feature = "dev") { Act::Debug } else { Act::Paint }));
+        assert_eq!(m.key(ENTER, &list), Some(if cfg!(feature = "dev") { Act::Debug } else { Act::Log }));
         assert_eq!(m.key(ENTER, &list[..2]), Some(Act::Join));
         m.key(F6, &list);
         assert!(!m.open);

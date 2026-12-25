@@ -77,6 +77,8 @@ struct Settings {
     flinch: bool,
     share_scenes: bool,
     auto_update: bool,
+    /// Whether what happens is written down, see diary.rs. From the next start on.
+    log: bool,
     free_roam: bool,
     guards: bool,
     share_doors: bool,
@@ -152,6 +154,7 @@ impl Settings {
             flinch: on("flinch", true),
             share_scenes: on("share_scenes", false),
             auto_update: on("auto_update", true),
+            log: on("write_log", true),
             free_roam: on("free_roam", true),
             guards: on("crash_guards", true),
             share_doors: on("doors_shared", true),
@@ -199,7 +202,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("write_log", self.log), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
@@ -388,10 +391,20 @@ impl Leap {
 /// So long after a friend was last in the game, their character is taken away.
 const GONE_MS: f64 = 30_000.0;
 
+/// Since the last line about the friends in the log: pictures drawn till then, and the longest time without a message.
+#[derive(Default)]
+struct Since {
+    at: f64,
+    frames: u64,
+    silence: f64,
+}
+
 struct App {
     dir: PathBuf,
     /// Since when no friend is in the game any more, while their character is still there.
     gone_since: Option<f64>,
+    sum_up: bool,
+    since: Since,
     start: Instant,
     log: Log,
     menu: Menu,
@@ -559,8 +572,9 @@ struct App {
 impl App {
     fn new(dir: PathBuf) -> App {
         let start = Instant::now();
+        let mut set = Settings::load(&dir);
         #[cfg(not(feature = "dev"))]
-        let log: Log = Arc::new(|_| {});
+        let log: Log = if set.log { crate::diary::open(&dir) } else { Arc::new(|_| {}) };
         #[cfg(feature = "dev")]
         let log: Log = {
             use std::io::Write;
@@ -571,7 +585,6 @@ impl App {
                 }
             })
         };
-        let mut set = Settings::load(&dir);
         let [poses_tried, icons_tried] = ["poses", "icons"].map(|what| crate::pose::Trial::new(&dir, what));
         // What is written into the scripts' memory shows only as that is swept, some minutes later.
         let hands_tried = crate::pose::Trial::new(&dir, "hands").for_ms(300_000.0);
@@ -594,7 +607,7 @@ impl App {
             saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("Off after the game ended twice: {w}"))), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
-            dir, gone_since: None, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
+            dir, gone_since: None, sum_up: false, since: Since::default(), start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
             exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
@@ -714,6 +727,7 @@ impl App {
             pvp: self.set.pvp,
             look: self.set.look,
             auto_update: self.can_update.then_some(self.set.auto_update),
+            log: self.set.log,
             others: if self.hosting { status.players.iter().filter(|s| s.id != HOST_ID).map(|s| (*s, self.name_at(*s))).collect() } else { Vec::new() },
             asked: self.asked.filter(|a| self.now() - a.1 < 5000.0).map(|a| a.0),
             pvp_on: self.vitals.pvp_on(),
@@ -1070,6 +1084,7 @@ impl App {
             Act::ShareWeather => self.set.share_weather ^= true,
             Act::Pvp => self.set.pvp ^= true,
             Act::AutoUpdate => self.set.auto_update ^= true,
+            Act::Log => self.set.log ^= true,
             Act::Look => {
                 self.set.look = (self.set.look + 1) % crate::menu::LOOKS.len() as u8;
                 game::note(&format!("look for the friend: {}", crate::menu::LOOKS[usize::from(self.set.look)].0));
@@ -2459,10 +2474,17 @@ impl App {
         if let Some(l) = loading.filter(|_| !self.loading_hidden) {
             draw_loading(&l);
         }
+        if self.track.latest().is_some() {
+            self.since.silence = self.since.silence.max(now - self.heard_at);
+        }
         if now > self.report_at && (self.link.is_some() || self.test) {
+            if self.set.log {
+                let line = self.friends_line(&status, now);
+                (self.log)(&line);
+            }
             self.report_at = now + if cfg!(feature = "dev") { 2000.0 } else { 5000.0 };
-            // There is no log in the version for players, and it is long to put together.
-            if cfg!(feature = "dev") { (self.log)(&self.debug_lines(&status).join(" | ")) }
+            // It is long to put together: in the version for players only now and then, see `spent::next`.
+            if cfg!(feature = "dev") || std::mem::take(&mut self.sum_up) { self.debug_lines(&status).iter().for_each(|l| (self.log)(l)) }
             spent::told();
             #[cfg(feature = "dev")]
             if let Some(me) = me {
@@ -3563,6 +3585,22 @@ impl App {
         }
     }
 
+    /// How well the friends are shown, every few seconds: what is off in metres is the mean and the worst of the last five.
+    fn friends_line(&mut self, s: &Status, now: f64) -> String {
+        let frames = FRAMES.load(Relaxed) as u64;
+        let was = std::mem::replace(&mut self.since, Since { at: now, frames, silence: 0.0 });
+        let rate = (frames.saturating_sub(was.frames)) as f64 * 1000.0 / (now - was.at).max(1.0);
+        let g = |i: usize| self.gaps[i].line();
+        let (made, known) = self.fleet.count();
+        let (walkers, heard) = self.walkers.count();
+        let friend = self.track.latest().map_or("no friend yet".into(), |f| {
+            let far = self.last.map_or(0.0, |(_, p)| distance(p, f.pos));
+            format!("friend {far:.0} m away, no message for {:.0} ms at most, shown {:.0} ms late and {:.0} ahead, refused {}, {}", was.silence, self.track.delay(), self.track.lead(), self.track.rejected, self.body.doing)
+        });
+        format!("sync: {rate:.0} pictures a second, ping {}, {friend}; metres off: walking {} standing {} their car {} traffic {} parked {} people {}; cars {made} of {known}, people {walkers} of {heard}",
+            s.ping_ms.map_or("-".into(), |p| p.to_string()), g(0), g(1), g(2), g(3), g(4), g(5))
+    }
+
     fn debug_lines(&self, s: &Status) -> Vec<String> {
         let now = self.now();
         let link = if self.link.is_none() { "off" } else if s.connected { "connected" } else { "waiting" };
@@ -3862,6 +3900,7 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
         if game::new_frame() {
             if let Some(line) = spent::next() {
                 (a.log)(&line);
+                a.sum_up = true;
             }
             FRAMES.fetch_add(1, Relaxed);
             a.tick();

@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+mod diary;
 pub mod handover;
 pub mod joinsave;
 pub mod lag;
