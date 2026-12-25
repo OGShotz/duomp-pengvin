@@ -91,6 +91,7 @@ struct Settings {
     make_up_ping: bool,
     pedals: bool,
     poses: bool,
+    map_icons: bool,
     pvp: bool,
     allow_bring: bool,
     debug: bool,
@@ -145,6 +146,7 @@ impl Settings {
             make_up_ping: on("make_up_ping", true),
             pedals: on("share_pedals", true),
             poses: on("share_poses", true),
+            map_icons: on("map_icons", true),
             pvp: on("pvp", false),
             allow_bring: always("allow_bring", true),
             debug: cfg!(feature = "dev") && on("debug", false),
@@ -167,7 +169,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = fs::write(dir.join("online.ini"), text);
@@ -228,6 +230,8 @@ struct App {
     voice: crate::voice::Voice,
     poses: crate::pose::Poses,
     poses_tried: crate::pose::Trial,
+    icons: crate::icons::Icons,
+    icons_tried: crate::pose::Trial,
     was_dead: bool,
     set: Settings,
     link: Option<Link>,
@@ -307,7 +311,6 @@ struct App {
     doors: crate::doors::Doors,
     chosen: Chosen,
     driving: bool,
-    blip: bool,
     reader: Reader,
     emotes: Emotes,
     feed: Feed,
@@ -390,12 +393,18 @@ impl App {
             })
         };
         let mut set = Settings::load(&dir);
-        let poses_tried = crate::pose::Trial::new(&dir);
-        let poses_off = set.poses && poses_tried.failed();
-        if poses_off {
-            set.poses = false;
+        let [poses_tried, icons_tried] = ["poses", "icons"].map(|what| crate::pose::Trial::new(&dir, what));
+        let off = [set.poses && poses_tried.failed(), set.map_icons && icons_tried.failed()];
+        (set.poses, set.map_icons) = (set.poses && !off[0], set.map_icons && !off[1]);
+        if off != [false; 2] {
             set.save(&dir);
         }
+        let went_off = match off {
+            [false, false] => None,
+            [true, false] => Some("body movements"),
+            [false, true] => Some("friends on the map"),
+            _ => Some("body movements and friends on the map"),
+        };
         let share_outfits = set.outfits;
         looks::ON.store(set.same_clothes, Relaxed);
         presets::ON.store(set.same_cars, Relaxed);
@@ -405,16 +414,16 @@ impl App {
         App {
             last_code, dead: [false; 2],
             update_said: None, update_at: 0.0, can_update: crate::update::can(&dir), asked: None, code_was: None,
-            saves_said: saves::result(&dir).or_else(|| poses_off.then(|| "The game ended twice soon after body movements were first shown, so they are off now. The menu switches them on again".into())), saves_planned: saves::planned(&dir),
+            saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("The game ended twice soon after {w} came, so that is off now. The menu switches it on again"))), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
-            dir, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, was_dead: false,
+            dir, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
             exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
             cops: (people::Sender::default().police(), cars::Sender::default().police()),
             cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, check: None,
-            ambience: Ambience::default(), arms: Default::default(), signals: Signals::default(), doors: Default::default(), chosen: Chosen::default(), driving: false, blip: false, reader, emotes: Emotes::default(), feed: Feed::default(), paint: Paint::default(), cant_told: Default::default(), outfits: Default::default(), share_outfits, gaps: Default::default(), gaps_at: 0.0, vitals: Vitals::default(), damage: Damage::default(), weather: Weather::default(), map: Map::default(), race: Default::default(), was_me: None, called: false, called_by: None, maybe_another: None, joined: None,
+            ambience: Ambience::default(), arms: Default::default(), signals: Signals::default(), doors: Default::default(), chosen: Chosen::default(), driving: false, reader, emotes: Emotes::default(), feed: Feed::default(), paint: Paint::default(), cant_told: Default::default(), outfits: Default::default(), share_outfits, gaps: Default::default(), gaps_at: 0.0, vitals: Vitals::default(), damage: Damage::default(), weather: Weather::default(), map: Map::default(), race: Default::default(), was_me: None, called: false, called_by: None, maybe_another: None, joined: None,
             load: Default::default(),
             things: Default::default(),
             #[cfg(feature = "dev")]
@@ -487,6 +496,7 @@ impl App {
             voice: self.set.voice.mode.label(self.set.voice.key),
             voice_far: self.set.voice.far,
             poses: self.set.poses,
+            map_icons: self.set.map_icons,
             emote: self.emotes.label(),
             share_time: self.set.share_time,
             share_traffic: self.set.share_traffic,
@@ -503,7 +513,6 @@ impl App {
             stars_alone: self.friend_here() && self.track.latest().is_some_and(|f| f.flags & state::OWN_STARS != 0),
             keys: self.set.keys,
             free_roam: self.set.free_roam,
-            blip: self.blip,
             lamps: self.driving.then(|| {
                 let lights = match self.chosen.lights {
                     Lights::Auto => "automatic",
@@ -749,6 +758,7 @@ impl App {
             Act::Names => self.set.names = self.set.names.next(),
             Act::Voice => self.set.voice.mode = self.set.voice.mode.next(),
             Act::VoiceFar => self.set.voice.far ^= true,
+            Act::MapIcons => self.set.map_icons ^= true,
             Act::Poses => self.set.poses ^= true,
             Act::ShareTime => self.set.share_time ^= true,
             Act::ShareTraffic => {
@@ -848,7 +858,6 @@ impl App {
             }
             Act::SharePeople => self.set.share_people ^= true,
             Act::PeopleActs => self.set.people_acts ^= true,
-            Act::Blip => self.blip ^= true,
             Act::CarCheck => {
                 let near = me.and_then(|me| {
                     let here = game::position(me);
@@ -2145,10 +2154,7 @@ impl App {
         self.greet(now);
         self.greet_mates(now);
         if me.is_some() {
-            let at = self.track.at(now).filter(|_| self.blip && self.test && self.friend_here()).map(|f| f.pos);
-            let ready = self.body.shown() && !self.body.busy() && !self.fleet.busy();
-            self.map.blip(now, at, ready);
-            self.others.blips(now, self.blip && self.test, ready && !self.others.busy());
+            self.show_on_map(now, &status);
         }
         self.chat.hold_controls(now);
         self.draw(&status);
@@ -2611,6 +2617,16 @@ impl App {
             game::text("Talking", 0.501, 0.9415, 0.32, 0x0000_00C0, Align::Centre);
             game::text("Talking", 0.5, 0.94, 0.32, 0x6FD0_6FFF, Align::Centre);
         }
+    }
+
+    fn show_on_map(&mut self, now: f64, status: &Status) {
+        let mut all = Vec::new();
+        if self.set.map_icons && (status.connected || self.test) {
+            let friend = self.partner.or(self.test.then_some(HOST_ID)).zip(self.track.now(now).filter(|_| self.friend_here()));
+            all = friend.into_iter().chain(self.mates_shown(now)).chain(self.others.shown_as(now)).map(|(id, f)| crate::icons::Friend { id, at: f.pos, name: f.name }).collect();
+        }
+        self.icons.run(now, &all, crate::unpaused::page_up());
+        self.icons_tried.watch(now, self.icons.since());
     }
 
     /// The bodies as they are drawn, both ways; see [`crate::pose`].
@@ -3099,6 +3115,7 @@ impl App {
         v.push(format!("police: my stars {}, theirs {}  sent on foot {} cars {}  theirs shown on foot {cw} of {ch}, cars {}  accomplice/together {}  shared {}", self.stars.0, self.their_stars, self.cops.0.sent, self.cops.1.sent, self.cop_fleet.here().len(), self.wanted.made, self.set.share_stars && !self.set.no_police));
         v.extend(self.ambience.status(now));
         v.push(self.poses.line());
+        v.push(self.icons.line());
         v.extend([self.arms.line(), self.paint.line(), self.signals.status(), self.doors.status(), self.damage.status(now), self.vitals.status(), self.weather.status(), self.map.status()]);
         let g = |i: usize| self.gaps[i].line();
         let here = game::player().map_or([0.0; 3], game::position);

@@ -5,7 +5,6 @@ use crate::cars::Bin;
 use crate::emotes;
 use crate::game::{self, Entity};
 use crate::link::{Id, Seat};
-use crate::map::Map;
 use crate::motion::Track;
 use crate::moves::{Feed, Moves};
 use crate::state::{self, Message, State};
@@ -16,7 +15,6 @@ pub struct Other {
     track: Track,
     feed: Feed,
     body: Body,
-    map: Map,
     pub name: Option<String>,
     heard_at: f64,
     again: Again,
@@ -187,13 +185,6 @@ impl Others {
     }
     pub fn shown_as(&self, now: f64) -> Vec<(Id, State)> {
         self.players.iter().filter(|(_, o)| now - o.heard_at < 4000.0).filter_map(|(id, o)| Some((*id, o.track.now(now)?))).collect()
-    }
-
-    pub fn blips(&mut self, now: f64, on: bool, ready: bool) {
-        for o in self.players.values_mut() {
-            let at = o.track.at(now).filter(|_| on && now - o.heard_at < 4000.0).map(|f| f.pos);
-            o.map.blip(now, at, ready);
-        }
     }
 
     pub fn line(&self) -> String {

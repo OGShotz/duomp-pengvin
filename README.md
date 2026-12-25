@@ -97,6 +97,7 @@ backed up first, and **Put my own saves back** in F6 brings them back. Rather st
 - New, only tried with pretend players so far: the time messages take between you is made up for, so friends and their cars are shown where they are now and not where they were. `make_up_ping=0` in `mods\duomp\online.ini` turns it off for you
 - New too, and only tested by the mod's own tests so far, not in the game:
   - A friend's body moves the way it does on their screen, not only the closest animation here. **Friends move their whole body** in F6 or `share_poses=0` turns it off. If the game ends twice soon after it was first used, it turns itself off
+  - Friends have an icon with their name on the minimap and the map, however far off they are. **Friends on the map** in F6 or `map_icons=0` turns it off
   - Their car gets the real steering, gas and brake (`share_pedals=0` turns it off)
   - Walking and name tags are smoother on an uneven connection, and names of friends within 60 m are hidden behind walls
   - Voice chat. `voice_key=N`, `voice_volume=100` and `voice_far=1` (heard everywhere) in `online.ini`

@@ -631,10 +631,11 @@ impl Poses {
 
 /// Twice in a row the game ended soon after the first body was shown: then they are switched off. Kept in a small file
 /// that is there only for the first minutes.
+/// The same for the icons on the map.
 pub struct Trial(std::path::PathBuf, bool);
 impl Trial {
     const LONG_MS: f64 = 120_000.0;
-    pub fn new(dir: &std::path::Path) -> Trial { Trial(dir.join("poses-tried.txt"), false) }
+    pub fn new(dir: &std::path::Path, what: &str) -> Trial { Trial(dir.join(format!("{what}-tried.txt")), false) }
     fn times(&self) -> u32 { std::fs::read_to_string(&self.0).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0) }
     /// At the start: whether they went wrong twice. It is forgotten then, so they can be switched on again.
     pub fn failed(&self) -> bool {
@@ -811,7 +812,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("duomp-poses-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ends = |good: bool| {
-            let mut t = Trial::new(&dir);
+            let mut t = Trial::new(&dir, "poses");
             let failed = t.failed();
             t.watch(1000.0, None);
             t.watch(2000.0, Some(2000.0));

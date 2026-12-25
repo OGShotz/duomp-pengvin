@@ -68,7 +68,7 @@ pub enum Act {
     NewestSave,
     JoinSave,
     CarCheck,
-    Blip,
+    MapIcons,
     ShareWeather,
     Pvp,
     Race,
@@ -119,7 +119,7 @@ pub struct Facts {
     pub stars_alone: bool,
     pub keys: bool,
     pub free_roam: bool,
-    pub blip: bool,
+    pub map_icons: bool,
     pub share_weather: bool,
     pub pvp: bool,
     pub pvp_on: bool,
@@ -231,6 +231,7 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
     v.push((Act::Names, format!("Names and health bars: {}", Names::ALL[s.names as usize].2)));
     v.push((Act::Voice, format!("Voice chat: {}", s.voice)));
     v.push((Act::VoiceFar, format!("Voices are heard: {}", if s.voice_far { "Everywhere" } else { "Nearby" })));
+    v.push((Act::MapIcons, format!("Friends on the map: {}", on(s.map_icons))));
     v.push((Act::Poses, format!("Friends move their whole body: {}", on(s.poses))));
     v.push((Act::Look, format!("My friend sees me as: {}", LOOKS[usize::from(s.look) % LOOKS.len()].0)));
     if let Some((lights, blinkers)) = s.lamps {
@@ -266,7 +267,6 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
     }
     if dev && s.debug && !s.online {
         if s.test {
-            v.push((Act::Blip, format!("Map blip test, may freeze the game: {}", on(s.blip))));
         }
         v.push((Act::CarCheck, "Car check: save your game first".into()));
     }
@@ -424,7 +424,7 @@ mod tests {
         }
         assert!(list.contains(&Act::Pvp) && list.contains(&Act::Police));
         let alone = acts(&Facts { debug: true, test: true, ..Facts::default() });
-        assert!([Act::Test, Act::Debug, Act::Blip, Act::CarCheck].iter().all(|a| alone.contains(a) == cfg!(feature = "dev")));
+        assert!([Act::Test, Act::Debug, Act::CarCheck].iter().all(|a| alone.contains(a) == cfg!(feature = "dev")));
     }
 
     fn acts(s: &Facts) -> Vec<Act> {

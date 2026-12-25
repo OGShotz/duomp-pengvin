@@ -109,6 +109,8 @@ mod voice;
 #[cfg(windows)]
 mod pose;
 #[cfg(windows)]
+mod icons;
+#[cfg(windows)]
 mod spent;
 #[cfg(windows)]
 mod turns;
