@@ -482,6 +482,21 @@ pub fn drive(e: Entity, pos: [f32; 3], rot: [f32; 3], vel: [f32; 3]) {
     }
 }
 
+/// Puts a vehicle that nobody of this game sits in any more somewhere else at once. False: not yet.
+pub fn send(e: Entity, pos: [f32; 3], rot: [f32; 3]) -> bool {
+    let here = places::position(e);
+    if distance(here, pos) < 5.0 {
+        return true;
+    }
+    if !may_put(e, here, pos, STANDING) {
+        return false;
+    }
+    game::place(e, pos);
+    orient(e, rot, true);
+    game::push(e, [0.0; 3]);
+    true
+}
+
 /// How far the wheels are turned, from full left (1) to full right (-1), for a car turning at `rate`
 /// radians a second and going `ahead` metres a second (negative in reverse): as far as that turn needs
 /// with about 2.7 m between the axles, of the 0.758 radians FasterMP measured as the most.
@@ -2301,6 +2316,22 @@ mod tests {
         assert!(left_alone(0.05, e));
         crate::paint::hold_back(e, crate::paint::LANDING, 0.0);
         assert!(!left_alone(0.05, e));
+    }
+
+    #[test]
+    fn an_empty_car_is_sent_after_a_friend_once_there_is_room() {
+        use crate::game::pretend::{self, Thing};
+        let _game = pretend::start();
+        let car = |x: f32| Thing { pos: [x, 0.0, 0.0], car: true, model: 5, ..Thing::default() };
+        let (e, there) = (pretend::add(car(3.0)), pretend::add(car(900.5)));
+        let mut goes = |ms: usize| (0..ms / 16).any(|_| {
+            pretend::step(16.0);
+            send(e, [900.0, 0.0, 0.0], [0.0; 3])
+        });
+        assert!(!goes(2000), "another one stands there");
+        pretend::remove(there);
+        assert!(goes(2000));
+        assert!(distance(pretend::with(|w| w.all[&e].pos), [900.0, 0.0, 0.0]) < 1.0);
     }
 
     #[test]
