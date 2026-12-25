@@ -268,6 +268,8 @@ struct Leap {
     with: Option<(Entity, f64, Option<f64>)>,
     out: Option<Out>,
     barred: f64,
+    /// The vehicle the player didn't get out of when they should have, and how often.
+    kept_in: Option<(Entity, u8)>,
     /// The player's own vehicle that the friend was taken away in: it is fetched to them, empty, until then.
     fetch: Option<(Entity, f64)>,
 }
@@ -275,6 +277,8 @@ struct Leap {
 /// So far from where their game has them, they are elsewhere.
 const WITH_THEM: f32 = 60.0;
 const LEAPT: f32 = 75.0;
+/// So often the player is taken out of one to go after a friend. If they are still in it then, it is left to them.
+const OUTS: u8 = 2;
 
 /// The player is being taken out of the vehicle, to go after the friend.
 #[derive(Clone, Copy)]
@@ -298,6 +302,21 @@ enum Moved {
 }
 
 impl Leap {
+    /// The player isn't out of `car` after all, or in another one, or the friend came back. One they couldn't get out
+    /// of is still known to be far from its friend, or it would be pushed across the map to them.
+    fn gave_up(&mut self, now: f64, car: Entity, still_in: bool) {
+        if still_in {
+            let before = self.kept_in.filter(|k| k.0 == car).map_or(0, |k| k.1);
+            (self.out, self.kept_in, self.barred) = (None, Some((car, before + 1)), now + 3000.0);
+        } else {
+            *self = Leap { barred: now + 10_000.0, ..Leap::default() };
+        }
+    }
+
+    fn holds(&self, car: Entity) -> bool {
+        self.kept_in.is_some_and(|k| k.0 == car && k.1 >= OUTS)
+    }
+
     /// Whether one of them went where nobody could have driven, or the vehicle stays behind although it was put after
     /// them. `here`: the vehicle, `there`: where the friend has it, `drives`: whether the player here does.
     fn look(&mut self, now: f64, car: Entity, here: [f32; 3], there: [f32; 3], speed: f32, drives: bool) -> Moved {
@@ -309,7 +328,7 @@ impl Leap {
             (self.jumped, self.own, self.fast) = (false, None, 0.0);
         }
         if near {
-            (self.jumped, self.own, self.fast) = (false, None, 0.0);
+            (self.jumped, self.own, self.fast, self.kept_in) = (false, None, 0.0, None);
         }
         self.fast = self.fast.max(speed);
         let with = self.with.filter(|w| w.0 == car);
@@ -765,7 +784,7 @@ impl App {
             self.safe_again();
             self.trip = None;
         }
-        (self.track, self.heard_at, self.summoned) = (Track::default(), f64::MIN, None);
+        (self.track, self.heard_at, self.summoned, self.leap) = (Track::default(), f64::MIN, None, Leap::default());
         self.outfits = Default::default();
         self.arms.stop();
         self.marks = Default::default();
@@ -3259,7 +3278,13 @@ impl App {
             Moved::Theirs if !travel::somewhere(f.pos) => return off > LEAPT,
             Moved::Theirs => {}
         }
-        if game::teleport_off() || self.race.placing() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
+        // Nobody can go after them: the friend's copy is made anew where they are, and this one stays with the player.
+        if (game::teleport_off() || self.leap.holds(car)) && self.friend_car.entity() == Some(car) {
+            (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player can't go after them and keeps this vehicle"));
+            self.friend_car.part();
+            return true;
+        }
+        if game::teleport_off() || self.leap.holds(car) || self.race.placing() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
             return off > LEAPT;
         }
         (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player goes after them"));
@@ -3272,11 +3297,20 @@ impl App {
     /// The player gets out and goes after them. Whatever the friend sits in by now, or if they got out: they are there.
     fn goes_after(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, f: &State) -> bool {
         let Some(out) = self.leap.out else { return false };
+        // Not while they die, are put on a race's grid, or have the game paused: the last only for as long as it is.
+        if game::dead(me) || self.race.placing() {
+            self.leap = Leap { barred: now + 10_000.0, ..Leap::default() };
+            return false;
+        }
+        if self.pause.on(now) {
+            self.leap.out = Some(Out { since: now, next: now + 250.0, ..out });
+            return true;
+        }
         let ride = f.ride.as_ref();
         let off = distance(game::position(out.car), ride.map_or(f.pos, |r| r.pos));
         if now - out.since > 3000.0 || mine.is_some_and(|m| m.0 != out.car || off <= 30.0) {
             (self.log)(&format!("seats: not after them: {off:.0} m off, still in it: {}", mine.is_some()));
-            self.leap = Leap { barred: now + 10_000.0, ..Leap::default() };
+            self.leap.gave_up(now, out.car, off > 30.0 && mine.is_some_and(|m| m.0 == out.car));
             return false;
         }
         if mine.is_some() || game::entering(me).is_some() {
@@ -3291,7 +3325,7 @@ impl App {
         }
         let here = game::position(me);
         // The player's own vehicle goes first: next to the player, once they are there, nothing is put anywhere.
-        let own = out.own && ride.is_some_and(|r| self.meant(r) == Meant::Mine);
+        let own = out.own && ride.is_some_and(|r| self.meant(r) == Meant::Mine && travel::somewhere(r.pos));
         if own && now - out.since < 1500.0 && !ride.is_some_and(|r| cars::send(out.car, r.pos, r.rot)) {
             return true;
         }
@@ -3929,6 +3963,37 @@ mod tests {
         assert!(!l.look(12_100.0, car, 50.0, 0.0) && l.look(20_000.0, car, 900.0, 0.0));
         // Another vehicle starts anew.
         assert!(!l.look(20_100.0, Entity { lo: 8, hi: 0 }, 900.0, 0.0));
+    }
+
+    #[test]
+    fn who_cant_get_out_isnt_pushed_across_the_map_and_keeps_the_vehicle_after_two_tries() {
+        let car = Entity { lo: 7, hi: 0 };
+        let (here, near, gone) = ([5.0, 0.0, 0.0], [8.0, 0.0, 0.0], [905.0, 0.0, 0.0]);
+        for drives in [false, true] {
+            let mut l = Leap::default();
+            assert_eq!(l.look(0.0, car, here, near, 0.0, drives), Moved::No);
+            let (mut now, mut tries) = (0.0, 0);
+            while !l.holds(car) {
+                now += 16.0;
+                match l.look(now, car, here, gone, 0.0, drives) {
+                    Moved::Theirs => {
+                        tries += 1;
+                        now += 3000.0;
+                        l.gave_up(now, car, true);
+                    }
+                    m => assert_eq!(m, Moved::Wait, "{now}"),
+                }
+            }
+            assert_eq!(tries, 2);
+            assert!(now < 10_000.0, "{now}");
+            // Another vehicle, or the friend back in this one: as ever.
+            assert!(!l.holds(Entity { lo: 8, hi: 0 }));
+            assert_eq!(l.look(now + 5000.0, car, here, near, 0.0, drives), Moved::No);
+            assert!(!l.holds(car));
+            // They did get out, or came together again.
+            l.gave_up(now + 6000.0, car, false);
+            assert!(l.out.is_none() && !l.holds(car) && l.barred > now + 15_000.0);
+        }
     }
 
     #[test]

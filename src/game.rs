@@ -195,6 +195,11 @@ impl Fact {
     fn of(name: &'static str) -> Fact {
         use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let key = name.as_ptr() as usize ^ name.len() << 48;
+        // 1 stands for a slot that is being written, and is where an empty name is.
+        if key <= 1 {
+            let (hash, is) = Fact::work_out(name);
+            return Fact { hash, is, slot: None };
+        }
         let first = (key ^ key >> 11 ^ name.len() * 37) % SLOTS;
         for i in 0..8 {
             let s = &FACTS[(first + i) % SLOTS];
