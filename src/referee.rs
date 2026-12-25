@@ -1256,6 +1256,33 @@ mod tests {
         lan.raced(&[0, 1, 3, 4]);
     }
 
+    /// Of three, the second leaves in the middle of the race and is back a few seconds later, under the same number
+    /// but another serial. Their old row stays out with their name, the one who came back isn't put into it, and
+    /// nothing they send now moves that row.
+    #[test]
+    fn who_leaves_and_comes_back_under_the_same_number_isnt_put_into_their_old_place() {
+        for (gone, starter) in [(1, 0), (2, 1), (1, 1)] {
+            let mut lan = Lan::new(3);
+            lan.start(starter, 7);
+            lan.run(40.0);
+            let passed = |lan: &Lan, i: usize| lan.pcs[i].talk.run().map(|r| r.rows.iter().filter(|w| w.seat.id == gone as Id).map(|w| (w.how, w.p.passed)).collect::<Vec<_>>());
+            lan.pcs[gone].here = false;
+            lan.run(3.0);
+            lan.join();
+            assert_eq!(lan.pcs[3].seat.id, gone as Id, "the same number again");
+            lan.run(20.0);
+            let before = passed(&lan, 0).unwrap();
+            assert!(before.len() == 1 && before[0].0 == How::Out, "{gone} {starter}: {before:?}");
+            lan.finish();
+            let rest: Vec<usize> = (0..3).filter(|i| *i != gone).collect();
+            lan.raced(&rest);
+            assert!(lan.pcs[3].races.is_empty(), "{gone} {starter}: {:?}", lan.pcs[3].said);
+            for i in rest {
+                assert_eq!(lan.pcs[i].board.iter().filter(|n| **n == format!("P{gone}")).count(), 1, "{gone} {starter}: {:?}", lan.pcs[i].board);
+            }
+        }
+    }
+
     #[test]
     fn its_starter_and_the_host_stop_it_for_all_and_others_only_leave() {
         for (by, all) in [(0, true), (3, true), (1, false), (4, false)] {
