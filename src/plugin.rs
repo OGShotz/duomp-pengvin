@@ -942,6 +942,8 @@ impl App {
                     self.go_online(Role::Join { code });
                     self.say("Joining...");
                 }
+                #[cfg(target_os = "linux")]
+                None if !crate::linux::clipboard::reachable() => self.say("Can't read the clipboard: install wl-clipboard (or xclip)"),
                 None => self.say("Copy the whole join code first, then try again"),
             },
             Act::Rejoin => {
