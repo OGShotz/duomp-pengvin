@@ -922,4 +922,16 @@ mod tests {
         assert!([0x4D8F_B4C1, 0xD82E_0BD2, 0xFEFA_B9B4, 0x8FFC_75D6, 0xDE54_E22B].into_iter().all(has));
         assert!(controls().len() > 150);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let good = Packet { from: 5, to: 6, first: 1, ack: 2, name: "Bro".into(), lines: vec!["hé".into(), "there".into()] };
+        let mut c = chat("Me");
+        write(&mut c, "hi", 0.0);
+        crate::state::shaken(&[good.encode()], |b| {
+            c.hear(b, 0.0);
+            c.outgoing(0.0);
+        });
+        assert!(c.lines.len() <= SHOWN && c.peers.len() <= MOST_PEERS);
+    }
 }

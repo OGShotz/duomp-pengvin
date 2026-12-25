@@ -393,3 +393,27 @@ async fn read_join_head(from: &mut RecvStream) -> Result<(Hash, usize, String)> 
     let host = if host.trim().is_empty() { "your friend".to_string() } else { host.trim().to_string() };
     Ok((hash, size, host))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Of what goes over for a save, only the heads come in through `read_head`, which needs a live stream. What the
+    /// other game says of the pieces it has, and each piece it sends, are read with these, as `send_join` and `fill` do.
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let size = PIECE * 3 + 100;
+        let mut asm = Assembly::new([0; 32], size).unwrap();
+        let valid = [asm.bits(), [&3u32.to_le_bytes()[..], &[7; 100]].concat(), [&0u32.to_le_bytes()[..], &[1; 200]].concat()];
+        crate::state::shaken(&valid, |b| {
+            if let Ok(wanted) = joinsave::wanted(size, b) {
+                assert!(wanted.iter().all(|n| *n < 4));
+            }
+            if let Some((n, piece)) = b.split_first_chunk::<4>() {
+                let n = u32::from_le_bytes(*n) as usize;
+                assert_eq!(asm.put(n, piece).is_ok(), asm.len_of(n) == Some(piece.len()));
+            }
+        });
+        assert!(asm.got() <= size && asm.size() == size);
+    }
+}

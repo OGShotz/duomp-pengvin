@@ -743,4 +743,18 @@ mod tests {
         assert_eq!(say(2200.0, MAN, Some(Some(8)), true), Some(8));
         assert_eq!(say(2200.0, 1, Some(None), true), None);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let many: Vec<_> = (1..=MOST_KEYS as u16).map(|i| (i, MAN, u32::from(i))).collect();
+        let valid = [keys(5, &[(1, MAN, 7)]), keys(9, &many)].map(|k| k.encode());
+        let mut heard = Heard::default();
+        crate::state::shaken(&valid, |b| {
+            if let Some(k) = Keys::decode(b) {
+                assert!(k.all.len() <= MOST_KEYS && k.whose <= PLAYER);
+                heard.hear(&k, 0.0);
+            }
+        });
+        assert!(heard.0.len() <= MOST_HEARD);
+    }
 }

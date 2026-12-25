@@ -243,6 +243,48 @@ pub fn clean_name(name: &str) -> String {
     if name.is_empty() { "Player".into() } else { name }
 }
 
+/// What a broken or hostile peer might send, from one or more valid messages: every cut of each, each with a
+/// little more behind it, with every byte changed, with a few bytes changed at random, and random bytes of any
+/// length up to 300, half of them behind the first bytes of a valid one so they get past its kind. A fixed
+/// seed, so a failure is found again. Each decoder's test runs its decoder on all of these: nothing another
+/// player sends may end this game.
+#[cfg(test)]
+pub(crate) fn shaken(valid: &[Vec<u8>], mut each: impl FnMut(&[u8])) {
+    let mut seed = 7u32;
+    let mut dice = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 8
+    };
+    for v in valid {
+        (0..=v.len()).for_each(|n| each(&v[..n]));
+        for n in 1..=8 {
+            each(&v.iter().copied().chain((0..n).map(|_| dice() as u8)).collect::<Vec<u8>>());
+        }
+        let mut c = v.clone();
+        for i in 0..c.len() {
+            for x in [1, 0x80, 0xFF] {
+                c[i] ^= x;
+                each(&c);
+                c[i] ^= x;
+            }
+        }
+        for _ in 0..300.min(v.len() * 20) {
+            let mut c = v.clone();
+            for _ in 0..1 + dice() % 4 {
+                let at = dice() as usize % c.len();
+                c[at] = dice() as u8;
+            }
+            each(&c);
+        }
+    }
+    for i in 0..3000 {
+        let head = valid.get(i / 2 % valid.len().max(1)).filter(|_| i % 2 == 0).map_or(&[][..], |v| &v[..v.len().min(1 + i / 8 % 4)]);
+        let n = dice() as usize % 300;
+        let b: Vec<u8> = head.iter().copied().chain((0..n).map(|_| dice() as u8)).collect();
+        each(&b);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +329,19 @@ mod tests {
         }
         assert!(Message::decode(&sent[..sent.len() - 3]).is_none());
         assert_eq!(trip(Message::Traffic(Traffic::default())), Some(Message::Traffic(Traffic::default())));
+    }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let ride = Ride { model: 9, pos: [1.0, 2.0, 3.0], rot: [0.1, -0.2, 179.0], vel: [30.0, 0.0, 0.5], seat: 2, yours: false, id: 77 };
+        let s = State { time: 7, flags: IN_VEHICLE, pos: [1.0, -2.5, 3.0], heading: 1.5, model: 5, clock: [3, 4, 5], health: 200,
+            ride: Some(ride), name: "Bro".into(), ..State::default() };
+        let car = Car { id: 1, model: 2, driver: 3, pos: [10.0, 20.0, 30.0], rot: [0.1; 3], vel: [1.0; 3] };
+        let valid = [Message::Player(s.clone()), Message::Player(State { ride: None, ..s }), Message::Traffic(Traffic { time: 1, cars: vec![car; 3] })].map(|m| m.encode());
+        shaken(&valid, |b| match Message::decode(b) {
+            Some(Message::Player(s)) => assert!(s.name.len() <= 20 && s.wanted <= 6),
+            Some(Message::Traffic(t)) => assert!(t.cars.len() <= MOST_CARS),
+            None => {}
+        });
     }
 }

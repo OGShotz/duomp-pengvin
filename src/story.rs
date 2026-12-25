@@ -88,4 +88,13 @@ mod tests {
         s.hear(&[&[TAG][..], &[2; 32]].concat());
         assert_eq!((s.run(1.0).1, s.run(2.0).1), (Some(DIFFERENT), None));
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let mut s = Story { mine: Some([1; 32]), ..Story::default() };
+        crate::state::shaken(&[[&[TAG][..], &[2; 32]].concat()], |b| {
+            s.hear(b);
+        });
+        s.run(0.0);
+    }
 }

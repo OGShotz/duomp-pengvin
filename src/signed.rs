@@ -254,3 +254,25 @@ pub fn get(url: &str, most: usize, so_far: &mut dyn FnMut(usize)) -> Result<Vec<
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_sent_ends_the_update() {
+        let key = SecretKey::from_bytes(&[7; 32]);
+        let note = Note { version: [1, 2, 3], size: 10, hash: "ab".into() }.sign("plain", &key);
+        let files = vec![("duomp.dll".to_string(), vec![1, 2, 3]), ("duomp/shvi/a.txt".to_string(), vec![4; 40])];
+        let packed = pack(&files);
+        assert_eq!(unpack(&packed).unwrap(), files);
+        crate::state::shaken(&[note.into_bytes(), packed], |b| {
+            if let Ok(n) = Note::read(b, "plain", &key.public()) {
+                assert!(n.size <= MOST_PACK);
+            }
+            if let Ok(all) = unpack(b) {
+                assert!(all.iter().all(|f| ours(&f.0)));
+            }
+        });
+    }
+}

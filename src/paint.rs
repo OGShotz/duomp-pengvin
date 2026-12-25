@@ -1096,4 +1096,13 @@ mod tests {
         // SAFETY: the buffer is as long as the furthest place looked at.
         assert_eq!(unsafe { paint_check(other.as_ptr() as usize) }, 0);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let mut valid = held_one(9, 7, vec![1, 2, 3]).to_vec();
+        valid.push(Look { model: 7, items: (1..=MOST_ITEMS as u32).collect() }.encode(4));
+        let mut p = Paint::default();
+        crate::state::shaken(&valid, |b| p.hear(0.0, b));
+        assert!(p.theirs.len() <= MOST_LOOKS && p.held.as_ref().is_none_or(|h| h.0.len() <= MOST_LOOKS));
+    }
 }

@@ -300,4 +300,11 @@ mod tests {
         assert_eq!(s.outgoing(0.0, true, 1, 2, f32::NAN), None);
         assert_eq!(s.sent_at, None);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let mut s = Same::default();
+        crate::state::shaken(&[THEIRS.encode()], |b| s.hear(0.0, b));
+        assert!(s.heard.is_none_or(|(_, t)| t.station != 0 && t.list != 0 && t.song != 0));
+    }
 }
