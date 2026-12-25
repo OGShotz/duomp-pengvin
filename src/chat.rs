@@ -15,6 +15,8 @@ pub const MOST: usize = 120;
 
 const BACK: u32 = 0x08;
 const ENTER: u32 = 0x0D;
+/// T opens the chat. Enter did, and chooses things on the phone.
+pub const OPENS: u32 = 0x54;
 const ESC: u32 = 0x1B;
 const CTRL: usize = 0x11;
 const ALT: usize = 0x12;
@@ -234,6 +236,10 @@ impl Chat {
         if (p.repeat || p.alt) && matches!(p.vk, ENTER | ESC) {
             return true;
         }
+        // Still held from opening it: that is no letter.
+        if p.repeat && p.vk == OPENS && self.draft.as_ref().is_some_and(String::is_empty) {
+            return true;
+        }
         let used = self.key(p.vk, may_open, now);
         if used {
             self.typed(&p.text, p.dead);
@@ -243,7 +249,7 @@ impl Chat {
 
     pub fn key(&mut self, vk: u32, may_open: bool, now: f64) -> bool {
         let Some(draft) = &mut self.draft else {
-            let open = vk == ENTER && may_open;
+            let open = vk == OPENS && may_open;
             if open {
                 (self.draft, self.accent) = (Some(String::new()), None);
             }
@@ -582,7 +588,7 @@ mod tests {
     }
 
     fn write(c: &mut Chat, text: &str, now: f64) {
-        assert!(c.press(&press(ENTER, "\r"), true, now));
+        assert!(c.press(&press(OPENS, "t"), true, now));
         c.typed(text, false);
         assert!(c.press(&press(ENTER, "\r"), true, now));
     }
@@ -600,21 +606,25 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_and_sends_and_escape_cancels() {
+    fn t_opens_enter_sends_and_escape_cancels() {
         let mut c = chat("Me");
-        assert!(!c.press(&press(ENTER, "\r"), false, 0.0) && !c.typing());
+        assert!(!c.press(&press(OPENS, "t"), false, 0.0) && !c.typing());
+        assert!(!c.press(&press(ENTER, "\r"), true, 0.0) && !c.typing(), "the phone's");
         assert!(!c.press(&press(0x57, "w"), true, 0.0));
-        assert!(c.press(&press(ENTER, "\r"), true, 0.0) && c.typing());
+        assert!(c.press(&press(OPENS, "t"), true, 0.0) && c.typing());
+        assert!(c.press(&Press { repeat: true, ..press(OPENS, "t") }, true, 0.0) && c.draft.as_deref() == Some(""));
         assert!(c.press(&Press { repeat: true, ..press(ENTER, "\r") }, true, 0.0) && c.typing());
         for k in ["H", "i", "", "x"] {
             assert!(c.press(&press(0x48, k), true, 0.0));
         }
+        assert!(c.press(&press(OPENS, "t"), true, 0.0) && c.draft.as_deref() == Some("Hixt"), "a letter like any other");
+        c.press(&press(BACK, "\u{8}"), true, 0.0);
         assert!(c.press(&press(BACK, "\u{8}"), true, 0.0));
         assert_eq!(c.draft.as_deref(), Some("Hi"));
         assert!(c.press(&press(ENTER, "\r"), true, 0.0) && !c.typing());
         assert_eq!(c.waiting, ["Hi"]);
         write(&mut c, "  ", 0.0);
-        c.press(&press(ENTER, "\r"), true, 0.0);
+        c.press(&press(OPENS, "t"), true, 0.0);
         c.typed("no", false);
         assert!(c.press(&press(ESC, "\u{1B}"), true, 0.0) && !c.typing());
         assert_eq!((c.waiting.len(), c.lines.len()), (1, 1));
@@ -623,12 +633,12 @@ mod tests {
     #[test]
     fn shortcuts_old_keys_and_f6_are_left_alone() {
         let mut c = chat("Me");
-        assert!(!c.press(&Press { alt: true, ..press(ENTER, "") }, true, 0.0));
-        assert!(!c.press(&Press { repeat: true, ..press(ENTER, "\r") }, true, 0.0));
+        assert!(!c.press(&Press { alt: true, ..press(OPENS, "") }, true, 0.0));
+        assert!(!c.press(&Press { repeat: true, ..press(OPENS, "t") }, true, 0.0));
         if let Some(at) = Instant::now().checked_sub(Duration::from_secs(5)) {
-            assert!(!c.press(&Press { at, ..press(ENTER, "\r") }, true, 0.0));
+            assert!(!c.press(&Press { at, ..press(OPENS, "t") }, true, 0.0));
         }
-        c.press(&press(ENTER, "\r"), true, 0.0);
+        c.press(&press(OPENS, "t"), true, 0.0);
         assert!(!c.press(&press(0x74, ""), true, 0.0) && c.typing());
         assert!(!c.press(&press(crate::menu::F6, ""), true, 0.0) && !c.typing());
     }
@@ -636,7 +646,7 @@ mod tests {
     #[test]
     fn pasting_and_long_lines_are_cleaned_and_cut() {
         let mut c = chat("Me");
-        c.key(ENTER, true, 0.0);
+        c.key(OPENS, true, 0.0);
         c.typed("\u{16}", false);
         assert_eq!(c.draft.as_deref(), Some("pasted  text"));
         c.typed(&"é".repeat(300), false);
@@ -648,7 +658,7 @@ mod tests {
     #[test]
     fn accents_join_their_letter() {
         let mut c = chat("Me");
-        c.key(ENTER, true, 0.0);
+        c.key(OPENS, true, 0.0);
         for (text, dead) in
             [("´", true), ("", false), ("e", false), ("^", true), (" ", false), ("~", true), ("x", false), ("'", true), ("'", true)]
         {
@@ -904,7 +914,7 @@ mod tests {
         c.say("Friend joined", 1000.0);
         assert_eq!((c.seen(1000.0), c.seen(8999.0), c.seen(10_000.0)), (1.0, 1.0, 0.0));
         assert!((c.seen(9500.0) - 0.5).abs() < 0.01);
-        c.key(ENTER, true, 60_000.0);
+        c.key(OPENS, true, 60_000.0);
         assert_eq!(c.seen(90_000.0), 1.0);
         c.key(ESC, true, 90_000.0);
         assert!(c.seen(90_500.0) > 0.0 && c.seen(91_001.0) == 0.0);
@@ -915,7 +925,7 @@ mod tests {
     fn controls_stay_off_until_the_closing_key_is_up() {
         let mut c = chat("Me");
         assert!(!c.holding(true, 0.0));
-        c.key(ENTER, true, 0.0);
+        c.key(OPENS, true, 0.0);
         assert!(c.holding(false, 10.0));
         c.key(ESC, true, 20.0);
         assert!(c.holding(true, 150.0) && c.holding(true, 300.0) && c.holding(false, 450.0));
