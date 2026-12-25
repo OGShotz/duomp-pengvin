@@ -253,6 +253,11 @@ impl Drive {
         }
         self.nowhere.retain(|e, _| state(*e).is_some_and(|t| !t.pos[0].is_finite()));
         for (_, e) in self.fleet.copies().filter(|c| state(c.1).is_some_and(|t| !t.pos[0].is_finite())) {
+            // For as long as another car goes along right there, it can't be put there.
+            let due = self.fleet.cars.values().find(|s| s.wheels.entity == Some(e)).map(|s| s.due(now));
+            if due.is_some_and(|d| pretend::with(|w| w.all.iter().any(|(o, t)| *o != e && t.car && distance(t.pos, d) < 7.0))) {
+                self.nowhere.insert(e, now);
+            }
             let since = *self.nowhere.entry(e).or_insert(now);
             if now - since > 20_000.0 {
                 self.lost += 1;
@@ -351,6 +356,8 @@ fn two_people_drive_about_for_minutes_and_nothing_is_done_that_crashed_the_game(
         for _ in 0..3000 {
             step(16.0);
             g.now += 16.0;
+            // Nobody steers them any more, and they roll out as they would: who sits in one is only taken away once it stands.
+            pretend::with(|w| w.all.values_mut().filter(|t| t.car).for_each(|t| t.vel = t.vel.map(|v| v * 0.99)));
             g.fleet.run(g.now, g.me, g.here(), None, &[], true, 0, &HashSet::new(), &mut g.bin, None);
             g.friend.tidy(g.now, g.me, None, true, &mut g.bin);
             g.bin.empty(g.now);
@@ -360,8 +367,11 @@ fn two_people_drive_about_for_minutes_and_nothing_is_done_that_crashed_the_game(
         assert!(odd.is_empty(), "seed {seed}, after the end: {odd:#?}");
         let left = pretend::with(|w| w.all.values().filter(|t| t.born.is_some()).count());
         if left > 3 && std::env::var_os("ODD").is_some() {
-            pretend::with(|w| w.all.iter().filter(|(_, t)| t.born.is_some()).for_each(|(e, t)| println!("LEFT {e:?} car {} dead {} pos {:?} vel {:?} seats {:?} limp {} hollow {} unseen {} in the bin {} given back {}",
-                t.car, t.dead, t.pos, t.vel, t.seats[0], t.limp, t.hollow, t.unseen, g.bin.vehicles().chain(g.bin.people()).any(|b| b == *e), w.left.iter().any(|l| l.0 == *e))));
+            let there: Vec<(Entity, Thing)> = pretend::with(|w| w.all.iter().filter(|(_, t)| t.born.is_some()).map(|(e, t)| (*e, t.clone())).collect());
+            for (e, t) in there {
+                println!("LEFT {e:?} car {} dead {} pos {:?} vel {:?} seats {:?} (made here {:?}) limp {} hollow {} unseen {}: {}", t.car, t.dead, t.pos, t.vel, t.seats[0],
+                    state(t.seats[0]).map(|s| s.born.is_some()), t.limp, t.hollow, t.unseen, g.bin.tells(e));
+            }
         }
         assert!(left <= 3, "{left} left over");
         pretend::with(|w| { let me = w.me; w.all.retain(|e, _| *e == me); w.order.retain(|e| *e == me); w.calls.clear() });

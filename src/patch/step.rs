@@ -259,10 +259,10 @@ mod tests {
         static ON: AtomicBool = AtomicBool::new(false);
         static IN: AtomicBool = AtomicBool::new(false);
         static BOTH: AtomicU32 = AtomicU32::new(0);
+        static STEPS: AtomicU32 = AtomicU32::new(0);
         let end = Arc::new(AtomicBool::new(false));
         let stop = end.clone();
         let steps = std::thread::spawn(move || {
-            let mut n = 0;
             while !stop.load(SeqCst) {
                 ON.store(true, SeqCst);
                 fence(SeqCst);
@@ -273,14 +273,14 @@ mod tests {
                     BOTH.fetch_add(IN.load(SeqCst).into(), SeqCst);
                 });
                 ON.store(false, SeqCst);
+                STEPS.fetch_add(1, SeqCst);
                 std::thread::yield_now();
-                n += 1;
             }
-            n
         });
         let mut waited = 0;
         let began = Instant::now();
-        while began.elapsed() < Duration::from_millis(200) {
+        // On a small and busy machine the other thread may begin long after this one.
+        while began.elapsed() < Duration::from_millis(200) || STEPS.load(SeqCst) == 0 && began.elapsed() < Duration::from_secs(20) {
             let (turn, w) = take(Some(&WORD), 7, Duration::from_secs(20), || false, || ON.load(SeqCst));
             assert!(turn.clear);
             IN.store(true, SeqCst);
@@ -289,7 +289,8 @@ mod tests {
             waited += u32::from(w.is_some());
         }
         end.store(true, SeqCst);
-        assert!(steps.join().unwrap() > 0);
+        steps.join().unwrap();
+        assert!(STEPS.load(SeqCst) > 0);
         assert_eq!((BOTH.load(SeqCst), WORD.load(SeqCst)), (0, 0), "{waited} waited");
     }
 
