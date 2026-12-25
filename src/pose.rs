@@ -218,7 +218,8 @@ impl Bones {
         let none = || (0..shared).map(|_| AtomicBool::new(false)).collect();
         Bones { driven: none(), animated: none(), seen: AtomicUsize::new(0) }
     }
-    fn known(&self) -> bool { self.seen.load(Relaxed) >= STEPS_TO_KNOW }
+    // Acquire, with the Release in `learned`: what was learned before the count got there is seen with it.
+    fn known(&self) -> bool { self.seen.load(Acquire) >= STEPS_TO_KNOW }
     fn is(all: &[AtomicBool], i: usize) -> bool { all.get(i).is_some_and(|b| b.load(Relaxed)) }
     fn moves(&self, i: usize) -> bool { !Self::is(&self.driven, i) && (i < 4 || Self::is(&self.animated, i)) }
 }
@@ -412,7 +413,8 @@ unsafe fn learned(skeleton: usize, frame: usize, map: usize, bones: &Bones, run:
         let was = before[i / 64] >> (i % 64) & 1 != 0;
         (if was { &bones.animated } else { &bones.driven })[i].store(true, Relaxed);
     }
-    bones.seen.fetch_add(1, Relaxed);
+    // Release: another thread that sees the count also sees the bones marked above (see `known`).
+    bones.seen.fetch_add(1, Release);
     result
 }
 

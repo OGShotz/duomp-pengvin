@@ -7,6 +7,10 @@ static KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(F6)
 pub fn use_key(name: Option<&str>) {
     KEY.store(function_key(name).unwrap_or(F6), std::sync::atomic::Ordering::Relaxed);
 }
+/// The key that opens the menu now.
+pub fn key() -> u32 {
+    KEY.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// Its name, when it isn't F6.
 pub fn other_key() -> Option<String> {
     let key = KEY.load(std::sync::atomic::Ordering::Relaxed);
@@ -376,7 +380,7 @@ impl Menu {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -504,6 +508,22 @@ mod tests {
         for (act, label) in all {
             assert!(label.chars().count() <= 62, "{act:?}: {label}");
         }
+    }
+
+    /// Whether a line drawn small under the list (the note at 0.28) stays inside the panel: it starts 0.012 in and is
+    /// not wrapped, so it has some 0.256 of the screen's width, at 16:10 as well as at 16:9.
+    pub(crate) fn fits_under_the_list(text: &str, scale: f32) -> bool {
+        [1.6, 1.778].iter().all(|aspect| crate::chat::wide(text, scale, *aspect) <= 0.256)
+    }
+
+    #[test]
+    fn the_small_lines_under_the_list_fit_the_panel() {
+        for text in ["99 more above", "99 more below"] {
+            assert!(fits_under_the_list(text, 0.28), "{text}");
+        }
+        assert!(fits_under_the_list("Arrows, Enter, F24 to close", 0.26));
+        // The measure tells one that runs past the edge.
+        assert!(!fits_under_the_list("Close the game and start it again: then your own saves are back as they were", 0.28));
     }
 
     #[test]

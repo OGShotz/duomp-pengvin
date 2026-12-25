@@ -90,9 +90,9 @@ impl Start<'_> {
 
 pub fn at_start(file: &Path) -> String {
     let began = Instant::now();
-    let ini = fs::read_to_string(file.with_file_name("duomp").join("online.ini")).unwrap_or_default();
+    let ini = fs::read(file.with_file_name("duomp").join("online.ini")).unwrap_or_default();
     let Some(home) = HOME else { return "this edition is updated by hand".into() };
-    if !can(&file.with_file_name("duomp")) || ini.lines().any(|l| l.trim() == "auto_update=0") {
+    if !can(&file.with_file_name("duomp")) || !wanted(&ini) {
         return "switched off".into();
     }
     let said = PublicKey::from_bytes(&KEY).map_err(anyhow::Error::from).and_then(|key| {
@@ -103,6 +103,15 @@ pub fn at_start(file: &Path) -> String {
         Ok(s) => format!("{s}, after {took:.1} s"),
         Err(e) => format!("no update: {e:#}, after {took:.1} s"),
     }
+}
+
+/// `auto_update` in online.ini, read as the settings read it: whatever the bytes are, past a BOM, spaces around
+/// either side, the first line for it. Only a plain no turns it off: on when it can't be told.
+fn wanted(ini: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(ini);
+    let said = text.trim_start_matches('\u{FEFF}').lines()
+        .find_map(|l| l.split_once('=').filter(|(n, _)| n.trim() == "auto_update").map(|(_, v)| v.trim()));
+    !said.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|w| v.eq_ignore_ascii_case(w)))
 }
 
 const NEVER: &str = "no-auto-update.txt";
@@ -300,6 +309,18 @@ mod tests {
         for n in 0..body.len() {
             assert!(unpack(&body[..n]).is_err(), "{n}");
         }
+    }
+
+    #[test]
+    fn auto_update_is_read_as_the_settings_read_it() {
+        for off in ["auto_update=0", "name=a\r\n auto_update = Off \r\n", "\u{FEFF}auto_update=false", "auto_update=NO\nauto_update=1"] {
+            assert!(!wanted(off.as_bytes()), "{off:?}");
+        }
+        for on in ["", "auto_update=1", "auto_update=yes", "auto_update=", "auto_update=maybe", "auto_update_x=0", "# auto_update=0"] {
+            assert!(wanted(on.as_bytes()), "{on:?}");
+        }
+        // A letter that isn't UTF-8 elsewhere in the file doesn't make it read as empty.
+        assert!(!wanted(b"name=\xe9t\xe9\nauto_update=0\n"));
     }
 
     #[test]

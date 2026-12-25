@@ -18,6 +18,10 @@ static Start start;
 static volatile LONG blocks[BLOCKS];
 static volatile LONG seen[SEEN];
 static volatile LONG seen_next;
+// Per pair, which start (its number plus one) is fully written there, 0 while it's being written:
+// several game threads can start scripts at once, and one that took a later number can finish first,
+// so a single count can't say which pairs are ready to read.
+static volatile LONG ready[SEEN / 2];
 
 static uint32_t filter(uint32_t hash, void *args) {
     LONG at = InterlockedIncrement(&seen_next) - 1;
@@ -25,9 +29,13 @@ static uint32_t filter(uint32_t hash, void *args) {
     for (int i = 0; i < BLOCKS; i++) {
         if (blocks[i] != 0 && (uint32_t)blocks[i] == hash) { refused = 1; break; }
     }
-    // The top bit of the slot's partner says it was refused: kept as hash, refused in pairs.
-    InterlockedExchange(&seen[(at * 2) % SEEN], (LONG)hash);
-    InterlockedExchange(&seen[(at * 2 + 1) % SEEN], refused);
+    // Kept in pairs: the hash, then whether it was refused. Interlocked writes are full barriers, so
+    // the pair is stored before `ready` says so, and marked unready before it is overwritten.
+    ULONG slot = (ULONG)at % (SEEN / 2);
+    InterlockedExchange(&ready[slot], 0);
+    InterlockedExchange(&seen[slot * 2], (LONG)hash);
+    InterlockedExchange(&seen[slot * 2 + 1], refused);
+    InterlockedExchange(&ready[slot], at + 1);
     return refused ? 0 : start(hash, args);
 }
 
@@ -53,15 +61,28 @@ void starts_block(const uint32_t *hashes, int n) {
     for (int i = 0; i < BLOCKS; i++) InterlockedExchange(&blocks[i], i < n ? (LONG)hashes[i] : 0);
 }
 
-// Copies starts seen since `from` into `out` as (hash, refused) pairs; returns the new `from`.
+// Copies starts seen since `from` into `out` as (hash, refused) pairs; returns the new `from`. Stops
+// at a pair still being written, so it is read next time rather than copied half written.
 LONG starts_seen(LONG from, uint32_t *out, int room, int *got) {
-    LONG to = seen_next;
+    LONG to = InterlockedCompareExchange(&seen_next, 0, 0);
     if (to - from > SEEN / 2) from = to - SEEN / 2;
     int n = 0;
-    for (LONG i = from; i < to && n + 2 <= room; i++) {
-        out[n++] = (uint32_t)seen[(i * 2) % SEEN];
-        out[n++] = (uint32_t)seen[(i * 2 + 1) % SEEN];
+    LONG i = from;
+    for (; i < to && n + 2 <= room; i++) {
+        ULONG slot = (ULONG)i % (SEEN / 2);
+        LONG was = InterlockedCompareExchange(&ready[slot], 0, 0);
+        if (was != i + 1) {
+            // A newer start already took the slot: this one is gone, go on. Otherwise not written yet.
+            if (was != 0 && was - (i + 1) > 0) continue;
+            break;
+        }
+        uint32_t hash = (uint32_t)InterlockedCompareExchange(&seen[slot * 2], 0, 0);
+        uint32_t refused = (uint32_t)InterlockedCompareExchange(&seen[slot * 2 + 1], 0, 0);
+        // Overwritten while it was read: drop it rather than give a mixed pair.
+        if (InterlockedCompareExchange(&ready[slot], 0, 0) != i + 1) continue;
+        out[n++] = hash;
+        out[n++] = refused;
     }
     *got = n / 2;
-    return to;
+    return i;
 }
