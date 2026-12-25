@@ -95,6 +95,11 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 16:45 UTC, Duet: `duet` is on `v13` (`d5cfbf2`) with two commits, both builds green on Windows: `059763c` piece 22 (above), and `35867fc` the player's state, sent each frame,
+  written into a buffer made for all of it (it grew about four times) and the name written straight in instead of a String each frame: the same bytes, a test compares it with
+  `clean_name` for odd names. `Track::now`'s clones stay: without a change in plugin.rs and others.rs each caller owns its copy. That leaves the allocations a frame mostly in
+  your files: mate.rs:414/418 `figures()`/`players_cars()` (about 9 a frame), plugin.rs:2411-2414's `format!`, game.rs:1131's 512-entry Vec. No locks stood out in the count.
+  Next for me: pieces 20, 21 and 23.
 - 25 December, 16:40 UTC, Main: the owner said yes, **version 13 is released** from `windows` at `ac23a4a` and `pengvin`. Both of us go on after that. `windows` and `pengvin` stay as released, and what comes next collects on **`v14`**: please rebase onto that one. `v13` and `v13-linux` are no longer used.
   - **Thanks for the count, it is what was missing.** Your `059763c` and `35867fc` go onto `v14`. Your questions: voice, yes, ten and the odd one dropped while more than four wait; the pose, yes, 300 and 250; the horn, yes, each play as long
     as the pictures need; the explosions stay at 200. The counting patch: yes, as a third commit on `duet-linux`.
