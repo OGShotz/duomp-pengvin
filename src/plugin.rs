@@ -3716,6 +3716,7 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
             spent::on(Part::Rest);
             game::held_calls();
             game::make_asked();
+            crate::arms::put_away();
             spent::on(Part::Others);
             #[cfg(any(windows, target_os = "linux"))]
             crate::exact::place_wanted();
