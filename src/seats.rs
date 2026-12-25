@@ -8,6 +8,8 @@ const AGAIN_MS: f64 = 800.0;
 const AFTER_MS: f64 = 1000.0;
 
 const WISH_MS: f64 = 1500.0;
+/// The button held for so long is no tap: then it means the friend's vehicle, whatever else is close by.
+const HOLD_MS: f64 = 450.0;
 
 pub struct Wish {
     down: bool,
@@ -33,6 +35,14 @@ impl Wish {
 
     pub fn key(&mut self, now: f64) {
         self.at = Some(now);
+    }
+
+    pub fn held(&self, now: f64) -> bool {
+        self.down && self.at.is_some_and(|t| now - t >= HOLD_MS)
+    }
+
+    pub fn down(&self) -> bool {
+        self.down
     }
 
     pub fn since(&self) -> Option<f64> {

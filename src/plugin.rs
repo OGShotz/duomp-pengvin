@@ -54,6 +54,8 @@ const SEND_MS: f64 = 16.0;
 const SEEN_WELL: f32 = 150.0;
 const CLIMB_MS: f64 = 400.0;
 const GETS_IN: f32 = 6.0;
+/// The player's own vehicle this close is what a tap of the button means, even if the friend's is closer.
+const OWN_NEAR: f32 = 8.0;
 const STOPS_MS: f64 = 500.0;
 const SHARED_SAVE: &str = "shared-save.bin";
 const TRAFFIC_MS: f64 = 66.0;
@@ -260,6 +262,8 @@ struct Boarding {
     next: f64,
     more: u8,
     asked: Option<f64>,
+    /// Till then the game may still be letting go of another vehicle.
+    lets_go: f64,
 }
 
 /// A friend's vehicle that the player sits in, when the friend's game takes it somewhere else at once, as missions do.
@@ -455,6 +459,8 @@ struct App {
     carried: aboard::Carried,
     pilot: Option<Id>,
     nearest_wheel: Option<Entity>,
+    /// The game went for the friend's vehicle and was stopped, as the button may be tapped for the player's own or held.
+    undecided: bool,
     last_car: Option<Entity>,
     sender: Sender,
     fleet: Fleet,
@@ -600,7 +606,7 @@ impl App {
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
             dir, gone_since: None, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
-            exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
+            exact_tried: false, boarding: None, undecided: false, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
             cops: (people::Sender::default().police(), cars::Sender::default().police()),
             cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, fighters_at: 0.0, real_drivers: Default::default(), real_riders: Default::default(), riders: Default::default(), check: None,
@@ -1251,7 +1257,7 @@ impl App {
         if game::board_off() {
             return self.say(game::BOARD_OFF);
         }
-        self.boarding = Some(Boarding { car, until: self.now() + 8000.0, next: 0.0, more: 3, asked: None });
+        self.boarding = Some(Boarding { car, until: self.now() + 8000.0, next: 0.0, more: 3, asked: None, lets_go: 0.0 });
         self.trip_to = self.whose;
         self.say("Getting in...");
     }
@@ -1259,7 +1265,9 @@ impl App {
     fn asks_in(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, going: Option<(Entity, i32)>) {
         let Some(asked) = self.wish.since() else { return };
         let theirs = self.their_seat.filter(|t| t.1 == DRIVER && game::alive(t.0)).map(|t| t.0);
-        if self.boarding.is_some() || going.is_some_and(|g| Some(g.0) != theirs) {
+        let elsewhere = going.is_some_and(|g| Some(g.0) != theirs);
+        if self.boarding.is_some() || elsewhere && !self.wish.down() {
+            self.undecided = false;
             return self.wish.done();
         }
         let Some(car) = theirs.filter(|_| mine.is_none()) else { return };
@@ -1269,14 +1277,45 @@ impl App {
         if self.stows(me) {
             return self.wish.done();
         }
-        let off = distance(game::position(car), game::position(me));
-        if off < GETS_IN {
-            self.wish.done();
-            let wait = if now - self.barred_at < 200.0 { 100.0 } else { (asked + 300.0 - now).max(0.0) };
-            self.boarding = Some(Boarding { car, until: now + 6000.0, next: now + wait, more: 3, asked: Some(asked) });
-            self.trip_to = self.whose;
-            (self.log)(&format!("seats: asked in {:.0} ms ago, {off:.1} m off, seated in {wait:.0} ms", now - asked));
+        let here = game::position(me);
+        let off = distance(game::position(car), here);
+        if off >= GETS_IN {
+            return;
         }
+        // Something else is close by: a tap is the game's business, as without us, and holding the button means the friend's.
+        let own = self.own_near(here, car);
+        if (elsewhere || own.is_some() || !self.is_nearest(now, here, car, off)) && !self.wish.held(now) {
+            if !self.wish.down() {
+                self.wish.done();
+                if std::mem::take(&mut self.undecided) && going.is_none() {
+                    self.into_own(me, own);
+                }
+            }
+            return;
+        }
+        self.undecided = false;
+        self.wish.done();
+        let wait = if elsewhere { 150.0 } else if now - self.barred_at < 200.0 { 100.0 } else { (asked + 300.0 - now).max(0.0) };
+        if elsewhere {
+            game::finish(me);
+        }
+        self.boarding = Some(Boarding { car, until: now + 6000.0, next: now + wait, more: 3, asked: Some(asked), lets_go: if elsewhere { now + 1000.0 } else { 0.0 } });
+        self.trip_to = self.whose;
+        (self.log)(&format!("seats: asked in {:.0} ms ago, {off:.1} m off, seated in {wait:.0} ms", now - asked));
+    }
+
+    /// The vehicle the player drove last that stands close by with nobody at its wheel.
+    fn own_near(&self, here: [f32; 3], theirs: Entity) -> Option<Entity> {
+        let off = |e: &Entity| distance(game::position(*e), here);
+        self.used.iter().copied().filter(|e| *e != theirs && game::alive(*e) && !game::dead(*e) && off(e) < OWN_NEAR && game::in_seat(*e, DRIVER).is_none())
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+    }
+
+    fn into_own(&mut self, me: Entity, own: Option<Entity>) {
+        let Some(own) = own.filter(|e| game::seat_free(*e, DRIVER)) else { return };
+        (self.log)("seats: a tap, so the player's own vehicle and not the friend's");
+        game::board(me, own, DRIVER);
+        self.say("Your own car. Hold the button to ride with your friend");
     }
 
     fn stars(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>) {
@@ -1646,8 +1685,18 @@ impl App {
         if !late {
             game::finish(me);
         }
+        if !late && self.boarding.is_none() && !self.wish.held(now)
+            && let Some(own) = self.own_near(game::position(me), car)
+        {
+            // A tap means their own. While the button is still down it may become a hold, see `asks_in`.
+            self.undecided = self.wish.down() && self.wish.since().is_some();
+            if !self.undecided {
+                self.into_own(me, Some(own));
+            }
+            return;
+        }
         let (until, more, asked) = self.boarding.take().filter(|b| b.car == car).map_or((now + 6000.0, 3, None), |b| (b.until, b.more, b.asked));
-        self.boarding = Some(Boarding { car, until, next: now + 150.0, more, asked });
+        self.boarding = Some(Boarding { car, until, next: now + 150.0, more, asked, lets_go: 0.0 });
         self.trip_to = self.whose;
     }
 
@@ -1713,17 +1762,22 @@ impl App {
         if far >= GETS_IN {
             return;
         }
-        if now - self.nearest.1 > 100.0 {
-            let away = self.own_cars.away();
-            self.nearest = (!game::vehicles().into_iter().any(|e| e != car && !away.contains(&e) && distance(game::position(e), here) < far), now);
-        }
-        if self.nearest.0 && !barred && !crate::things::at_trunk(here, game::position(car), game::heading(car)) {
+        if self.is_nearest(now, here, car, far) && !barred && self.own_near(here, car).is_none() && !crate::things::at_trunk(here, game::position(car), game::heading(car)) {
             if self.my.things.holds() {
                 crate::arms::told("the enter key is off with something in the hand", &format!("{far:.1} m from the friend's car"));
             }
             travel::bar_cars();
             (self.barred, self.barred_at) = (true, now);
         }
+    }
+
+    /// Whether no other vehicle is closer than the friend's, looked at ten times a second.
+    fn is_nearest(&mut self, now: f64, here: [f32; 3], car: Entity, far: f32) -> bool {
+        if now - self.nearest.1 > 100.0 {
+            let away = self.own_cars.away();
+            self.nearest = (!game::vehicles().into_iter().any(|e| e != car && !away.contains(&e) && distance(game::position(e), here) < far), now);
+        }
+        self.nearest.0
     }
 
     fn keep_seat(&mut self, seat: Option<(Entity, i32)>, mine: Option<(Entity, i32)>) {
@@ -1771,13 +1825,18 @@ impl App {
             }
             return self.say("You got in");
         }
+        if b.lets_go > 0.0 && mine.is_some() {
+            // The other one was quicker: they sit in it.
+            self.boarding = None;
+            return;
+        }
         if game::board_off() {
             self.boarding = None;
             return self.say(game::BOARD_OFF);
         }
         if let Some((into, _)) = game::entering(me) {
             b.next = b.next.max(now + 200.0);
-            if into != car || now > b.until {
+            if into != car && now > b.lets_go || now > b.until {
                 self.boarding = None;
             }
             return;
@@ -4346,6 +4405,53 @@ mod tests {
         assert!(distance(here, [x, 0.0, Z11]) < 30.0, "the player stayed {} m behind", distance(here, [x, 0.0, Z11]));
         assert!(t.a.leap.out.is_none());
         assert!(now_in.is_some_and(|m| Some(m.0) == theirs && m.0 != copy), "in their car again");
+    }
+
+    /// The friend's car is right beside the player, their own a little further off. What the button does.
+    #[test]
+    fn a_tap_means_the_own_car_close_by_and_holding_the_button_the_friends() {
+        use crate::game::pretend::{self, Thing};
+        let _game = pretend::start();
+        // How long the button is down (ms), whether the own car is there: in which seat of whose car the player is then.
+        for (down, own_there, wants) in [(100.0, true, None), (700.0, true, Some(0)), (100.0, false, Some(0)), (700.0, false, Some(0))] {
+            let mut t = Ride11::new(&format!("tap-{down}-{own_there}"));
+            let me = t.me;
+            pretend::with(|w| w.all.get_mut(&me).unwrap().seats = Default::default());
+            let own = pretend::add(Thing { car: true, model: 9, pos: [if own_there { -5.0 } else { -400.0 }, 0.0, Z11], ..Thing::default() });
+            for _ in 0..200 {
+                t.frame(3.0, 0.0, DRIVER, true);
+            }
+            let copy = t.a.friend_car.entity().expect("a copy of their car");
+            pretend::with(|w| w.all.get_mut(&me).unwrap().pos = [0.0, 0.0, Z11]);
+            t.a.used = vec![own];
+            t.a.wish.look(t.now, Some([false, false]), true);
+            let began = t.now;
+            let mut sits = None;
+            while t.now - began < 2500.0 {
+                let is_down = t.now - began < down;
+                t.a.wish.look(t.now, Some([t.now == began, is_down]), true);
+                t.a.nearest_wheel = Some(copy);
+                sits = t.frame(3.0, 0.0, DRIVER, true);
+            }
+            assert_eq!(sits, wants.map(|s| (copy, s)), "down {down}, own car close by {own_there}: {:?}", t.lines.lock().unwrap());
+            if own_there && wants.is_none() {
+                // The same tap, and this time the game went for the friend's car: it is stopped, and the own one it is.
+                t.a.wish.look(t.now, Some([true, true]), true);
+                t.a.turn_away(t.now, me, (copy, DRIVER));
+                assert!(t.a.undecided && t.a.boarding.is_none(), "still down, so it may become a hold");
+                t.a.wish.look(t.now, Some([false, false]), true);
+                for _ in 0..60 {
+                    sits = t.frame(3.0, 0.0, DRIVER, true);
+                }
+                assert_eq!(sits, Some((own, DRIVER)), "{:?}", t.lines.lock().unwrap());
+            }
+            pretend::with(|w| {
+                w.all.get_mut(&copy).unwrap().seats = Default::default();
+                w.all.get_mut(&me).unwrap().pos = [0.0, 0.0, Z11];
+            });
+            pretend::remove(own);
+            pretend::remove(copy);
+        }
     }
 
     /// Scenario 2, this player's side: they sit beside the friend, who drives, and this game takes them and the copy
