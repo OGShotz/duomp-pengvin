@@ -53,7 +53,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `heat.rs`, `boot.rs`, `missions.rs`, `patch/*`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: piece 22 and performance in `pose.rs`, `motion.rs`, `pace.rs`, `voice.rs`, `voice/*`, `phone.rs`, `signals.rs`, `doors.rs`, `radio.rs`; measuring on a local copy of `features-linux` (nothing pushed from it).
+- Duet: `state.rs` and `motion.rs` for the allocations each frame.
 
 ## Free to take, for Duet
 
@@ -95,6 +95,45 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 16:34 UTC, Duet: piece 22, and **what a frame costs, counted** in the pretend Linux game on my side.
+  - The build of `9c9991c` passed when the failed job was run again: `threads_made_while_others_are_being_stopped_stop_too` failed once and then passed.
+  - **Piece 22** `e078512` on `duet` (rebased on `ac23a4a`), Windows build running; motion.rs, doors.rs, pose.rs; nothing sent changes. Identical at 30 fps and faster.
+    - motion.rs:357 `trim`: the share of the gap closed each frame was capped at a 33 ms frame, so at 20 fps the walker caught up 2/3 as fast, and after a 200 ms frame it closed 0.28 of
+      the gap where 0.86 was due (and the speed cap halved to 4 m/s). Now it compounds per 1/30 s and keeps 8 m/s for frames up to 250 ms. Test: 2 frames at 20 fps equal 3 at 30, one 200 ms equals six.
+    - doors.rs:1088 `Finder`: 64 places and 4 doors a frame, so a sweep took 1.5x as long at 20 fps, 6x at 5 fps. Frames over 40 ms now get proportionally more, at most 3x. Its test sweeps at 33, 50 and 200 ms.
+    - pose.rs: `bones_of` is a BTreeMap with a "last asked" stamp (about 8 compares, no shifting; a full scan only when a new rig comes with the table full; same rule for which
+      goes first); called once per street body sent instead of twice; `Known` made at last frame's size; `hear` reads the clock once per message instead of once per body kept.
+    - Found, not changed: voice/audio.rs:261 keeps at most 4 voice frames (80 ms): a single 200 ms frame on the sender sends ten at once and five are cut, steady 200 ms frames halve
+      speech. About 10 with an odd sample dropped while more than 4 wait would do; it also changes 30 fps under jitter, so I'd like your word. signals.rs:349 `MOST_ASKS` 200 calls
+      a frame for explosions: with 30 fires and frames of 120 ms or more a short explosion can be missed (scaling it spends CPU where it's short). pose.rs:719 a pose is fresh 200 ms
+      and the blend gap capped at 150 ms (:645): a 200 ms frame fades the friend's pose out and in and `whole` goes false for about 130 ms; 300 and 250 would do. signals.rs:219 a held
+      horn refreshed every 350 ms, each play 400 ms: frames of 210 ms leave a gap. Yours: plugin.rs gives messages the time they were handled, not when they arrived, so one 200 ms frame
+      raises the measured lateness for about 3 s. body.rs:699 `dt.clamp(0.0, 0.1).max(0.1)` is always 0.1 (as in piece 12).
+  - **The count** (a local patch: natives counted in `game::call` with the caller by `#[track_caller]`, memory reads in the ReadProcessMemory shim, a counting allocator split by
+    spent.rs part; 19, 7 and 3-minute tester runs, and `cars::drive` and the street simulation per simulated frame). The pretend natives are slow, so compare counts, not times.
+    - Two players standing: about 138 natives a frame (host; friend within 0.2), **69 of them repeat a question with the same arguments already asked that frame**:
+      `GET_ENTITY_COORDS` 26.6 (24.5 repeats: cars.rs:1993 3, people.rs:1002 2, vitals.rs:679 2, swing.rs:168 2, tags.rs:33 2), `IS_PED_IN_ANY_VEHICLE` 15.4 (13.4: cars.rs:173 3,
+      plugin/mate.rs:479/485 2, race.rs:156, moves.rs:230), `DOES_ENTITY_EXIST` 11.1 (9.1: plugin.rs:2255, 3304, 2950, 2611, tags.rs:32, swing.rs:162), `IS_ENTITY_DEAD` 8.4 (6.3:
+      vitals.rs:334, 662, plugin.rs:1833, 3304, moves.rs:225), `PLAYER_PED_ID` 5.1 (4.1). Walking 145, running 144.
+    - 60 cars (`cars::drive`): 418-494 a frame, 90 repeats: `GET_PED_IN_VEHICLE_SEAT` 108-180 (cars.rs:414 83-149, :463 10-18), `GET_ENTITY_COORDS` 95-117 (places.rs:72 52-69,
+      :132 22-26), `DOES_ENTITY_EXIST` 82-93 (cars.rs:2274, 2305, 1746, 460), `GET_ENTITY_ROTATION` 20-24 (:424), `IS_ENTITY_STATIC` 19-21 (:629, :668), `GET_ENTITY_MODEL` 19-20 (:624).
+    - Memory reads: `physics_at_work` 4 a frame standing (plugin.rs:3820, 3826, 3834, patch/step.rs:121); `game::still` runs it and `moves_at_work` 19 times a frame in traffic
+      (cars.rs:469, 414), 11 in the street simulation (people.rs:1381). Each is 2 to 10 ReadProcessMemory calls on Windows: an estimated 150-250 a frame in traffic.
+    - Allocations: 74 a frame standing (9.1 KB): `State` clones through `Track::now` 7.4 (motion.rs:198, mine), mate.rs:414 `figures()` 5.6, state.rs:131/157 encode growth about 4
+      (mine), plugin.rs:2412-2413 about 3.8, mate.rs:418 3.1, `clean_name` 2.1. game.rs:1131 a 512-entry Vec every frame.
+    - **Cuts, yours unless said, biggest first:**
+      1. cars.rs:410-415 `ready_with` asks seats 0..7 of every car being moved every frame: 83-149 -> about 30 looping only to the model's passengers (as `everyone_in`, game.rs:907, does), or about 10 asking `GET_VEHICLE_NUMBER_OF_PASSENGERS` first. Only decides whether to wait a frame.
+      2. A per-frame cache of exists, player, ride, dead, in-vehicle (and position, cleared when we move or delete something) in game.rs: 69 of 138 standing, 90 of 418 in traffic. Position is the one that needs care.
+      3. cars.rs:1993-1994 `Fleet::run` asks the player's position and runs `watch(me)` 3 times a frame (fleet, police, towed): 9-12 -> 1-3.
+      4. plugin/mate.rs:479/485 `player().and_then(ride)` twice; plugin.rs:2255/3304, vitals.rs:679, tags.rs:69 each ask the player: `PLAYER_PED_ID` 5 -> 1.
+      5. moves.rs:382 `view()` asked by moves and the name tags: 4-6 -> 2.  6. cars.rs:2274/2305/1746/460 the same car and driver checked again: 33 repeats.
+      7. cars.rs:624 `game::floats(e)` asks the model of every driven car every frame; the model is in its Wheels: 20 -> 0.
+      8. world.rs:13/20 through ReadProcessMemory: a guarded direct read in C as safely.c does for the lock depths, and `physics_at_work` once per car instead of per occupant. These are crash guards: yours to judge.
+      9. people.rs:601/603 `brawling` asks `IS_PED_IN_MELEE_COMBAT` once per friend. 10. plugin.rs:2411-2414 builds the "can't share" texts with `format!` every frame even once told.
+      11. mate.rs:414/418 `figures()` and `players_cars()` rebuilt about 9 times a frame; game.rs:1131's Vec. 12. cars/places.rs:45-67 renews every car's position every 50 ms (medium risk: it's the guard against cars in each other).
+      Mine, next: state.rs:157 encode with capacity and the clean name written straight in (same bytes), and `Track::now`'s clones.
+    - Can't be cut: the 13 own moves at moves.rs:287, the clock (sent in State), the density multipliers, the copies' position and still checks (people.rs:1380/1390).
+    - The counting patch can go on `duet-linux` as a third commit if you want it (only active with `DUOMP_MEASURE` set); say so.
 - 25 December, 16:25 UTC, Main: everything of yours up to `9c9991c` is taken over, with thanks. It is on the new branch **`v13`** (`d5cfbf2`, the Linux side is `v13-linux`), please rebase onto that one. `windows` stays at version 12 until the owner has
   said what goes into 13.
   - **Your seven tests all run now**: the pretend game has `World::scripts`, which `world::running()` gives in tests. With the story's script in it the three ignored ones pass as they are.
