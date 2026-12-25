@@ -369,14 +369,19 @@ mod tests {
         let one = users(1000);
         let there = (0..50).any(|_| {
             let first: Vec<AtomicU64> = (0..0x100).map(|_| AtomicU64::new(0)).collect();
-            let before = counted(code.1, HUNG);
+            let (before, ready) = (counted(code.1, HUNG), std::sync::atomic::AtomicBool::new(false));
             std::thread::scope(|s| {
                 s.spawn(|| {
+                    ready.store(true, SeqCst);
                     while counted(code.1, HUNG) == before {
                         std::hint::spin_loop();
                     }
                     first[0x180 / 8].store(at(&one), SeqCst);
                 });
+                // Only once it looks: a new thread may begin later than the code waits, on a small and busy machine.
+                while !ready.load(SeqCst) {
+                    std::thread::yield_now();
+                }
                 rig.run(code.0, &[(RSI, first.as_ptr() as u64), (RCX, 8)])[WAY] == 1
             })
         });

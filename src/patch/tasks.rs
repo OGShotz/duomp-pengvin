@@ -256,7 +256,11 @@ mod tests {
             all.done.store(true, SeqCst);
             say.send(emptied).unwrap();
         });
-        (0..3).map(|_| ended.recv_timeout(Duration::from_secs(60)).expect("they wait for each other")).sum()
+        (0..3).map(|_| ended.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| {
+            // Not left running into the tests after this one, which they would hold up.
+            all.done.store(true, SeqCst);
+            panic!("they wait for each other: {e:?}")
+        })).sum()
     }
 
     #[test]

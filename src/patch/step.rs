@@ -229,12 +229,24 @@ mod tests {
         alike(&ours, &rig.run(rig.games(&STEP_IS), &regs), &[]);
         let quick = (0..20).map(|_| {
             word(data).store(u32::MAX, SeqCst);
-            let gone = std::thread::spawn(move || word(data).store(0, SeqCst));
-            let began = Instant::now();
-            rig.run(code, &regs);
-            let took = began.elapsed();
-            gone.join().unwrap();
-            took
+            let (before, ready) = (counted(data, STEP), AtomicBool::new(false));
+            std::thread::scope(|s| {
+                // The change ends while the step waits for it, and a thread that begins late, as on a small and
+                // busy machine, does not make it end only after the step has stopped waiting.
+                s.spawn(|| {
+                    ready.store(true, SeqCst);
+                    while counted(data, STEP) == before {
+                        std::hint::spin_loop();
+                    }
+                    word(data).store(0, SeqCst);
+                });
+                while !ready.load(SeqCst) {
+                    std::thread::yield_now();
+                }
+                let began = Instant::now();
+                rig.run(code, &regs);
+                began.elapsed()
+            })
         });
         assert!(quick.min().unwrap() < took);
     }
