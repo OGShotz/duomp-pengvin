@@ -265,6 +265,19 @@ pub fn threads() -> Vec<Thread> {
     }).collect()
 }
 
+/// Only which scripts run, by the names' hashes: this is asked several times a second, and the rest of [`threads`] takes
+/// five looks at each of them.
+pub fn running() -> Vec<u32> {
+    let Some(base) = base() else { return Vec::new() };
+    let (Some(list), Some(n)) = (pointer(base + THREADS), read::<1>(base + THREAD_COUNT)) else { return Vec::new() };
+    let n = (n[0] & 0xFFFF).min(512) as usize;
+    let hash = |t: usize| {
+        let t = read::<37>(t + 0x2B8)?; // up to 0x34C
+        (t[36] != 0 && t[35] & 0xFF < 4).then_some(t[0])
+    };
+    (0..n).filter_map(|i| hash(pointer(list + i * 8)?)).collect()
+}
+
 fn printable(raw: &[u8]) -> String {
     raw.split(|b| !(0x20..0x7F).contains(b)).filter(|r| r.len() >= 4).max_by_key(|r| r.len()).map_or(String::new(), |r| String::from_utf8_lossy(r).into())
 }
