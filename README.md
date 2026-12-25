@@ -68,7 +68,10 @@ Only keep one copy of the mod in there. If you've got an older one with a differ
 - **New join code** makes a new one while you play, and the old one stops working. Everyone who's in stays in.
 - **Kick** (when you're hosting) throws someone out and changes the code too, so they can't come back with the old one. Both need Enter twice.
 - Joining: copy the whole code, then **Join with copied code**.
-- **Enter** opens the chat.
+- **Auto join last** (below Autohost, off at first) joins the game you were in last by itself. Only one of the two can be on.
+- **Autohost** (at the top of F6, off at first) creates your game a few seconds after you're in your story. The join code stays the same.
+- Next to a friend's car **tapping** F (Y or Triangle on a controller) takes your own car if it's close by, and **holding** it takes your friend's.
+- **T** opens the chat, unless your phone is out. Enter sends, Esc cancels.
 - **F2** marks a spot you both can see.
 - **F3** twice takes you to your friend. It loads the place first, then puts you there. If they're driving it puts you in their car.
 - Hold **N** to talk. Whoever is near you hears it from where you stand, and everyone in your car always does. **Experimental** in F6 has it as **Voice chat**: hold the key, open, or off. The microphone is only open while you talk and about 20 seconds after

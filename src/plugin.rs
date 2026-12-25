@@ -54,6 +54,8 @@ const SEND_MS: f64 = 16.0;
 const SEEN_WELL: f32 = 150.0;
 const CLIMB_MS: f64 = 400.0;
 const GETS_IN: f32 = 6.0;
+/// The player's own vehicle this close is what a tap of the button means, even if the friend's is closer.
+const OWN_NEAR: f32 = 8.0;
 const STOPS_MS: f64 = 500.0;
 const SHARED_SAVE: &str = "shared-save.bin";
 const TRAFFIC_MS: f64 = 66.0;
@@ -84,6 +86,14 @@ struct Settings {
     flinch: bool,
     share_scenes: bool,
     auto_update: bool,
+    /// Whether a game is created by itself when this game starts.
+    host_at_start: bool,
+    /// What is said at the top of the screen: of the line, of a friend whose game waits, of the stars.
+    tell_line: bool,
+    tell_paused: bool,
+    tell_wanted: bool,
+    /// Or the last game joined again. Never both.
+    join_at_start: bool,
     free_roam: bool,
     guards: bool,
     share_doors: bool,
@@ -155,6 +165,11 @@ impl Settings {
             flinch: on("flinch", true),
             share_scenes: on("share_scenes", false),
             auto_update: on("auto_update", true),
+            host_at_start: on("host_at_start", false),
+            tell_line: on("tell_connection", true),
+            tell_paused: on("tell_paused", true),
+            tell_wanted: on("tell_wanted", true),
+            join_at_start: on("join_at_start", false) && !on("host_at_start", false),
             free_roam: on("free_roam", true),
             guards: on("crash_guards", true),
             share_doors: on("doors_shared", true),
@@ -193,7 +208,7 @@ impl Settings {
         text += &format!("voice={}\nvoice_key={}\nvoice_far={}\nvoice_volume={}\n", self.voice.mode.word(), crate::voice::key_name(self.voice.key), self.voice.far as u8, self.voice.volume);
         text += &format!("host_cars={}\nhost_people={}\n", self.host_cars, self.host_people);
         for (k, v) in [("names", self.names), ("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("host_at_start", self.host_at_start), ("join_at_start", self.join_at_start), ("tell_connection", self.tell_line), ("tell_paused", self.tell_paused), ("tell_wanted", self.tell_wanted), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
@@ -253,6 +268,8 @@ struct Boarding {
     next: f64,
     more: u8,
     asked: Option<f64>,
+    /// Till then the game may still be letting go of another vehicle.
+    lets_go: f64,
 }
 
 /// A friend's vehicle that the player sits in, when the friend's game takes it somewhere else at once, as missions do.
@@ -382,10 +399,34 @@ impl Leap {
 /// So long after a friend was last in the game, their character is taken away.
 const GONE_MS: f64 = 30_000.0;
 
+/// Hosting by itself, once after the game's start: when the player has stood in their story for a moment, unless they
+/// went online themselves before.
+#[derive(Default)]
+struct FirstHost {
+    since: Option<f64>,
+    over: bool,
+}
+
+impl FirstHost {
+    const AFTER_MS: f64 = 5000.0;
+
+    /// `taken`: a game is on already or was, or the friend's story is loaded, which is joined again. Yes only once.
+    fn now(&mut self, now: f64, there: bool, taken: bool) -> bool {
+        self.over |= taken;
+        if self.over || !there {
+            self.since = None;
+            return false;
+        }
+        self.over = now - *self.since.get_or_insert(now) >= Self::AFTER_MS;
+        self.over
+    }
+}
+
 struct App {
     dir: PathBuf,
     /// Since when no friend is in the game any more, while their character is still there.
     gone_since: Option<f64>,
+    first_host: FirstHost,
     start: Instant,
     log: Log,
     menu: Menu,
@@ -448,6 +489,8 @@ struct App {
     carried: aboard::Carried,
     pilot: Option<Id>,
     nearest_wheel: Option<Entity>,
+    /// The game went for the friend's vehicle and was stopped, as the button may be tapped for the player's own or held.
+    undecided: bool,
     last_car: Option<Entity>,
     sender: Sender,
     fleet: Fleet,
@@ -588,9 +631,9 @@ impl App {
             saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("Off after the game ended twice: {w}"))), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
-            dir, gone_since: None, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
+            dir, gone_since: None, first_host: FirstHost::default(), start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
-            exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
+            exact_tried: false, boarding: None, undecided: false, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
             cops: (people::Sender::default().police(), cars::Sender::default().police()),
             cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, fighters_at: 0.0, real_drivers: Default::default(), real_riders: Default::default(), riders: Default::default(), check: None,
@@ -707,6 +750,8 @@ impl App {
             pvp: self.set.pvp,
             look: self.set.look,
             auto_update: self.can_update.then_some(self.set.auto_update),
+            host_at_start: self.set.host_at_start,
+            join_at_start: self.set.join_at_start,
             others: if self.hosting { status.players.iter().filter(|s| s.id != HOST_ID).map(|s| (*s, self.name_at(*s))).collect() } else { Vec::new() },
             asked: self.asked.filter(|a| self.now() - a.1 < 5000.0).map(|a| a.0),
             pvp_on: self.vitals.pvp_on(),
@@ -1060,6 +1105,20 @@ impl App {
             Act::ShareWeather => self.set.share_weather ^= true,
             Act::Pvp => self.set.pvp ^= true,
             Act::AutoUpdate => self.set.auto_update ^= true,
+            Act::JoinAtStart => {
+                self.set.join_at_start ^= true;
+                self.set.host_at_start &= !self.set.join_at_start;
+                self.say(match (self.set.join_at_start, self.last_code.is_some()) {
+                    (false, _) => "Auto join is off",
+                    (true, true) => "Auto join is on: from the next start on you join your last game by yourself",
+                    (true, false) => "Auto join is on: join a game once, and the next start joins it again",
+                });
+            }
+            Act::HostAtStart => {
+                self.set.host_at_start ^= true;
+                self.set.join_at_start &= !self.set.host_at_start;
+                self.say(if self.set.host_at_start { "Autohost is on: from the next start on your game is created by itself" } else { "Autohost is off" });
+            }
             Act::Look => {
                 self.set.look = (self.set.look + 1) % crate::menu::LOOKS.len() as u8;
                 game::note(&format!("look for the friend: {}", crate::menu::LOOKS[usize::from(self.set.look)].0));
@@ -1231,7 +1290,7 @@ impl App {
         if game::board_off() {
             return self.say(game::BOARD_OFF);
         }
-        self.boarding = Some(Boarding { car, until: self.now() + 8000.0, next: 0.0, more: 3, asked: None });
+        self.boarding = Some(Boarding { car, until: self.now() + 8000.0, next: 0.0, more: 3, asked: None, lets_go: 0.0 });
         self.trip_to = self.whose;
         self.say("Getting in...");
     }
@@ -1239,7 +1298,9 @@ impl App {
     fn asks_in(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, going: Option<(Entity, i32)>) {
         let Some(asked) = self.wish.since() else { return };
         let theirs = self.their_seat.filter(|t| t.1 == DRIVER && game::alive(t.0)).map(|t| t.0);
-        if self.boarding.is_some() || going.is_some_and(|g| Some(g.0) != theirs) {
+        let elsewhere = going.is_some_and(|g| Some(g.0) != theirs);
+        if self.boarding.is_some() || elsewhere && !self.wish.down() {
+            self.undecided = false;
             return self.wish.done();
         }
         let Some(car) = theirs.filter(|_| mine.is_none()) else { return };
@@ -1249,14 +1310,45 @@ impl App {
         if self.stows(me) {
             return self.wish.done();
         }
-        let off = distance(game::position(car), game::position(me));
-        if off < GETS_IN {
-            self.wish.done();
-            let wait = if now - self.barred_at < 200.0 { 100.0 } else { (asked + 300.0 - now).max(0.0) };
-            self.boarding = Some(Boarding { car, until: now + 6000.0, next: now + wait, more: 3, asked: Some(asked) });
-            self.trip_to = self.whose;
-            (self.log)(&format!("seats: asked in {:.0} ms ago, {off:.1} m off, seated in {wait:.0} ms", now - asked));
+        let here = game::position(me);
+        let off = distance(game::position(car), here);
+        if off >= GETS_IN {
+            return;
         }
+        // Something else is close by: a tap is the game's business, as without us, and holding the button means the friend's.
+        let own = self.own_near(here, car);
+        if (elsewhere || own.is_some() || !self.is_nearest(now, here, car, off)) && !self.wish.held(now) {
+            if !self.wish.down() {
+                self.wish.done();
+                if std::mem::take(&mut self.undecided) && going.is_none() {
+                    self.into_own(me, own);
+                }
+            }
+            return;
+        }
+        self.undecided = false;
+        self.wish.done();
+        let wait = if elsewhere { 150.0 } else if now - self.barred_at < 200.0 { 100.0 } else { (asked + 300.0 - now).max(0.0) };
+        if elsewhere {
+            game::finish(me);
+        }
+        self.boarding = Some(Boarding { car, until: now + 6000.0, next: now + wait, more: 3, asked: Some(asked), lets_go: if elsewhere { now + 1000.0 } else { 0.0 } });
+        self.trip_to = self.whose;
+        (self.log)(&format!("seats: asked in {:.0} ms ago, {off:.1} m off, seated in {wait:.0} ms", now - asked));
+    }
+
+    /// The vehicle the player drove last that stands close by with nobody at its wheel.
+    fn own_near(&self, here: [f32; 3], theirs: Entity) -> Option<Entity> {
+        let off = |e: &Entity| distance(game::position(*e), here);
+        self.used.iter().copied().filter(|e| *e != theirs && game::alive(*e) && !game::dead(*e) && off(e) < OWN_NEAR && game::in_seat(*e, DRIVER).is_none())
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+    }
+
+    fn into_own(&mut self, me: Entity, own: Option<Entity>) {
+        let Some(own) = own.filter(|e| game::seat_free(*e, DRIVER)) else { return };
+        (self.log)("seats: a tap, so the player's own vehicle and not the friend's");
+        game::board(me, own, DRIVER);
+        self.say("Your own car. Hold the button to ride with your friend");
     }
 
     fn stars(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>) {
@@ -1296,7 +1388,7 @@ impl App {
         let Some(theirs) = self.track.latest().filter(|_| self.stage > 0 && now - self.heard_at < 2000.0).map(|f| f.wanted) else { return };
         if theirs != self.their_stars {
             let name = self.track.latest().map(|f| f.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Your friend".into());
-            self.say(&match theirs { 0 => format!("{name} lost the police"), n => format!("{name} is wanted: {n} star{}", if n == 1 { "" } else { "s" }) });
+            if self.set.tell_wanted { self.say(&match theirs { 0 => format!("{name} lost the police"), n => format!("{name} is wanted: {n} star{}", if n == 1 { "" } else { "s" }) }) }
             self.their_stars = theirs;
         }
         if !self.shares_streets() {
@@ -1335,7 +1427,7 @@ impl App {
         if let Some(n) = self.wanted.together(now, self.stars.0, theirs, near).filter(|_| !self.set.no_police) {
             (self.log)(&format!("crime together: friend at {n} stars, from {}", self.stars.0));
             game::raise_wanted(me, n);
-            self.say("Wanted together: the police want you both");
+            if self.set.tell_wanted { self.say("Wanted together: the police want you both") }
         }
         let same_car = mine.is_some_and(|m| self.their_seat.is_some_and(|s| s.0 == m.0));
         if let Some(n) = self.wanted.accomplice(now, self.stars.0, theirs, same_car && !self.set.no_police) {
@@ -1626,8 +1718,18 @@ impl App {
         if !late {
             game::finish(me);
         }
+        if !late && self.boarding.is_none() && !self.wish.held(now)
+            && let Some(own) = self.own_near(game::position(me), car)
+        {
+            // A tap means their own. While the button is still down it may become a hold, see `asks_in`.
+            self.undecided = self.wish.down() && self.wish.since().is_some();
+            if !self.undecided {
+                self.into_own(me, Some(own));
+            }
+            return;
+        }
         let (until, more, asked) = self.boarding.take().filter(|b| b.car == car).map_or((now + 6000.0, 3, None), |b| (b.until, b.more, b.asked));
-        self.boarding = Some(Boarding { car, until, next: now + 150.0, more, asked });
+        self.boarding = Some(Boarding { car, until, next: now + 150.0, more, asked, lets_go: 0.0 });
         self.trip_to = self.whose;
     }
 
@@ -1693,17 +1795,22 @@ impl App {
         if far >= GETS_IN {
             return;
         }
-        if now - self.nearest.1 > 100.0 {
-            let away = self.own_cars.away();
-            self.nearest = (!game::vehicles().into_iter().any(|e| e != car && !away.contains(&e) && distance(game::position(e), here) < far), now);
-        }
-        if self.nearest.0 && !barred && !crate::things::at_trunk(here, game::position(car), game::heading(car)) {
+        if self.is_nearest(now, here, car, far) && !barred && self.own_near(here, car).is_none() && !crate::things::at_trunk(here, game::position(car), game::heading(car)) {
             if self.my.things.holds() {
                 crate::arms::told("the enter key is off with something in the hand", &format!("{far:.1} m from the friend's car"));
             }
             travel::bar_cars();
             (self.barred, self.barred_at) = (true, now);
         }
+    }
+
+    /// Whether no other vehicle is closer than the friend's, looked at ten times a second.
+    fn is_nearest(&mut self, now: f64, here: [f32; 3], car: Entity, far: f32) -> bool {
+        if now - self.nearest.1 > 100.0 {
+            let away = self.own_cars.away();
+            self.nearest = (!game::vehicles().into_iter().any(|e| e != car && !away.contains(&e) && distance(game::position(e), here) < far), now);
+        }
+        self.nearest.0
     }
 
     fn keep_seat(&mut self, seat: Option<(Entity, i32)>, mine: Option<(Entity, i32)>) {
@@ -1751,13 +1858,18 @@ impl App {
             }
             return self.say("You got in");
         }
+        if b.lets_go > 0.0 && mine.is_some() {
+            // The other one was quicker: they sit in it.
+            self.boarding = None;
+            return;
+        }
         if game::board_off() {
             self.boarding = None;
             return self.say(game::BOARD_OFF);
         }
         if let Some((into, _)) = game::entering(me) {
             b.next = b.next.max(now + 200.0);
-            if into != car || now > b.until {
+            if into != car && now > b.lets_go || now > b.until {
                 self.boarding = None;
             }
             return;
@@ -2315,7 +2427,8 @@ impl App {
                 self.loading_hidden = true;
                 continue;
             }
-            let may_open = !self.menu.open && (self.link.is_some() || self.test);
+            // On the phone, T may be a letter.
+            let may_open = !self.menu.open && (self.link.is_some() || self.test) && !self.my.phone.out(now);
             if self.chat.press(&p, may_open, now) {
                 continue;
             }
@@ -2366,9 +2479,10 @@ impl App {
             self.say_for(15_000.0, &said);
         }
         self.loading_news(now, loading.as_ref());
-        if self.slow.due(now, status.ping_ms.filter(|_| status.connected)) {
-            self.chat.say(&format!("The connection is slow right now ({} ms): your friend may jump about", status.ping_ms.unwrap_or(0)), now);
+        if self.slow.due(now, status.ping_ms.filter(|_| status.connected)) && self.set.tell_line {
+            self.say(&format!("Slow connection: {} ms", status.ping_ms.unwrap_or(0)));
         }
+        self.host_at_start(now, me, &status);
         self.rejoin_host(now, me.is_some());
         let partner = self.lobby(now, &status);
         self.linked = status.connected && partner.is_some();
@@ -3310,6 +3424,20 @@ impl App {
         self.loading_step = step;
     }
 
+    /// Before `rejoin_host`, which forgets that the friend's story is loaded.
+    fn host_at_start(&mut self, now: f64, me: Option<Entity>, status: &Status) {
+        let taken = self.link.is_some() || self.test || self.rejoin.is_some();
+        if self.first_host.now(now, me.is_some() && !self.menu.open && !self.pause.on(now), taken) {
+            if self.set.join_at_start && self.last_code.is_some() {
+                self.act(Act::Rejoin, me, status);
+                return self.chat.say("Joining your last game. F6 has the switch for this", now);
+            }
+            if !self.set.host_at_start { return }
+            self.act(Act::Create, me, status);
+            self.chat.say("You're hosting: friends can join with your code. F6 has it, and the switch for this", now);
+        }
+    }
+
     fn rejoin_host(&mut self, now: f64, in_world: bool) {
         let Some(host) = self.rejoin.clone().filter(|_| in_world && self.link.is_none() && !self.test) else { return };
         let Some(code) = self.last_code.clone() else {
@@ -3630,14 +3758,18 @@ impl App {
             };
             self.menu.draw(&items(&self.facts(status)), &line, note);
         } else if !note.is_empty() {
-            game::text(note, 0.5, 0.06, 0.36, 0xFFFF_FFFF, Align::Centre);
+            notice(note, 0.064, WHITE);
         } else if let Some(hint) = self.ambience.hint(self.now()) {
-            game::text(&hint, 0.5, 0.06, 0.36, 0xFFFF_FFFF, Align::Centre);
+            notice(&hint, 0.064, WHITE);
         }
         let silent = self.now() - self.heard_at;
         if let Some(n) = self.joined.as_ref().filter(|_| silent > 1500.0 && !self.test) {
-            let why = if self.friend_waits() { "is loading or in a menu" } else { "isn't answering" };
-            game::text(&format!("{n}'s game {why} ({:.0} s)", silent / 1000.0), 0.5, 0.03, 0.34, 0xE8B8_48FF, Align::Centre);
+            let secs = silent / 1000.0;
+            match self.friend_waits() {
+                true if self.set.tell_paused => notice(&format!("{n} is paused  {secs:.0} s"), 0.024, 0x8FB8_FFFF),
+                false if self.set.tell_line => notice(&format!("{n}: no connection  {secs:.0} s"), 0.024, 0xE8B8_48FF),
+                _ => {}
+            }
         }
         self.race.draw(self.now(), self.menu.open);
         if self.set.debug {
@@ -3648,6 +3780,18 @@ impl App {
             }
         }
     }
+}
+
+const WHITE: u32 = 0xFFFF_FFFF;
+
+/// One line at the top of the screen, on a dark strip as wide as it is, with the colour of its kind along the left edge.
+fn notice(text: &str, y: f32, colour: u32) {
+    const SCALE: f32 = 0.3;
+    let wide = crate::chat::wide(text, SCALE, crate::chat::aspect()) + 0.02;
+    let left = 0.5 - wide / 2.0;
+    game::rect(left, y, wide, 0.032, 0x1210_18C8);
+    game::rect(left, y, 0.002, 0.032, colour);
+    game::text(text, 0.5, y + 0.005, SCALE, WHITE, Align::Centre);
 }
 
 const ENTER: u32 = 0x0D;
@@ -4326,6 +4470,82 @@ mod tests {
         assert!(distance(here, [x, 0.0, Z11]) < 30.0, "the player stayed {} m behind", distance(here, [x, 0.0, Z11]));
         assert!(t.a.leap.out.is_none());
         assert!(now_in.is_some_and(|m| Some(m.0) == theirs && m.0 != copy), "in their car again");
+    }
+
+    #[test]
+    fn hosting_by_itself_comes_once_and_never_over_what_the_player_chose() {
+        // In the story for five seconds in a row, then once and never again.
+        let mut h = FirstHost::default();
+        assert!(!h.now(0.0, false, false) && !h.now(60_000.0, true, false) && !h.now(63_000.0, true, false));
+        assert!(!h.now(64_000.0, false, false), "a menu or a loading screen begins the wait anew");
+        assert!(!h.now(65_000.0, true, false) && !h.now(69_900.0, true, false) && h.now(70_000.0, true, false));
+        assert!(!h.now(70_016.0, true, false) && !h.now(500_000.0, true, false), "not again after leaving");
+        // Whoever joined or created one before stays with that, also once they have left.
+        let mut h = FirstHost::default();
+        assert!(!h.now(0.0, true, false) && !h.now(1000.0, true, true) && !h.now(90_000.0, true, false));
+    }
+
+    #[test]
+    fn the_switch_for_hosting_by_itself_is_off_at_first_and_kept() {
+        let dir = std::env::temp_dir().join(format!("duomp-host-start-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut set = Settings::load(&dir);
+        assert!(!set.host_at_start && !set.join_at_start);
+        set.join_at_start = true;
+        set.save(&dir);
+        assert!(Settings::load(&dir).join_at_start && !Settings::load(&dir).host_at_start);
+        set.host_at_start = true;
+        set.save(&dir);
+        assert!(Settings::load(&dir).host_at_start && !Settings::load(&dir).join_at_start, "never both");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The friend's car is right beside the player, their own a little further off. What the button does.
+    #[test]
+    fn a_tap_means_the_own_car_close_by_and_holding_the_button_the_friends() {
+        use crate::game::pretend::{self, Thing};
+        let _game = pretend::start();
+        // How long the button is down (ms), whether the own car is there: in which seat of whose car the player is then.
+        for (down, own_there, wants) in [(100.0, true, None), (700.0, true, Some(0)), (100.0, false, Some(0)), (700.0, false, Some(0))] {
+            let mut t = Ride11::new(&format!("tap-{down}-{own_there}"));
+            let me = t.me;
+            pretend::with(|w| w.all.get_mut(&me).unwrap().seats = Default::default());
+            let own = pretend::add(Thing { car: true, model: 9, pos: [if own_there { -5.0 } else { -400.0 }, 0.0, Z11], ..Thing::default() });
+            for _ in 0..200 {
+                t.frame(3.0, 0.0, DRIVER, true);
+            }
+            let copy = t.a.friend_car.entity().expect("a copy of their car");
+            pretend::with(|w| w.all.get_mut(&me).unwrap().pos = [0.0, 0.0, Z11]);
+            t.a.used = vec![own];
+            t.a.wish.look(t.now, Some([false, false]), true);
+            let began = t.now;
+            let mut sits = None;
+            while t.now - began < 2500.0 {
+                let is_down = t.now - began < down;
+                t.a.wish.look(t.now, Some([t.now == began, is_down]), true);
+                t.a.nearest_wheel = Some(copy);
+                sits = t.frame(3.0, 0.0, DRIVER, true);
+            }
+            assert_eq!(sits, wants.map(|s| (copy, s)), "down {down}, own car close by {own_there}: {:?}", t.lines.lock().unwrap());
+            if own_there && wants.is_none() {
+                // The same tap, and this time the game went for the friend's car: it is stopped, and the own one it is.
+                t.a.wish.look(t.now, Some([true, true]), true);
+                t.a.turn_away(t.now, me, (copy, DRIVER));
+                assert!(t.a.undecided && t.a.boarding.is_none(), "still down, so it may become a hold");
+                t.a.wish.look(t.now, Some([false, false]), true);
+                for _ in 0..60 {
+                    sits = t.frame(3.0, 0.0, DRIVER, true);
+                }
+                assert_eq!(sits, Some((own, DRIVER)), "{:?}", t.lines.lock().unwrap());
+            }
+            pretend::with(|w| {
+                w.all.get_mut(&copy).unwrap().seats = Default::default();
+                w.all.get_mut(&me).unwrap().pos = [0.0, 0.0, Z11];
+            });
+            pretend::remove(own);
+            pretend::remove(copy);
+        }
     }
 
     /// Scenario 2, this player's side: they sit beside the friend, who drives, and this game takes them and the copy
