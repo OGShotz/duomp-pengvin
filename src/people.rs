@@ -850,7 +850,8 @@ fn on_over(age: f64, far: f32, seen: bool) -> bool {
 }
 
 /// Longer than anyone's number stays theirs once nobody is near them.
-const DEALT_MS: f64 = 60_000.0;
+/// Whoever has the real one counts for as long as they live: who comes back into view meanwhile isn't begun anew.
+const DEALT_MS: f64 = 600_000.0;
 
 #[derive(Default)]
 pub struct Walkers {

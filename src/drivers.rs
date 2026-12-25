@@ -96,7 +96,8 @@ impl Real {
         if self.owed.is_empty() || !self.pace.may(now, 30.0) {
             return;
         }
-        self.done.retain(|_, d| now - d.2 < DONE_MS);
+        // For as long as that driver lives: the other game goes on counting from what it did to them before.
+        self.done.retain(|_, d| now - d.2 < DONE_MS || game::alive(d.1) && !game::dead(d.1));
         let here = game::position(me);
         for i in 0..self.owed.len() {
             let (h, _, by) = self.owed[i];
