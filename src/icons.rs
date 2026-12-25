@@ -2,6 +2,9 @@
 //!
 //! The two styles, the call for the name and how seldom an icon is moved are from FasterMP (playerblips.rs,
 //! GPL-3.0-or-later). They are made as the race's are: only in a round on a script thread that may own things.
+//!
+//! An icon belongs to the script it was made in, and the rounds come inside many of them. To all others the game says
+//! that it doesn't exist (DOES_BLIP_EXIST). Whether it is there is seen by where it is, which every script is told.
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_char};
 
@@ -12,6 +15,9 @@ use crate::motion::distance;
 const EACH_MS: f64 = 250.0;
 const AGAIN_MS: f64 = 5000.0;
 const MOVED: f32 = 0.35;
+/// More than this many made in five minutes: something is wrong, and the map is not to fill up.
+const MOST: usize = 12;
+const MOST_IN_MS: f64 = 300_000.0;
 /// One the pause map also has in its list, so a friend can be picked there. By itself it is teal.
 const STYLE: &str = "BLIP_STYLE_COMPANION";
 /// On top of it: a blue dot.
@@ -40,7 +46,8 @@ trait Maps {
     fn may(&mut self) -> bool;
     fn add(&mut self, at: [f32; 3]) -> Option<i32>;
     fn name(&mut self, icon: i32, name: &str);
-    fn exists(&mut self, icon: i32) -> bool;
+    /// Where it is, if it is there.
+    fn place(&mut self, icon: i32) -> Option<[f32; 3]>;
     fn put(&mut self, icon: i32, at: [f32; 3]);
     /// Whether it is gone.
     fn remove(&mut self, icon: i32) -> bool;
@@ -49,11 +56,11 @@ trait Maps {
 struct Game;
 impl Maps for Game {
     fn may(&mut self) -> bool {
-        ["BLIP_ADD_FOR_COORDS", "BLIP_ADD_MODIFIER", "SET_BLIP_COORDS", "REMOVE_BLIP", "DOES_BLIP_EXIST"].iter().all(|n| game::exists(n)) && game::owns_things()
+        ["BLIP_ADD_FOR_COORDS", "BLIP_ADD_MODIFIER", "SET_BLIP_COORDS", "GET_BLIP_COORDS", "REMOVE_BLIP", "DOES_BLIP_EXIST"].iter().all(|n| game::exists(n)) && game::owns_things()
     }
     fn add(&mut self, at: [f32; 3]) -> Option<i32> {
         let icon = game::call("BLIP_ADD_FOR_COORDS", &[game::hash(STYLE) & 0xFFFF_FFFF, game::xy(at), game::f(at[2])])[0] as i32;
-        if matches!(icon, 0 | -1) || !self.exists(icon) {
+        if matches!(icon, 0 | -1) {
             return None;
         }
         game::call("BLIP_ADD_MODIFIER", &[icon as u32 as u64, game::hash(LOOK) & 0xFFFF_FFFF]);
@@ -69,8 +76,8 @@ impl Maps for Game {
         let mut object = [0u64, 0, 0, &raw const provider as u64];
         game::call(SET_LABEL, &[icon as u32 as u64, object.as_mut_ptr() as u64]);
     }
-    fn exists(&mut self, icon: i32) -> bool {
-        game::yes(game::call("DOES_BLIP_EXIST", &[icon as u32 as u64]))
+    fn place(&mut self, icon: i32) -> Option<[f32; 3]> {
+        game::blip_at(icon)
     }
     fn put(&mut self, icon: i32, at: [f32; 3]) {
         game::call("SET_BLIP_COORDS", &[icon as u32 as u64, game::xy(at), game::f(at[2])]);
@@ -88,7 +95,6 @@ pub struct Friend {
 
 struct Icon {
     number: i32,
-    at: [f32; 3],
     name: String,
 }
 
@@ -100,6 +106,7 @@ pub struct Icons {
     /// Not before this: the game made none.
     again: f64,
     first: Option<f64>,
+    lately: Vec<f64>,
     made: u32,
     refused: u32,
 }
@@ -117,17 +124,18 @@ impl Icons {
         }
         self.looked = now;
         self.all.retain(|id, i| {
-            let there = game.exists(i.number);
+            let there = game.place(i.number).is_some();
             let stays = there && (map_open || friends.iter().any(|f| f.id == *id && label(&f.name) == i.name));
             if there && !stays { self.old.push(i.number) }
             stays
         });
         for f in friends {
-            if let Some(i) = self.all.get_mut(&f.id)
-                && distance(i.at, f.at) >= MOVED
+            if let Some(i) = self.all.get(&f.id)
+                && game.place(i.number).is_some_and(|at| distance(at, f.at) >= MOVED)
             {
                 game.put(i.number, f.at);
-                i.at = f.at;
+                // Not taken from this script: again in the next round, which is another's.
+                if game.place(i.number).is_some_and(|at| distance(at, f.at) >= MOVED) { self.looked = f64::MIN }
             }
         }
         let new = friends.iter().find(|f| !self.all.contains_key(&f.id) && f.at.iter().all(|v| v.is_finite() && v.abs() < 50_000.0));
@@ -136,12 +144,17 @@ impl Icons {
         }
         self.old.retain(|i| !game.remove(*i));
         let Some(f) = new.filter(|_| now >= self.again) else { return };
+        self.lately.retain(|t| now - t < MOST_IN_MS);
+        if self.lately.len() >= MOST {
+            return;
+        }
+        self.lately.push(now);
         // One at a time, and not over and over where the game takes none.
         match game.add(f.at) {
             Some(number) => {
                 let name = label(&f.name);
                 game.name(number, &name);
-                self.all.insert(f.id, Icon { number, at: f.at, name });
+                self.all.insert(f.id, Icon { number, name });
                 self.made += 1;
                 self.first.get_or_insert(now);
             }
@@ -166,10 +179,15 @@ mod tests {
 
     #[derive(Default)]
     struct Pretend {
-        there: BTreeMap<i32, ([f32; 3], String)>,
+        /// Where, the name, and the script it belongs to.
+        there: BTreeMap<i32, ([f32; 3], String, u32)>,
+        /// The one running now: another one each time.
+        script: u32,
         next: i32,
         closed: bool,
         full: bool,
+        /// Never says where one is.
+        blind: bool,
         calls: u32,
     }
     impl Maps for Pretend {
@@ -177,12 +195,18 @@ mod tests {
         fn add(&mut self, at: [f32; 3]) -> Option<i32> {
             self.calls += 1;
             self.next += 1;
-            (!self.full).then(|| { self.there.insert(self.next, (at, String::new())); self.next })
+            (!self.full).then(|| { self.there.insert(self.next, (at, String::new(), self.script)); self.next })
         }
         fn name(&mut self, icon: i32, name: &str) { self.there.get_mut(&icon).unwrap().1 = name.into() }
-        fn exists(&mut self, icon: i32) -> bool { self.there.contains_key(&icon) }
-        fn put(&mut self, icon: i32, at: [f32; 3]) { self.calls += 1; self.there.get_mut(&icon).unwrap().0 = at }
-        fn remove(&mut self, icon: i32) -> bool { self.there.remove(&icon); true }
+        fn place(&mut self, icon: i32) -> Option<[f32; 3]> { self.there.get(&icon).map(|t| t.0).filter(|_| !self.blind) }
+        fn put(&mut self, icon: i32, at: [f32; 3]) {
+            self.calls += 1;
+            if let Some(t) = self.there.get_mut(&icon).filter(|t| t.2 == self.script) { t.0 = at }
+        }
+        fn remove(&mut self, icon: i32) -> bool {
+            if self.there.get(&icon).is_some_and(|t| t.2 == self.script) { self.there.remove(&icon); }
+            !self.there.contains_key(&icon)
+        }
     }
     fn friend(id: Id, x: f32, name: &str) -> Friend {
         Friend { id, at: [x, 0.0, 5.0], name: name.into() }
@@ -196,7 +220,7 @@ mod tests {
     #[test]
     fn everyone_has_one_with_their_name_that_goes_along_and_goes_when_they_do() {
         let (mut i, mut g, mut now) = (Icons::default(), Pretend::default(), 1000.0);
-        let mut go = |g: &mut Pretend, f: &[Friend], open: bool| for _ in 0..60 { now += 16.0; i.step(now, f, open, g) };
+        let mut go = |g: &mut Pretend, f: &[Friend], open: bool| for n in 0..400 { now += 16.0; g.script = n % 7 * 3 % 5; i.step(now, f, open, g) };
         let names = |g: &Pretend| g.there.values().map(|t| (t.0[0], t.1.clone())).collect::<Vec<_>>();
         go(&mut g, &[friend(1, 10.0, "An<na>"), friend(2, 20.0, " ~ ")], false);
         assert_eq!(names(&g), [(10.0, "Anna".into()), (20.0, "Friend".into())]);
@@ -215,6 +239,13 @@ mod tests {
         g.closed = false;
         go(&mut g, &[], false);
         assert!(g.there.is_empty());
+    }
+
+    #[test]
+    fn whatever_the_game_says_the_map_never_fills_up() {
+        let (mut i, mut g) = (Icons::default(), Pretend { blind: true, ..Pretend::default() });
+        (0..15_000).for_each(|n| { g.script = n % 5; i.step(f64::from(n) * 16.0, &[friend(1, n as f32, "A")], false, &mut g) });
+        assert!(g.there.len() <= MOST, "{}", g.there.len());
     }
 
     #[test]

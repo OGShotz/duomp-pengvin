@@ -638,6 +638,9 @@ fn straight(e: Entity, to: [f32; 3], gait: f32) {
 /// Takes a map blip away; whether it is gone. Only in a round on a script thread that may own things,
 /// as blips are made, and only one that still exists: removed from anywhere else the game faulted
 /// (game+5e5331d, twice in the 0.2.47 race test). FasterMP checks it exists first too.
+///
+/// The game says it exists only to the script that made it, and the rounds come inside many scripts. So one that is
+/// there but another's stays for now: it goes in a round of its own script.
 pub fn remove_blip(b: i32) -> bool {
     #[repr(C, align(16))]
     struct Held([u64; 2]);
@@ -645,11 +648,20 @@ pub fn remove_blip(b: i32) -> bool {
         return false;
     }
     if !yes(call("DOES_BLIP_EXIST", &[b as u32 as u64])) {
-        return true;
+        return blip_at(b).is_none();
     }
     let mut h = Held([b as u32 as u64, 0]);
     call("REMOVE_BLIP", &[h.0.as_mut_ptr() as u64]);
     true
+}
+/// Where a map blip is, whichever script made it. None for one that isn't there: the game says the middle of the world
+/// then.
+pub fn blip_at(b: i32) -> Option<[f32; 3]> {
+    if !exists("GET_BLIP_COORDS") {
+        return None;
+    }
+    let r = call("GET_BLIP_COORDS", &[b as u32 as u64]);
+    Some([unf(r[0]), unf(r[0] >> 32), unf(r[1])]).filter(|p| *p != [0.0; 3])
 }
 /// What the game's own `_CREATE_MARKER` is handed, 8 bytes past a 16-byte boundary as it reads it: a
 /// pointer to the kind's table, then its fields from +8 on. This is the race checkpoint: the place, the

@@ -44,6 +44,7 @@ mod linux {
     static PLACES: Mutex<BTreeMap<u64, [f32; 3]>> = Mutex::new(BTreeMap::new());
     const LABEL: u64 = 0x6D50_6409_F43F_5177;
     static ICONS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+    static ICON_AT: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
     static NATIVES: &[(u32, u64, u32)] = &include!("../../natives.in");
 
     fn joaat(name: &str) -> u32 {
@@ -106,10 +107,17 @@ mod linux {
             r[0] = task.as_ptr() as u64;
             return r;
         }
-        // Is there, unlike a thing: an icon on the map.
+        // An icon on the map is there for the script that made it only, and the rounds are inside another each time.
         if hash == id("DOES_BLIP_EXIST") {
-            r[0] = (a[0] == 77).into();
+            r[0] = (a[0] == 77 && FRAME.load(SeqCst) % 5 == 0).into();
             return r;
+        }
+        if hash == id("GET_BLIP_COORDS") && !ICONS.lock().unwrap().is_empty() {
+            [r[0], r[1]] = bits(*ICON_AT.lock().unwrap());
+            return r;
+        }
+        if hash == id("SET_BLIP_COORDS") || hash == id("BLIP_ADD_FOR_COORDS") {
+            *ICON_AT.lock().unwrap() = [f32::from_bits(a[1] as u32), f32::from_bits((a[1] >> 32) as u32), f32::from_bits(a[2] as u32)];
         }
         if hash == LABEL {
             // As the game does it: the fourth method of what is in the object's fourth word gives the words.
@@ -550,6 +558,9 @@ mod linux {
         game.frames(60);
         assert!(!logged("stopped by an error") && !shown("stopped because of an error"), "the mod stopped itself");
         fs::write(room.join(format!("{who}.done")), "").unwrap();
+        // The first could still have been without the name.
+        let icons = ICONS.lock().unwrap().len();
+        assert!(icons <= 2, "the friend is on the map {icons} times");
         let other = room.join(if who == "host" { "friend.done" } else { "host.done" });
         game.until("the other is done too", 60, || other.exists());
         game.frames(60);
