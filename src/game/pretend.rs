@@ -69,6 +69,16 @@ pub struct Thing {
     pub hollow: bool,
     pub held: bool,
     pub born: Option<f64>,
+    /// One of the story's, how they stand to the player, and whether the player harmed them.
+    pub story: bool,
+    pub stands: u64,
+    pub harmed: bool,
+    /// What they hold and have with them, whom they fight, and whether a shot of theirs is seen now.
+    pub weapon: u32,
+    pub has: Vec<u32>,
+    pub foe: Entity,
+    pub fires: bool,
+    pub arm: Entity,
 }
 
 #[derive(Default)]
@@ -320,6 +330,8 @@ pub fn call(name: &'static str, args: &[u64]) -> Option<[u64; 2]> {
                 w.all.get_mut(&Entity { lo: b[0], hi: b[1] }).into_iter().for_each(|t| (t.melee, t.target) = (ms + 700.0, Entity { lo: b[2], hi: b[3] }));
                 return [0; 2];
             }
+            "IS_WEAPON_VALID" => return [1, 0],
+            "GET_WEAPONTYPE_GROUP" => return [crate::moves::name("group_rifle").into(), 0],
             _ => {}
         }
         let of = Entity { lo: args.first().copied().unwrap_or(0), hi: args.get(1).copied().unwrap_or(0) };
@@ -408,6 +420,24 @@ pub fn call(name: &'static str, args: &[u64]) -> Option<[u64; 2]> {
             "FREEZE_ENTITY_POSITION" => { t.held = args[2] != 0; if t.held { t.vel = [0.0; 3] } [0; 2] }
             "SET_ENTITY_VISIBLE" => { t.unseen = args[2] == 0; [0; 2] }
             "GET_ENTITY_HEALTH" => [t.hp.into(), 0],
+            "IS_ENTITY_A_MISSION_ENTITY" => [t.story.into(), 0],
+            "GET_CURRENT_PED_WEAPON" => {
+                // SAFETY: the mod's own word.
+                unsafe { *(args[2] as *mut u64) = t.weapon.into() };
+                [1, 0]
+            }
+            "GET_CURRENT_PED_WEAPON_ENTITY_INDEX" => cells(if t.weapon == 0 { Entity::default() } else { t.arm }),
+            "HAS_PED_GOT_WEAPON" => [t.has.contains(&(args[2] as u32)).into(), 0],
+            "SET_CURRENT_PED_WEAPON" => {
+                let w = args[2] as u32;
+                if w == crate::moves::UNARMED { t.weapon = 0 } else if t.has.contains(&w) { t.weapon = w }
+                [0; 2]
+            }
+            "IS_PED_IN_COMBAT" => [(t.foe != Entity::default() && t.foe == Entity { lo: args[2], hi: args[3] }).into(), 0],
+            "IS_PED_SHOOTING" => [t.fires.into(), 0],
+            "GET_RELATIONSHIP_BETWEEN_PEDS" => [if t.stands == 0 { 255 } else { t.stands }, 0],
+            "HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY" => [t.harmed.into(), 0],
+            "CLEAR_ENTITY_LAST_DAMAGE_ENTITY" => { t.harmed = false; [0; 2] }
             "GET_ENTITY_MAX_HEALTH" => [t.most.into(), 0],
             "APPLY_DAMAGE_TO_PED" => {
                 let by = args[2] as u16;

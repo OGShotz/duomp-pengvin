@@ -1744,10 +1744,29 @@ pub fn human(e: Entity) -> bool {
     ask("IS_PED_HUMAN", e, true)
 }
 pub fn in_story(e: Entity) -> bool {
-    ask("IS_ENTITY_A_MISSION_ENTITY", e, true) || is_broken("IS_ENTITY_A_MISSION_ENTITY") || exists("VI_GET_SECONDARY_PLAYER_PED") && {
+    ask("IS_ENTITY_A_MISSION_ENTITY", e, true) || is_broken("IS_ENTITY_A_MISSION_ENTITY") || partner(e)
+}
+/// The other one of the two the story is played with.
+fn partner(e: Entity) -> bool {
+    exists("VI_GET_SECONDARY_PLAYER_PED") && {
         let r = call("VI_GET_SECONDARY_PLAYER_PED", &[]);
         Entity { lo: r[0], hi: r[1] } == e
     }
+}
+/// Whether a friend's shots count for this one of the story's people: not for those on the player's own side.
+pub fn no_friend(e: Entity, player: Entity) -> bool {
+    const HOW: &str = "GET_RELATIONSHIP_BETWEEN_PEDS";
+    // A companion, respected, or liked.
+    !partner(e) && !is_player(e) && (!exists(HOW) || call(HOW, &[e.lo, e.hi, player.lo, player.hi])[0] as u32 > 2)
+}
+/// Whether `by` did them harm since this was asked last.
+pub fn harmed(e: Entity, by: Entity) -> bool {
+    const HARMED: &str = "HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY";
+    let yes = exists(HARMED) && yes(call(HARMED, &[e.lo, e.hi, by.lo, by.hi, 1, 1]));
+    if yes {
+        tell("CLEAR_ENTITY_LAST_DAMAGE_ENTITY", &[e.lo, e.hi]);
+    }
+    yes
 }
 pub fn limp(e: Entity) -> bool {
     ask("IS_PED_RAGDOLL", e, false)
@@ -1814,6 +1833,12 @@ pub fn surrendering(e: Entity) -> bool {
 }
 pub fn fleeing(e: Entity) -> bool {
     ask("IS_PED_FLEEING", e, false)
+}
+pub fn fights(e: Entity, with: Entity) -> bool {
+    ask2("IS_PED_IN_COMBAT", e, with)
+}
+pub fn shooting(e: Entity) -> bool {
+    ask("IS_PED_SHOOTING", e, false)
 }
 pub fn brawling(e: Entity, with: Entity) -> bool {
     ask("IS_PED_IN_MELEE_COMBAT", e, false)
