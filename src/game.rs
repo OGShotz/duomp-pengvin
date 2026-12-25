@@ -1486,6 +1486,18 @@ enum Asked {
 
 static ASKED: std::sync::Mutex<Vec<std::sync::Weak<std::sync::Mutex<Asked>>>> = std::sync::Mutex::new(Vec::new());
 
+/// Weapons and things for hands are asked for only once the player's settings and what happened last time are known.
+static HANDS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static HANDS_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether something was to be put into a hand in this start of the game.
+pub fn hands_wait() -> bool {
+    HANDS_WAIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// Once a frame, right after it was noted that the first one comes now.
+pub fn fill_hands(on: bool) {
+    HANDS.store(if !on { 2 } else { hands_wait().into() }, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn make_asked() {
     release_models();
     let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1497,7 +1509,15 @@ pub fn make_asked() {
     for one in asked.drain(..).filter_map(|a| a.upgrade()) {
         let mut a = one.lock().unwrap_or_else(|e| e.into_inner());
         if let Asked::Waiting { wrapper, with } = &*a {
-            if not_now(*wrapper, &mut not) {
+            let hand = matches!(*wrapper, GIVES | MAKES_OBJECTS).then(|| HANDS.load(std::sync::atomic::Ordering::Relaxed));
+            if hand == Some(2) {
+                *a = Asked::Refused;
+                continue;
+            }
+            if hand == Some(0) {
+                HANDS_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if hand == Some(0) || not_now(*wrapper, &mut not) {
                 later.push(std::sync::Arc::downgrade(&one));
                 continue;
             }

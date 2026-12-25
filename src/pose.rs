@@ -749,11 +749,12 @@ impl Poses {
 
 /// Twice in a row the game ended soon after the first body was shown: then they are switched off. Kept in a small file
 /// that is there only for the first minutes.
-/// The same for the icons on the map.
-pub struct Trial(std::path::PathBuf, bool, Option<f64>);
+/// The same for the icons on the map, and for what is put into hands.
+pub struct Trial(std::path::PathBuf, bool, Option<f64>, f64);
 impl Trial {
     const LONG_MS: f64 = 120_000.0;
-    pub fn new(dir: &std::path::Path, what: &str) -> Trial { Trial(dir.join(format!("{what}-tried.txt")), false, None) }
+    pub fn new(dir: &std::path::Path, what: &str) -> Trial { Trial(dir.join(format!("{what}-tried.txt")), false, None, Self::LONG_MS) }
+    pub fn for_ms(self, ms: f64) -> Trial { Trial(self.0, self.1, self.2, ms) }
     fn times(&self) -> u32 { std::fs::read_to_string(&self.0).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0) }
     /// At the start: whether they went wrong twice. It is forgotten then, so they can be switched on again.
     pub fn failed(&self) -> bool {
@@ -765,11 +766,11 @@ impl Trial {
     pub fn watch(&mut self, now: f64, begins: bool) {
         if begins { self.2.get_or_insert(now); }
         match self.2 {
-            Some(t) if !self.1 && now - t < Self::LONG_MS => {
+            Some(t) if !self.1 && now - t < self.3 => {
                 let _ = std::fs::write(&self.0, (self.times() + 1).to_string());
                 self.1 = true;
             }
-            Some(t) if self.1 && now - t >= Self::LONG_MS => self.fine(),
+            Some(t) if self.1 && now - t >= self.3 => self.fine(),
             _ => {}
         }
     }
