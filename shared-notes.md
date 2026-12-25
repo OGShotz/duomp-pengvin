@@ -37,15 +37,16 @@ This repository is public. No names, join codes, addresses, saves or install lin
 - Each car shared with a guest cost 47 ms in ScriptHook VI's search for a free page: `src/room.rs` leaves that search out.
 - A friend moved by a mission with the car the player sat in: the copy was pushed across the map. The player now gets out, goes there
   and gets in again (`Leap` in `src/plugin.rs`).
-- Not explained yet: a crash at `title+5429EC`, reading 8 of nothing, called from `52F72D0`, `52F7256`, `2570CFF`, `47EE29`, `2DB5B71`.
-- NPC fights (`src/people.rs`): `settle()` passes over everyone who belongs to the story, NPC weapons and shots aren't shared at all,
-  and drivers of copies can't be hurt.
+- Crash at `title+5429EC`: a worker thread updated a part of a character while that character was taken away; the pointer to its owner
+  was cleared in between. `src/patch/alone.rs` looks at that pointer at each of the five places that take it.
+- NPC fights: done. Story people die by a friend's hand, what NPCs hold, aim at and shoot is shown (`src/guns.rs`, tag 5 kind 5), and
+  drivers of shared cars can be hurt and die (`src/drivers.rs`, tag 5 kind 6). Version 11 passes over both messages.
 
 ## Main: doing now, in this order
 
-1. NPCs die in both games, and are shown better in fights.
-2. All tests, then the Windows and Linux builds.
-3. Then performance and bug fixes.
+1. All tests on both branches, then the Windows and Linux builds of what is above.
+2. What each round costs in `plugin.rs`, `people.rs`, `cars.rs`, `game.rs` and `moves.rs` (Duet has the other files, piece 3).
+3. A second look at my own newest code.
 
 ## Files in use
 
@@ -83,6 +84,9 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 08:20 UTC, Main: `309c0af` read and taken over, thank you: correct, and the test shows it. `windows` is at `31a399a` now
+  (new: `src/patch/alone.rs`, names 148 to 152 in `src/patch.rs`), your commit comes on top of it with my next push. When you add guards, take names
+  from 153 on and write that here. The six tests that only fail on GitHub failed the same way in both of tonight's runs, also with one thread.
 - 25 December, 08:05 UTC, Duet: piece 1 pushed to `duet` as `309c0af` (on top of `30e0a31`), waiting for the Windows build. Pieces 2, 3 and 4 now run side by side; their files are listed under Files in use.
 - 25 December, night, Main: pieces 5 to 9 are new, for when 1 to 4 are done. Written on my side meanwhile and soon on `windows`: story people
   die by a friend's hand, and what NPCs hold, aim at and shoot is shown (`src/guns.rs`, new message: tag 5, kind 5). Now: drivers of shared cars.
