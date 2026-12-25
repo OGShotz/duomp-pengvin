@@ -358,6 +358,20 @@ fn in_the_way(here: [f32; 3], ahead: [f32; 3], spot: [f32; 3]) -> bool {
     distance(here, ahead) > 3.0 * 5.0 && passes(spot, here, soon) < 7.0
 }
 
+/// Where one that belongs at `due` can be made. A new one stands still at first and would be driven into just ahead of
+/// a player who goes fast, so one that moves on is made where it will be in a moment. None: it has to wait.
+fn born_at(here: [f32; 3], ahead: [f32; 3], due: [f32; 3], vel: [f32; 3]) -> Option<[f32; 3]> {
+    if !in_the_way(here, ahead, due) {
+        return Some(due);
+    }
+    if distance(vel, [0.0; 3]) < 5.0 {
+        return None;
+    }
+    places::look();
+    [0.6, 1.0, 1.5].into_iter().map(|s| std::array::from_fn(|i| due[i] + vel[i] * s))
+        .find(|on| distance(*on, here) > distance(due, here) && !in_the_way(here, ahead, *on) && places::near(&[*on], CONTACT).is_empty())
+}
+
 pub static EXACT: AtomicU32 = AtomicU32::new(0);
 pub static SMOOTHED: AtomicU32 = AtomicU32::new(0);
 pub static PLACED: AtomicU32 = AtomicU32::new(0);
@@ -418,6 +432,10 @@ fn steer_rotation(e: Entity, rot: [f32; 3], hard: bool, yaw: Option<f32>) {
 }
 
 const CONTACT: f32 = 6.0;
+/// One that is nowhere, as the game's physics lost it, can't be pushed along beside others: it only has to fit in.
+fn room_for(here: [f32; 3], usual: f32) -> f32 {
+    if here.iter().all(|v| v.is_finite()) { usual } else { STANDING }
+}
 pub static CONTACT_PUSHED: AtomicU32 = AtomicU32::new(0);
 
 fn left_alone(age: f32, e: Entity) -> bool {
@@ -445,7 +463,7 @@ pub fn place_wanted() {
             WAITED.fetch_add(1, Relaxed);
             continue;
         }
-        if places::crowded(w.e, &[now_at, p], CONTACT) || game::collided(w.e) {
+        if places::crowded(w.e, &[now_at, p], room_for(now_at, CONTACT)) || game::collided(w.e) {
             CONTACT_PUSHED.fetch_add(1, Relaxed);
             game::push(w.e, ground::keep_up(w.e, now_at, p, w.vel));
             continue;
@@ -628,7 +646,7 @@ fn drive_from(e: Entity, pos: [f32; 3], rot: [f32; 3], vel: [f32; 3], player: [f
             game::push(e, std::array::from_fn(|i| vel[i] + ((pos[i] - here[i]) * 2.0).clamp(-6.0, 6.0)));
             return false;
         }
-        if may_put(e, here, pos, if moves { CONTACT } else { STANDING }) {
+        if may_put(e, here, pos, if moves { room_for(here, CONTACT) } else { STANDING }) {
             game::place(e, pos);
             orient(e, rot, true);
             game::push(e, vel);
@@ -826,15 +844,14 @@ impl FriendCar {
                 if !self.wheels.busy() && !self.presets.friend_ready(r.model, *self.since.get_or_insert(now), now) {
                     return None;
                 }
-                if !self.wheels.busy() && in_the_way(game::position(me), ahead_of(me, mine), r.pos)
-                    && now - *self.blocked.get_or_insert(now) < 1500.0
-                {
+                let at = if self.wheels.busy() { Some(r.pos) } else { born_at(game::position(me), ahead_of(me, mine), r.pos, r.vel) };
+                if at.is_none() && now - *self.blocked.get_or_insert(now) < 1500.0 {
                     return None;
                 }
                 self.blocked = None;
                 self.wheels.preset = self.presets.of_friend(r.model);
                 self.number(r.id);
-                self.wheels.make(now, r.model, r.pos, r.rot[2]);
+                self.wheels.make(now, r.model, at.unwrap_or(r.pos), r.rot[2]);
                 self.entity()?;
                 self.ours = true;
             }
@@ -1724,6 +1741,9 @@ impl Fleet {
                     self.dealt.retain(|_, t| now - t.1 < DEALT_MS);
                     self.dealt.insert(s.car.id, (lost, now));
                 }
+                // Nobody is taken out of a car that rolls (bin.rs): until it stands the dead one stays at the wheel,
+                // and another one would have no seat.
+                crate::drivers::Now::Replace if s.wheels.entity.is_some_and(|e| game::in_seat(e, DRIVER) == Some(d) && game::speed(e) > STANDS) => {}
                 crate::drivers::Now::Replace => {
                     bin.add(d, false);
                     (s.driver, s.seen, s.sit_at, s.driver_retry) = (None, false, None, now + 500.0);
@@ -2009,7 +2029,7 @@ impl Fleet {
         }
         if !paced && !wait && !self.busy() && now >= self.next_at {
             let wanting: Vec<&Shown> = self.cars.values().filter(|s| !held.contains(&s.car.id) && !s.making() && s.wants(now) && (s.wheels.entity.is_some() || made() < most)
-                && now - s.heard < FORGET_MS && (s.wheels.entity.is_some() || distance(s.car.pos, ahead) < MAKE_FAR && !in_the_way(here, ahead, s.due(now)) && self.presets.ready(s.car.id, s.car.model, s.since, now))).collect();
+                && now - s.heard < FORGET_MS && (s.wheels.entity.is_some() || distance(s.car.pos, ahead) < MAKE_FAR && born_at(here, ahead, s.due(now), s.velocity(now)).is_some() && self.presets.ready(s.car.id, s.car.model, s.since, now))).collect();
             let used = std::cell::LazyCell::new(|| {
                 places::look();
                 mine.into_iter().chain(self.not.iter().copied()).chain(self.cars.values().filter_map(|s| s.wheels.entity.or(s.twin.map(|t| t.0)))).collect::<HashSet<Entity>>()
@@ -2046,6 +2066,8 @@ impl Fleet {
                     game::put_away(e, false);
                 }
                 s.wheels = Wheels { entity: Some(e), model: s.car.model, ..Wheels::default() };
+                // The game took the car before this one away, and its driver waited for another.
+                s.driver.take().into_iter().for_each(|old| bin.add(old, false));
                 (s.driver, s.seen, s.sit_at) = (d, d.is_some(), None);
                 s.pilot.anew();
                 ADOPTED.fetch_add(1, Relaxed);
@@ -2100,7 +2122,7 @@ impl Fleet {
                 s.driver.take().into_iter().for_each(|d| bin.add(d, false));
             }
             let mine = s.wheels.entity.filter(|e| self.pulled.contains(e)).or(mine);
-            s.run(now, me, player_pos, mine, next == Some(s.car.id));
+            s.run(now, me, player_pos, ahead, mine, next == Some(s.car.id));
         }
         self.look_at_drivers(now, bin);
         for s in self.cars.values_mut() {
@@ -2208,7 +2230,7 @@ impl Shown {
         }
     }
 
-    fn run(&mut self, now: f64, me: Entity, player_pos: [f32; 3], mine: Option<Entity>, start: bool) {
+    fn run(&mut self, now: f64, me: Entity, player_pos: [f32; 3], ahead: [f32; 3], mine: Option<Entity>, start: bool) {
         let c = &self.car;
         let (pos, rot) = (self.due(now), self.faces(now));
         if let Some(m) = self.making.take() {
@@ -2235,7 +2257,8 @@ impl Shown {
         }
         let Some(e) = self.wheels.entity else {
             if start || self.wheels.busy() {
-                self.wheels.make(now, c.model, pos, c.rot[2]);
+                let at = if self.wheels.busy() { None } else { born_at(player_pos, ahead, pos, self.velocity(now)) };
+                self.wheels.make(now, c.model, at.unwrap_or(pos), c.rot[2]);
             }
             return;
         };
@@ -2324,7 +2347,7 @@ mod tests {
         let _game = pretend::start();
         let car = |x: f32| Thing { pos: [x, 0.0, 0.0], car: true, model: 5, ..Thing::default() };
         let (e, there) = (pretend::add(car(3.0)), pretend::add(car(900.5)));
-        let mut goes = |ms: usize| (0..ms / 16).any(|_| {
+        let goes = |ms: usize| (0..ms / 16).any(|_| {
             pretend::step(16.0);
             send(e, [900.0, 0.0, 0.0], [0.0; 3])
         });

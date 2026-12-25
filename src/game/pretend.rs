@@ -101,7 +101,14 @@ pub struct World {
 
 impl World {
     fn check(&mut self, name: &'static str, e: Entity, args: &[u64]) {
-        let mut odd = |what: &str| *self.odd.entry(format!("{name}: {what}")).or_default() += 1;
+        let ms = self.ms;
+        let mut odd = |what: &str| {
+            // ODD=1 says where it was asked for.
+            if std::env::var_os("ODD").is_some() {
+                println!("{ms:.0} {name}: {what} {e:?}\n{}", std::backtrace::Backtrace::force_capture());
+            }
+            *self.odd.entry(format!("{name}: {what}")).or_default() += 1;
+        };
         let to = |a: &[u64]| [unf(a[2]), unf(a[2] >> 32), unf(a[3])];
         let moves = matches!(name, "SET_ENTITY_COORDS_NO_OFFSET" | "SET_ENTITY_ROTATION");
         if (moves || matches!(name, "SET_ENTITY_VELOCITY" | "SET_ENTITY_ANGULAR_VELOCITY")) && !to(args).iter().all(|v| v.is_finite()) {
