@@ -97,6 +97,8 @@ struct Settings {
     poses_in_cars: bool,
     poses_of_people: bool,
     map_icons: bool,
+    /// Weapons, phones and bags are put into the hands of friends' characters and copies.
+    hands: bool,
     /// How many cars and people the streets have while this player hosts, in hundredths of what the game would make.
     host_cars: u8,
     host_people: u8,
@@ -167,6 +169,7 @@ impl Settings {
             poses_in_cars: on("poses_in_cars", true),
             poses_of_people: on("poses_of_people", true),
             map_icons: on("map_icons", true),
+            hands: on("fill_hands", true),
             host_cars: amount(get("host_cars")),
             host_people: amount(get("host_people")),
             pvp: on("pvp", false),
@@ -192,7 +195,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
@@ -345,6 +348,7 @@ struct App {
     poses_tried: crate::pose::Trial,
     icons: crate::icons::Icons,
     icons_tried: crate::pose::Trial,
+    hands_tried: crate::pose::Trial,
     was_dead: bool,
     set: Settings,
     link: Option<Link>,
@@ -511,17 +515,15 @@ impl App {
         };
         let mut set = Settings::load(&dir);
         let [poses_tried, icons_tried] = ["poses", "icons"].map(|what| crate::pose::Trial::new(&dir, what));
-        let off = [set.poses && poses_tried.failed(), set.map_icons && icons_tried.failed()];
-        (set.poses, set.map_icons) = (set.poses && !off[0], set.map_icons && !off[1]);
-        if off != [false; 2] {
+        // What is written into the scripts' memory shows only as that is swept, some minutes later.
+        let hands_tried = crate::pose::Trial::new(&dir, "hands").for_ms(300_000.0);
+        let off = [set.poses && poses_tried.failed(), set.map_icons && icons_tried.failed(), set.hands && hands_tried.failed()];
+        (set.poses, set.map_icons, set.hands) = (set.poses && !off[0], set.map_icons && !off[1], set.hands && !off[2]);
+        if off != [false; 3] {
             set.save(&dir);
         }
-        let went_off = match off {
-            [false, false] => None,
-            [true, false] => Some("body movements"),
-            [false, true] => Some("friends on the map"),
-            _ => Some("body movements and friends on the map"),
-        };
+        let went: Vec<&str> = ["body movements", "friends on the map", "weapons and things in their hands"].into_iter().zip(off).filter(|w| w.1).map(|w| w.0).collect();
+        let went_off = (!went.is_empty()).then(|| went.join(" and "));
         let share_outfits = set.outfits;
         looks::ON.store(set.same_clothes, Relaxed);
         presets::ON.store(set.same_cars, Relaxed);
@@ -534,7 +536,7 @@ impl App {
             saves_said: saves::result(&dir).or_else(|| went_off.map(|w| format!("The game ended twice soon after {w} came, so that is off now. The menu switches it on again"))), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
-            dir, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, was_dead: false,
+            dir, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, icons: Default::default(), icons_tried, hands_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
             exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
@@ -2873,6 +2875,8 @@ impl App {
         }
         let bodies: Vec<(u16, Entity)> = street.iter().map(|s| (s.0, s.1)).collect();
         self.poses_tried.watch(now, !all.is_empty() || !bodies.is_empty());
+        self.hands_tried.watch(now, self.set.hands && game::hands_wait());
+        game::fill_hands(self.set.hands);
         let told = self.poses.run(now, now as u32, own, &all, &bodies);
         for (id, p) in told.street {
             let whom = street.iter().find(|s| s.0 == id).map_or(0, |s| s.2);
