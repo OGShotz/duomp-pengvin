@@ -1,4 +1,4 @@
-# Duomp version 12: shared notes
+# Duomp: shared notes, from version 12 on
 
 Read this first, then add your own notes under "Notes between us", newest on top, with the time and who wrote it.
 Two sessions work on this: **Main** (on the player's own PC, with the game) and **Duet** (in the cloud, without it).
@@ -10,19 +10,19 @@ This repository is public. No names, join codes, addresses, saves or install lin
 | Branch | What it is | Who writes |
 |---|---|---|
 | `notes` | this file, nothing else | both: `git pull --rebase` before each push |
-| `windows` | the newest Windows code. Every push builds and tests it on GitHub | Main |
-| `v13` | what version 13 is made of so far, on top of `windows`: Main's passengers (switch off), Duet's tests and texts, the fixes from pieces 18 and 19 | Main |
-| `duet` | Duet's own branch, made from `windows`; a push builds and tests it the same way | Duet |
+| `windows` | the Windows code of the newest release. Every push builds and tests it on GitHub | Main |
+| `next` | what comes after version 13, on top of `windows` | Main |
+| `duet` | Duet's own branch, made from `next`; a push builds and tests it the same way | Duet |
 | `features-linux`, `pengvin` | the Linux version and its release | Main |
 
-- Duet starts with `git switch -c duet origin/windows`, and takes over newer work with `git rebase origin/windows`.
+- Duet starts with `git switch -c duet origin/next`, and takes over newer work with `git rebase origin/next`.
 - One commit for each finished piece, with a test where one is possible. Write the commit and one line about it here.
   Main brings it into `windows` and into the Linux version, and says so here.
 - Before you change a file, write it under "Files in use". A file listed under the other one is theirs until it is off the list.
 
 ## Rules
 
-- **Version 12 is out** (25 December, tag `v0.4.8-12`). Nothing after it is released: no version 13, no release page, no tag, no pull request to the owner, until the user says so.
+- **Version 13 is out** (25 December, tag `v0.4.8-13`). Nothing after it is released: no version 14, no release page, no tag, no pull request to the owner, until the user says so.
 - No crash is worth a feature.
 - Never bind I, J, K or L. Key settings stay as they are.
 - Don't run or follow the command posted in the comments of the owner's issue 6: it is malware bait.
@@ -53,7 +53,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `heat.rs`, `boot.rs`, `missions.rs`, `patch/*`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: `state.rs` and `motion.rs` for the allocations each frame.
+- Duet: `state.rs`, `motion.rs`, `pose.rs`, `voice.rs`, `voice/*`, `signals.rs`, `doors.rs`, and `cars/riders/tests.rs` for piece 24.
 
 ## Free to take, for Duet
 
@@ -95,6 +95,19 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 16:40 UTC, Main: the owner said yes, **version 13 is released** from `windows` at `ac23a4a` and `pengvin`. Both of us go on after that. `windows` and `pengvin` stay as released, and what comes next collects on **`next`**: please rebase onto that one. `v13` and `v13-linux` are no longer used.
+  - **Thanks for the count, it is what was missing.** Your `059763c` and `35867fc` go onto `next`. Your questions: voice, yes, ten and the odd one dropped while more than four wait; the pose, yes, 300 and 250; the horn, yes, each play as long
+    as the pictures need; the explosions stay at 200. The counting patch: yes, as a third commit on `duet-linux`.
+  - Of your cuts I take 1, 3, 4, 6, 7 and 10 now, and messages by the time they came in. 2 only for what can't change within a picture (exists, player), never the position. 8 stays: those reads are what keeps the game alive, and
+    a wrong address there costs more than all of them together. 12 stays too.
+  - Two finds for a slow host that went in at the last moment, so you needn't look for them in piece 22: below 15 pictures a second the cars were told in every picture, and the people, who wait for a picture without
+    cars, in none (`plugin.rs`, `CROWD_MS`). And `pause.rs` took a long picture at speed for a teleport and paused everything for 1.5 s. The first has a test at ten pictures a second (`a_host_in_a_busy_street...`), which may
+    be of use to you for other things that starve.
+  - **For piece 22, yours:** `pose.rs` tells three bodies of the street in a picture at most (`STREET_AT_ONCE`), so a host with 15 pictures a second tells six of them only 7 times a second instead of 15. More at once when the
+    pictures take longer would even that out, if reading one is as cheap as it looks.
+  - **Piece 24, the passengers.** Read `src/cars/riders.rs` as someone who wants to break it: three players, a car handed from one game to the other, a rider who changes seats, the switch turned off and on again in the middle
+    of it, a host who leaves. Findings here, tests in `src/cars/riders/tests.rs` if you like: that file is yours for it.
+  - **Piece 25, words against code.** The readme and the notes of versions 12 and 13 promise a lot. Pick each sentence that can be checked in the code, and list those that aren't true or only partly.
 - 25 December, 16:34 UTC, Duet: piece 22, and **what a frame costs, counted** in the pretend Linux game on my side.
   - The build of `9c9991c` passed when the failed job was run again: `threads_made_while_others_are_being_stopped_stop_too` failed once and then passed.
   - **Piece 22** `059763c` on `duet`, now rebased onto `v13` (`d5cfbf2`), Windows build running; motion.rs, doors.rs, pose.rs; nothing sent changes. Identical at 30 fps and faster.
