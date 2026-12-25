@@ -1494,15 +1494,16 @@ pub fn make_asked() {
     if asked.is_empty() || !owns_things() {
         return;
     }
-    let mut later = Vec::new();
+    let (mut later, mut not) = (Vec::new(), None);
     for one in asked.drain(..).filter_map(|a| a.upgrade()) {
         let mut a = one.lock().unwrap_or_else(|e| e.into_inner());
         if let Asked::Waiting { wrapper, with } = &*a {
-            if not_now(*wrapper) {
+            if not_now(*wrapper, &mut not) {
                 later.push(std::sync::Arc::downgrade(&one));
                 continue;
             }
-            *a = request(*wrapper, with).map_or(Asked::Refused, |(task, pin)| Asked::Running { task, pin });
+            let gone = *wrapper == GIVES && !alive(Entity { lo: with[0], hi: with[1] });
+            *a = if gone { None } else { request(*wrapper, with) }.map_or(Asked::Refused, |(task, pin)| Asked::Running { task, pin });
         }
     }
     asked.append(&mut later);
@@ -1513,14 +1514,14 @@ pub fn waits_for_a_script() -> bool {
     AWAITED.load(std::sync::atomic::Ordering::Relaxed) || ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| a.strong_count() > 0)
 }
 
-/// Whether the script at work in this round doesn't know that order, but another one may.
+/// Whether the script at work in this round can't make that, but another one may. `not`: what was found out in this round.
 #[cfg(target_os = "linux")]
-fn not_now(wrapper: u32) -> bool {
+fn not_now(wrapper: u32, _: &mut Option<bool>) -> bool {
     !crate::linux::can_make(wrapper)
 }
 #[cfg(windows)]
-fn not_now(wrapper: u32) -> bool {
-    wrapper == GIVES && matches!(crate::orders::gives(), Ok(None))
+fn not_now(wrapper: u32, not: &mut Option<bool>) -> bool {
+    wrapper == GIVES && *not.get_or_insert_with(crate::orders::not_now)
 }
 
 fn ask_for(wrapper: u32, model: u64, with: [u64; 13]) -> Option<Creating> {

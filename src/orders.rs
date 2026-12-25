@@ -77,14 +77,14 @@ fn among(at_work: usize) -> Option<usize> {
 }
 
 fn script() -> Option<usize> {
-    let (b, mut n) = (known()?, 0u32);
+    let (b, mut n) = (known()?, 0u64);
     // SAFETY: both are there, their bytes looked at: one writes that number, the other only looks it up.
     let one = unsafe {
         crate::safely::call("the script at work", b + AT_WORK, [&raw mut n as u64])?;
         if n == 0 {
             return None;
         }
-        crate::safely::call("the script at work", b + NUMBERED, [n.into()])? as usize
+        crate::safely::call("the script at work", b + NUMBERED, [n & 0xFFFF_FFFF])? as usize
     };
     among(pointer(one.checked_add(0x380).filter(|p| *p > 0x1_0000)?)?)
 }
@@ -130,6 +130,11 @@ fn place(script: usize, piece: &[u8; 35]) -> Result<u32, &'static str> {
         unsafe { std::ptr::copy_nonoverlapping(piece.as_ptr(), at as *mut u8, piece.len()) };
     }
     Ok(from)
+}
+
+/// Whether nothing can be asked for in this round, as the script at work doesn't know [`SCRIPT`].
+pub fn not_now() -> bool {
+    known().is_some() && script().is_none()
 }
 
 /// The function that gives a weapon, as [`SCRIPT`] knows it. Not in every round: a script that knows that one must be

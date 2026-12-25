@@ -261,8 +261,7 @@ struct Leap {
     own: Option<Entity>,
     /// The vehicle, when it last was where the friend has it, and since when it is not.
     with: Option<(Entity, f64, Option<f64>)>,
-    /// Since when the player is being taken out of it, and when that is asked for next.
-    out: Option<(f64, f64)>,
+    out: Option<Out>,
     barred: f64,
     /// The player's own vehicle that the friend was taken away in: it is fetched to them, empty, until then.
     fetch: Option<(Entity, f64)>,
@@ -271,6 +270,17 @@ struct Leap {
 /// So far from where their game has them, they are elsewhere.
 const WITH_THEM: f32 = 60.0;
 const LEAPT: f32 = 75.0;
+
+/// The player is being taken out of the vehicle, to go after the friend.
+#[derive(Clone, Copy)]
+struct Out {
+    car: Entity,
+    /// It is the player's own, which they drove.
+    own: bool,
+    since: f64,
+    /// When that is asked for again.
+    next: f64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Moved {
@@ -3220,61 +3230,63 @@ impl App {
         let inside = mine.is_some_and(|m| m.0 == car) && drives != (i32::from(r.seat) == DRIVER) && !cars::air::flies(car);
         let place = game::position(car);
         let off = distance(place, r.pos);
-        let Some((since, next)) = self.leap.out else {
-            if !inside {
-                self.leap.with = self.leap.with.filter(|w| w.0 != car);
-                return false;
-            }
-            let own = self.leap.own;
-            match self.leap.look(now, car, place, r.pos, distance(r.vel, [0.0; 3]).max(game::speed(car)), drives) {
-                Moved::No => return false,
-                Moved::Own => {
-                    if own.is_none() {
-                        (self.log)(&format!("seats: this game moved the player {off:.0} m with the vehicle, it stays there"));
-                    }
-                    return true;
-                }
-                Moved::Theirs if !travel::somewhere(f.pos) => return false,
-                Moved::Theirs => {}
-            }
-            if game::teleport_off() || self.race.placing() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
-                return false;
-            }
-            (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player goes after them"));
-            self.leap.out = Some((now, now + 250.0));
-            game::push(car, [0.0; 3]);
-            game::get_out_now(me);
-            return true;
-        };
-        if self.leap.with.is_none_or(|w| w.0 != car) {
+        if !inside {
+            self.leap.with = self.leap.with.filter(|w| w.0 != car);
             return false;
         }
-        if now - since > 3000.0 || inside && off <= 30.0 {
-            (self.log)(&format!("seats: not after them: {off:.0} m off, still in it: {inside}"));
+        let own = self.leap.own;
+        match self.leap.look(now, car, place, r.pos, distance(r.vel, [0.0; 3]).max(game::speed(car)), drives) {
+            Moved::No => return false,
+            Moved::Own => {
+                if own.is_none() {
+                    (self.log)(&format!("seats: this game moved the player {off:.0} m with the vehicle, it stays there"));
+                }
+                return true;
+            }
+            Moved::Theirs if !travel::somewhere(f.pos) => return false,
+            Moved::Theirs => {}
+        }
+        if game::teleport_off() || self.race.placing() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
+            return false;
+        }
+        (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player goes after them"));
+        self.leap.out = Some(Out { car, own: drives && self.friend_car.entity() != Some(car), since: now, next: now + 250.0 });
+        game::push(car, [0.0; 3]);
+        game::get_out_now(me);
+        true
+    }
+
+    /// The player gets out and goes after them. Whatever the friend sits in by now, or if they got out: they are there.
+    fn goes_after(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, f: &State) -> bool {
+        let Some(out) = self.leap.out else { return false };
+        let ride = f.ride.as_ref();
+        let off = distance(game::position(out.car), ride.map_or(f.pos, |r| r.pos));
+        if now - out.since > 3000.0 || mine.is_some_and(|m| m.0 != out.car || off <= 30.0) {
+            (self.log)(&format!("seats: not after them: {off:.0} m off, still in it: {}", mine.is_some()));
             self.leap = Leap { barred: now + 10_000.0, ..Leap::default() };
             return false;
         }
-        if inside || game::entering(me).is_some() {
-            if inside {
-                game::push(car, [0.0; 3]);
+        if mine.is_some() || game::entering(me).is_some() {
+            if mine.is_some() {
+                game::push(out.car, [0.0; 3]);
             }
-            if now >= next {
-                self.leap.out = Some((since, now + 250.0));
+            if now >= out.next {
+                self.leap.out = Some(Out { next: now + 250.0, ..out });
                 game::get_out_now(me);
             }
             return true;
         }
         let here = game::position(me);
         // The player's own vehicle goes first: next to the player, once they are there, nothing is put anywhere.
-        let own = i32::from(r.seat) != DRIVER && self.friend_car.entity() != Some(car);
-        if own && now - since < 1500.0 && !cars::send(car, r.pos, r.rot) {
+        let own = out.own && ride.is_some_and(|r| self.meant(r) == Meant::Mine);
+        if own && now - out.since < 1500.0 && !ride.is_some_and(|r| cars::send(out.car, r.pos, r.rot)) {
             return true;
         }
         if self.trip.is_none() && let Some(trip) = Trip::along(now, me, here, f.pos) {
-            (self.log)(&format!("seats: out after {:.0} ms, {:.0} m to go", now - since, distance(here, f.pos)));
+            (self.log)(&format!("seats: out after {:.0} ms, {:.0} m to go", now - out.since, distance(here, f.pos)));
             (self.trip, self.trip_to, self.hold) = (Some(trip), self.whose, None);
-            self.leap = Leap { barred: now + 5000.0, fetch: own.then_some((car, now + 20_000.0)), ..Leap::default() };
-            if self.friend_car.entity() == Some(car) {
+            self.leap = Leap { barred: now + 5000.0, fetch: own.then_some((out.car, now + 20_000.0)), ..Leap::default() };
+            if self.friend_car.entity() == Some(out.car) {
                 self.friend_car.part();
             }
         }
@@ -3284,6 +3296,9 @@ impl App {
     fn friend_ride(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, f: &State) -> Option<(Entity, i32)> {
         if !f.ride.as_ref().is_some_and(|r| self.meant(r) == Meant::Mine) {
             self.has_mine = None;
+        }
+        if self.goes_after(now, me, mine, f) {
+            return None;
         }
         let r = f.ride.as_ref().filter(|r| !game::train_model(r.model))?;
         if let Some(m) = mine.filter(|m| m.1 == i32::from(r.seat) && self.contest.is(*m) && self.one_car(r, m.0, true)) {

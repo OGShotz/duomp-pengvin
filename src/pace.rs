@@ -145,7 +145,8 @@ pub fn goes(message: &[u8], room: usize) -> bool {
     let most = match message {
         [BODY, 2, ..] => WAITS / 4,
         [BODY, ..] => WAITS / 2,
-        [CARS, ..] | [PEOPLE, 0, ..] => WAITS * 3 / 4,
+        // What people in the street hold and when they shoot is said again soon, with every shot counted.
+        [CARS, ..] | [PEOPLE, 0 | crate::guns::KIND, ..] => WAITS * 3 / 4,
         _ => return true,
     };
     taken <= most
