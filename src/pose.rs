@@ -19,6 +19,8 @@ use crate::world;
 
 pub const TAG: u8 = 62;
 const POSE: u8 = 1;
+/// The same of someone in the street, with their number before it: the host tells it of those nearest to a friend.
+const STREET: u8 = 2;
 const HEAD: usize = 2 + 4 + 8 + 2 + 4;
 /// All of one message; the line takes some 1200.
 const MOST: usize = 1000;
@@ -35,6 +37,15 @@ const SOFT_MS: f64 = 200.0;
 const MOST_BONES: usize = 4095;
 /// Moved this much (metres) under its parent, a bone's place is sent too.
 const SHIFTED: f32 = 0.005;
+
+/// Of the street only the bones that move most of the body: the back, the limbs and the head, not each finger.
+const STREET_TURNS: usize = 64;
+const STREET_MS: f64 = 66.0;
+const STREET_AT_ONCE: usize = 3;
+
+/// A player, or somebody in the street.
+pub type Who = u32;
+pub fn person(id: u16) -> Who { 0x1_0000 | u32::from(id) }
 
 type Turn = [f32; 4];
 
@@ -491,12 +502,12 @@ fn print(parents: &[Option<usize>]) -> u32 {
 
 /// What to send of a body: the turn of every bone an animation moves, as many as fit, those that move most of it
 /// first; and the places of the first two and of a few that shift.
-fn chosen(parts: &[(Option<Turn>, [f32; 3])], reach: &[f32], shifts: &[bool], bones: &Bones) -> Pose {
+fn chosen(parts: &[(Option<Turn>, [f32; 3])], reach: &[f32], shifts: &[bool], bones: &Bones, most: usize) -> Pose {
     let mut places: Vec<usize> = (0..parts.len()).filter(|i| *i < 2 || shifts.get(*i) == Some(&true) && bones.moves(*i)).collect();
     let first = places.len().min(2);
     places[first..].sort_by(|a, b| reach[*b].total_cmp(&reach[*a]));
     places.truncate(6);
-    let room = (MOST - HEAD - parts.len().div_ceil(8) - 1 - 8 * places.len()) / 6;
+    let room = ((MOST - HEAD - parts.len().div_ceil(8) - 1 - 8 * places.len()) / 6).min(most);
     let mut turns: Vec<usize> = (0..parts.len()).filter(|i| parts[*i].0.is_some() && bones.moves(*i)).collect();
     if turns.len() > room {
         turns.sort_by(|a, b| (*b < 4).cmp(&(*a < 4)).then(reach[*b].total_cmp(&reach[*a])));
@@ -520,7 +531,7 @@ struct Theirs {
 
 /// Whose body this is here, and whether it may show what was sent for it now.
 pub struct Shown {
-    pub id: Id,
+    pub id: Who,
     pub body: Entity,
     pub may: bool,
 }
@@ -541,6 +552,20 @@ struct Soft {
     drawn_at: f64,
 }
 
+/// Somebody in this game's street whose body is told.
+struct Walker {
+    rig: Rig,
+    hang: Arc<Hang>,
+    sent_at: f64,
+}
+
+/// What to send: the player's own body, and those of people in the street by their number.
+#[derive(Default)]
+pub struct Told {
+    pub own: Option<Vec<u8>>,
+    pub street: Vec<(u16, Vec<u8>)>,
+}
+
 #[derive(Default)]
 pub struct Poses {
     sent_at: f64,
@@ -548,8 +573,9 @@ pub struct Poses {
     rig_at: f64,
     before: Vec<[f32; 3]>,
     shifts: Vec<bool>,
-    theirs: HashMap<Id, Theirs>,
-    soft: HashMap<Id, Soft>,
+    theirs: HashMap<Who, Theirs>,
+    soft: HashMap<Who, Soft>,
+    street: HashMap<Entity, Walker>,
     ran: f64,
     first: Option<f64>,
     /// Kept a while, so that nothing is ever freed on one of the game's threads that still had it.
@@ -561,9 +587,19 @@ impl Poses {
         if p.first() != Some(&TAG) {
             return false;
         }
-        let Some((time, rig, pose)) = Pose::decode(p) else { return true };
+        let (who, told) = match p {
+            [_, STREET, a, b, rest @ ..] => {
+                let id = u16::from_le_bytes([*a, *b]);
+                // Each game only speaks for the people it numbered itself.
+                if !crate::cars::sides::is_from(id, from) { return true }
+                (person(id), Pose::decode(&[&[TAG, POSE], rest].concat()))
+            }
+            _ => (Who::from(from), Pose::decode(p)),
+        };
+        let Some((time, rig, pose)) = told else { return true };
+        if self.theirs.len() > 24 { self.theirs.retain(|_, t| t.at.elapsed().as_millis() < OLD_MS) }
         let (now, to) = (Instant::now(), Arc::new(pose));
-        let new = match self.theirs.get(&from).filter(|t| t.rig == rig && now.duration_since(t.at).as_millis() < OLD_MS) {
+        let new = match self.theirs.get(&who).filter(|t| t.rig == rig && now.duration_since(t.at).as_millis() < OLD_MS) {
             Some(t) if time.wrapping_sub(t.time) as i32 <= 0 => return true,
             // It goes on from what is shown right now, not from what was to be shown in the end.
             Some(t) => {
@@ -576,20 +612,58 @@ impl Poses {
             }
             None => Theirs { time, rig, from: to.clone(), to: to.clone(), told: to, at: now, gap: 0.05 },
         };
-        self.theirs.insert(from, new);
+        self.theirs.insert(who, new);
         true
     }
 
-    /// Once per frame. `own`: the player's body, if somebody is near enough to see it, and it is on foot.
-    pub fn run(&mut self, now: f64, time: u32, own: Option<Entity>, all: &[Shown]) -> Option<Vec<u8>> {
-        if own.is_none() && all.is_empty() || !hooked() {
+    /// Whether the other game tells how this one moves.
+    pub fn told_of(&self, who: Who) -> bool {
+        self.theirs.get(&who).is_some_and(|t| t.at.elapsed().as_millis() < OLD_MS)
+    }
+
+    /// The bodies of `street`, those who waited longest first.
+    fn street(&mut self, now: f64, time: u32, street: &[(u16, Entity)], known: &mut Known) -> Vec<(u16, Vec<u8>)> {
+        self.street.retain(|e, _| street.iter().any(|s| s.1 == *e));
+        let mut learned = false;
+        let mut due: Vec<(f64, u16, Entity)> = Vec::new();
+        for (id, e) in street {
+            if !self.street.contains_key(e) {
+                // The first look takes longest: one in a frame.
+                if std::mem::replace(&mut learned, true) { continue }
+                let Some(s) = look(*e, None) else { continue };
+                let rig = Rig { model: game::model(*e), shared: s.parts.len() as u16, print: s.hang.print };
+                self.street.insert(*e, Walker { rig, hang: s.hang, sent_at: f64::MIN });
+            }
+            let w = &self.street[e];
+            let bones = bones_of(w.rig);
+            if bones.known() && now - w.sent_at >= STREET_MS { due.push((w.sent_at, *id, *e)) }
+            if let Some(s) = skeleton_of(*e) { known.insert(s, (bones, None)); }
+        }
+        due.sort_by(|a, b| a.0.total_cmp(&b.0));
+        due.truncate(STREET_AT_ONCE);
+        due.into_iter().filter_map(|(_, id, e)| {
+            let w = self.street.get_mut(&e)?;
+            w.sent_at = now;
+            let Some(s) = look(e, Some(&w.hang)).filter(|s| (s.parts.len() as u16, s.hang.print) == (w.rig.shared, w.rig.print)) else {
+                self.street.remove(&e);
+                return None;
+            };
+            let p = chosen(&s.parts, &s.hang.reach, &[], &bones_of(w.rig), STREET_TURNS).encode(time, w.rig);
+            Some((id, [&[TAG, STREET], &id.to_le_bytes()[..], &p[2..]].concat()))
+        }).collect()
+    }
+
+    /// Once per frame. `own`: the player's body, if somebody is near enough to see it. `street`: whose bodies to tell.
+    pub fn run(&mut self, now: f64, time: u32, own: Option<Entity>, all: &[Shown], street: &[(u16, Entity)]) -> Told {
+        if own.is_none() && all.is_empty() && street.is_empty() || !hooked() {
             self.clear();
-            return None;
+            return Told::default();
         }
         let gone = (now - std::mem::replace(&mut self.ran, now)).clamp(0.0, 100.0);
-        let each = EACH_MS[all.len().clamp(1, 3) - 1];
+        let players = all.iter().filter(|a| a.id < person(0)).count();
+        let each = EACH_MS[players.clamp(1, 3) - 1];
         let mut known = Known::new();
-        let mut out = None;
+        let mut out = Told { own: None, street: self.street(now, time, street, &mut known) };
         if let Some(me) = own {
             if self.own.as_ref().is_none_or(|o| o.0 != me) || now - self.rig_at > 2000.0 {
                 self.rig_at = now;
@@ -600,7 +674,7 @@ impl Poses {
                 if now - self.sent_at >= each && bones.known() && let Some(s) = look(me, Some(&hang)).filter(|s| (s.parts.len() as u16, s.hang.print) == (rig.shared, rig.print)) {
                     self.sent_at = now;
                     self.watch(&s);
-                    out = Some(chosen(&s.parts, &s.hang.reach, &self.shifts, &bones).encode(time, rig));
+                    out.own = Some(chosen(&s.parts, &s.hang.reach, &self.shifts, &bones, usize::MAX).encode(time, rig));
                 }
                 if let Some(s) = skeleton_of(me) { known.insert(s, (bones, None)); }
             }
@@ -650,7 +724,7 @@ impl Poses {
     }
 
     /// Whether the game draws them wholly as they are over there: then their legs go with the way they really went.
-    pub fn whole(&self, now: f64, id: Id) -> bool {
+    pub fn whole(&self, now: f64, id: Who) -> bool {
         self.soft.get(&id).is_some_and(|s| s.weight >= 1.0 && now - s.drawn_at < DRAWN_MS)
     }
 
@@ -662,6 +736,7 @@ impl Poses {
             self.now(None);
         }
         self.soft.clear();
+        self.street.clear();
     }
 
     pub fn line(&self) -> String {
@@ -825,6 +900,21 @@ mod tests {
     }
 
     #[test]
+    fn people_in_the_street_are_only_heard_of_from_whoever_numbered_them() {
+        let rig = Rig { model: 1, shared: 4, print: 2 };
+        let told = Pose { turns: vec![Some(about(2, 1.0)); 4], places: vec![(0, [0.0; 3])] }.encode(100, rig);
+        let mut n = 0;
+        let id = crate::cars::sides::next_number(0, &mut n, |_| false);
+        let p = [&[TAG, STREET], &id.to_le_bytes()[..], &told[2..]].concat();
+        let mut all = Poses::default();
+        assert!(all.hear(1, &p) && !all.told_of(person(id)), "not theirs");
+        assert!(all.hear(0, &p) && all.told_of(person(id)) && !all.told_of(0));
+        assert!(all.hear(0, &told) && all.told_of(0));
+        for cut in 1..p.len() { assert!(all.hear(0, &p[..cut])) }
+        assert_eq!(all.theirs.len(), 2);
+    }
+
+    #[test]
     fn who_sits_is_only_shown_so_on_one_who_sits() {
         let f = |flags: u8, rides: bool| State { flags, ride: rides.then(crate::state::Ride::default), ..State::default() };
         let all = [f(0, false), f(state::IN_VEHICLE, true), f(state::IN_VEHICLE, false), f(0, true), f(state::DEAD, false)];
@@ -867,11 +957,15 @@ mod tests {
         bones.animated.iter().for_each(|b| b.store(true, Relaxed));
         let parts = vec![(Some(about(1, 0.3)), [0.0, 0.0, 0.1]); 600];
         let reach: Vec<f32> = (0..600).map(|i| if i % 50 == 0 { 1.0 } else { 0.01 }).collect();
-        let p = chosen(&parts, &reach, &[true; 600], &bones);
+        let p = chosen(&parts, &reach, &[true; 600], &bones, usize::MAX);
         assert!(p.encode(0, Rig { model: 1, shared: 600, print: 1 }).len() <= MOST && p.places.len() == 6);
         assert!((0..4).chain((0..600).step_by(50)).all(|i| p.turns[i].is_some()));
         (100..600).for_each(|i| bones.driven[i].store(true, Relaxed));
-        assert_eq!(chosen(&parts, &reach, &[false; 600], &bones).turns.iter().flatten().count(), 100);
+        assert_eq!(chosen(&parts, &reach, &[false; 600], &bones, usize::MAX).turns.iter().flatten().count(), 100);
+        // Of somebody in the street the back, the limbs and the head, in less than half a message.
+        let p = chosen(&parts, &reach, &[], &bones, STREET_TURNS);
+        assert_eq!((p.turns.iter().flatten().count(), p.places.len()), (STREET_TURNS, 2));
+        assert!(p.encode(0, Rig { model: 1, shared: 600, print: 1 }).len() < 520 && (0..100).step_by(50).all(|i| p.turns[i].is_some()));
     }
 
     #[test]

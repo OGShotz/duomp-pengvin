@@ -441,14 +441,14 @@ impl App {
         let one = |id: Id, track: &Track, body: &Body, vitals: &Vitals, swings: &Swings| {
             let entity = body.entity.filter(|e| body.shown() && game::alive(*e))?;
             let may = track.latest().is_some_and(|f| crate::pose::alike(f, entity, self.set.poses_in_cars)) && !track.stale(now) && !vitals.is_down() && !body.moves.untouchable() && !body.moves.lies() && !swings.at_work();
-            Some(crate::pose::Shown { id, body: entity, may })
+            Some(crate::pose::Shown { id: id.into(), body: entity, may })
         };
         let friend = one(self.partner.unwrap_or(HOST_ID), &self.track, &self.body, &self.vitals, &self.swings);
         friend.into_iter().chain(self.mates.iter().filter_map(|(id, m)| one(*id, &m.track, &m.body, &m.vitals, &m.swings))).collect()
     }
 
-    pub(super) fn mates_posed(&mut self, whole: &[Id]) {
-        self.mates.iter_mut().for_each(|(id, m)| m.body.posed = whole.contains(id));
+    pub(super) fn mates_posed(&mut self, whole: &[crate::pose::Who]) {
+        self.mates.iter_mut().for_each(|(id, m)| m.body.posed = whole.contains(&(*id).into()));
     }
 
     pub(super) fn mates_ride(&self, now: f64) -> bool {

@@ -176,11 +176,11 @@ impl Others {
         self.players.iter().filter_map(|(id, o)| {
             let body = o.body.entity.filter(|e| o.body.shown() && game::alive(*e))?;
             let may = o.track.latest().is_some_and(|f| crate::pose::alike(f, body, in_cars)) && !o.track.stale(now) && !o.body.moves.untouchable() && !o.body.moves.lies();
-            Some(crate::pose::Shown { id: *id, body, may })
+            Some(crate::pose::Shown { id: (*id).into(), body, may })
         }).collect()
     }
-    pub fn set_posed(&mut self, whole: &[Id]) {
-        self.players.iter_mut().for_each(|(id, o)| o.body.posed = whole.contains(id));
+    pub fn set_posed(&mut self, whole: &[crate::pose::Who]) {
+        self.players.iter_mut().for_each(|(id, o)| o.body.posed = whole.contains(&(*id).into()));
     }
     pub fn shown_as(&self, now: f64) -> Vec<(Id, State)> {
         self.players.iter().filter(|(_, o)| now - o.heard_at < 4000.0).filter_map(|(id, o)| Some((*id, o.track.now(now)?))).collect()
