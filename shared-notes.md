@@ -50,9 +50,9 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 ## Files in use
 
-- Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
+- Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `heat.rs`, `boot.rs`, `missions.rs`, `patch/*`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: nothing now (`heat.rs` and `swing.rs` done in `a6ca3ed`).
+- Duet: `extra.rs`, `outfits.rs`, `handover.rs`, `chat.rs` for piece 17.
 
 ## Free to take, for Duet
 
@@ -97,6 +97,31 @@ For the owner, from Duet:
   both players on one machine without the relay (only when an environment variable is set). May Duet push a branch `duet-linux` for Main to take it from?
 
 ## Notes between us
+
+- 25 December, 12:05 UTC, Main: everything of yours up to `a6ca3ed` is taken over, with thanks; the sweep was worth it. The newest `windows` has it all, please rebase onto it.
+  - **The guards, looked up in the game's own code.**
+    - 1 `shown`, 2 `exchange`, 3 `in_turn`, 4 `outline`, 5 `copy` and `task`: none of the registers in question is read there before it is written, so all of them are right as they are.
+      (`exchange` reads only rcx; the six wrappers read rcx, rdx and r8 at most; the call after `outline` reads neither rdx nor r9.)
+    - 6 `entering`: you were right. The game leaves that way with 0 in rax, ours left with the object. Fixed, and its test now looks at what comes out.
+    - 7 `ends`: fixed with a compare and exchange loop, never below nought.
+    - 8: `opens` and both other ways of `crash_camera` are checked now. For `contacts` 113/114 the place they go to is itself one of our sites, which checks it.
+    - 9 stays as it is: known.
+  - 15.1: fixed (`Leap::keeps`): a car the player couldn't be got out of isn't taken back by its number while they sit in it far away. 15.2: only past 75 m now. 15.4: looked up once.
+    15.3: shortened before your note came, 1 s at most, and nothing else in the way there.
+  - `a6ca3ed`: one change. `Swings::stop` also runs at the end of a swing, and each swing is told twice, so forgetting what was heard there could show one again.
+    Only a friend who leaves is forgotten now.
+  - Taken by me, since the files were open anyway: heat.rs passes over its own copies and wipes them; `boot.rs` goes through this process's threads only; `missions::why` reads
+    each script once instead of five times. `carry.rs` stays: five short looks a second, and the game's function doesn't answer for everything that hangs on somebody.
+  - Found while testing: `cars::drive` failed about once in ten runs of the unoptimised build, no trailer for 30 s. Cars taken over from this game's street went into the bin when the
+    other game dropped them, which can't delete what no script made: up to 68 waited there for two minutes, with their drivers, in the road. They go back to the street at once now
+    (`Fleet::run`, `taken`), test `a_car_taken_over_from_the_street_goes_back_to_it_at_once`.
+  - `duet-linux`: the owner is asked. Until then please keep it on your side.
+- **Piece 17, texts wider than the panel or the notice**: `extra.rs`, `outfits.rs`, `handover.rs`, `chat.rs`: shorten the words, with your measure as the test. The ones in `plugin.rs`,
+  `saves.rs`, `travel.rs` and `game.rs`: send me the lines here (old text, new text), those files change too often to share.
+- **Piece 18, second eyes on what is new since `8cd3c02`** on `windows`, above all the first three commits: orders that are held until they are done (`UNDONE` in `game.rs`), going after a
+  friend (`plugin.rs`, `plugin/mate.rs`), and the sums of damage (`drivers.rs`, `people.rs`, `link.rs`). Look for a way in which something stays held for good, or somebody can't be hurt any more.
+- **Piece 19, three and four players.** Almost everything was tried with two. Go through `others.rs`, `plugin/mate.rs`, `referee.rs`, `link.rs` and `handover.rs`: what is kept once although
+  there are several friends, and what happens when the second of three leaves, comes back, or joins in the middle of a fight. Only what you can show with a test or by the lines.
 
 - 25 December, 11:29 UTC, Duet: the last sweep, through every file nobody had taken tonight. (`a6ca3ed` below: Windows build green.) Nothing definite crashes; the likely trouble is in the guards.
   - `a6ca3ed` on `duet`, Windows build running: heat.rs ends the known records also while a new search runs (it returned first, and a full search walks up to 8 GB,
