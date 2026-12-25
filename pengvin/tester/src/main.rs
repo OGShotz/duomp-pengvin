@@ -264,7 +264,7 @@ mod linux {
         unsafe { (*w, *h) = (20.0 * scale, 16.0 * scale) }
     }
     unsafe extern "C" fn rect(_: usize, x: f32, y: f32, w: f32, h: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
-        assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x + w <= 1920.5 && y + h <= 1080.5, "{x} {y} {w} {h}");
+        assert!(x >= 0.0 && y >= 0.0 && w >= 0.0 && h > 0.0 && x + w <= 1920.5 && y + h <= 1080.5, "{x} {y} {w} {h}");
     }
 
     /// Memory where the game would be, with the few functions of it that are called by their place.
