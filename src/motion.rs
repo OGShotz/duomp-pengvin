@@ -205,7 +205,10 @@ impl Track {
         }
         let mut s = self.at(now_ms)?;
         let ahead = if s.ride.is_some() || s.model != newest.model {
-            s = newest.clone();
+            // The newest as it is, but in the name's room already taken: a name is the only part that would be got again.
+            let mut name = std::mem::take(&mut s.name);
+            name.clone_from(&newest.name);
+            s = State { name, ride: newest.ride.clone(), ..*newest };
             age.min(most)
         } else {
             let start = f64::from(self.samples.front()?.time);
@@ -727,6 +730,23 @@ pub fn glide(here: [f32; 3], friend: &State, dt: f32) -> Option<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_just_out_of_a_car_is_shown_as_the_newest_says_whatever_their_name_was() {
+        for (was, is) in [("Someone Long Ago", "B"), ("A", "Someone Named Later")] {
+            let mut t = Track::default();
+            for i in 0..=30u32 {
+                let ride = Ride { pos: [i as f32, 0.0, 0.0], vel: [60.0, 0.0, 0.0], model: 9, ..Ride::default() };
+                t.add(State { time: i * 16, pos: [i as f32, 0.0, 0.0], ride: Some(ride), model: 7, health: 100, name: was.into(), ..State::default() }, f64::from(i * 16) + 20.0);
+            }
+            let out = State { time: 496, pos: [31.0, 2.0, 0.0], heading: 1.0, model: 8, health: 200, wanted: 2, name: is.into(), ..State::default() };
+            assert!(t.add(out.clone(), 516.0));
+            assert!(t.at(516.0).unwrap().ride.is_some(), "the one shown a moment ago is still in the car");
+            let s = t.now(516.0).unwrap();
+            assert_eq!((s.name.as_str(), s.ride, s.model, s.health, s.wanted, s.time, s.heading), (is, None, out.model, out.health, out.wanted, out.time, out.heading));
+            assert!((s.pos[0] - out.pos[0]).abs() < 1e-4 && (s.pos[1] - out.pos[1]).abs() < 1e-4, "{:?}", s.pos);
+        }
+    }
 
     #[test]
     fn someone_who_walks_is_seen_at_an_even_speed() {
