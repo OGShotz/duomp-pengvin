@@ -2695,7 +2695,9 @@ impl App {
             self.friend_car.hand_back(now, &mut self.cop_fleet);
         }
         self.own_ways(status);
-        if self.hosting && self.set.share_people && status.connected && now - self.crowd_at >= CROWD_MS && now - self.traffic_at > 20.0 {
+        // Not in the picture the cars were told in, unless they are told in every one: below 15 a second the people would never have a turn.
+        let turn = now - self.traffic_at > 20.0 || now - self.crowd_at >= CROWD_MS * 2.0;
+        if self.hosting && self.set.share_people && status.connected && now - self.crowd_at >= CROWD_MS && turn {
             self.crowd_at = now;
             let near = self.sides.for_people();
             if !near.is_empty() {
@@ -4422,17 +4424,26 @@ mod tests {
         let seat = |id: Id| Seat { id, ..Default::default() };
         let status = Status { connected: true, me: HOST_ID, players: vec![seat(HOST_ID), seat(1)], able: [true; crate::link::MOST_PLAYERS], ..Default::default() };
         let mut frames: Vec<(u32, BTreeMap<&'static str, u32>)> = Vec::new();
-        for i in 0..500 {
-            pretend::step(33.0);
+        let mut slow = (0, 0);
+        // The last ones on a PC that manages ten pictures a second.
+        for i in 0..560 {
+            let ms = if i < 500 { 33.0 } else { 100.0 };
+            if i == 500 {
+                assert!(t.a.crowd.sent > 50 && t.a.sender.shown().count() > 20, "the street is told of");
+            }
+            pretend::step(ms);
             game::new_frame();
             game::FRAME.fetch_add(1, Relaxed);
-            t.now += 33.0;
+            t.now += ms;
             t.a.start = Instant::now().checked_sub(std::time::Duration::from_secs_f64(t.now / 1000.0)).unwrap();
             t.a.hear(State { time: t.now as u32, pos: [8.0, 0.0, Z11], name: "friend".into(), ..State::default() });
             t.a.pause.look(t.now, Some(game::position(me)), false);
             let was = pretend::with(|w| w.calls.clone());
+            let (cars, people) = (t.a.traffic_at, t.a.crowd_at);
             t.a.play(me, &status);
-            if i >= 200 {
+            slow.0 += u32::from(i >= 500 && t.a.traffic_at != cars);
+            slow.1 += u32::from(i >= 500 && t.a.crowd_at != people);
+            if (200..500).contains(&i) {
                 let mut new = pretend::with(|w| w.calls.clone());
                 new.retain(|k, v| {
                     *v -= was.get(k).copied().unwrap_or(0);
@@ -4441,7 +4452,7 @@ mod tests {
                 frames.push((new.values().sum(), new));
             }
         }
-        assert!(t.a.crowd.sent > 50 && t.a.sender.shown().count() > 20, "the street is told of");
+        assert!(slow.0 >= 55 && slow.1 >= 25, "cars in {} and people in {} of 60 slow pictures", slow.0, slow.1);
         frames.sort_by_key(|f| f.0);
         let (half, most) = (frames[frames.len() / 2].0, frames[frames.len() - 1].0);
         println!("{half} questions in half of the pictures, {most} at most");
