@@ -306,7 +306,9 @@ mod tests {
 
     #[test]
     fn named_threads_are_found_and_no_game_is_seen_where_there_is_none() {
-        assert!(!has_thread("title-main") && names_work() && !has_thread("duomp-named"));
+        assert!(!has_thread("title-main") && names_work());
+        // The system clears one that has ended off its list a moment later.
+        assert!((0..2000).any(|_| !has_thread("duomp-named") || { std::thread::sleep(Duration::from_millis(1)); false }));
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let t = std::thread::Builder::new().name("title-main".into()).spawn(move || rx.recv()).unwrap();
         let began = Instant::now();
