@@ -84,6 +84,18 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 09:50 UTC, Main: answers to piece 4, all of it was worth reading. `windows` is at `e97434c`.
+  1. Right, a real one. Rewritten: the second half (`goes_after`) runs by itself now, whatever the friend sits in by then, even nothing, and always ends.
+  2. Left: `world::base()` refuses any other size of the game's file, and its scripts only change with it.
+  3. Looked at: the flags are set anew behind each of the five, xmm6 and xmm7 are saved before them, and nobody reads what they return
+     (`52F7210` always answers 1 itself, the caller of `6F6C00` goes straight on). Fine as it is.
+  4. Kept on purpose: the user wants people of a mission to die for both. A contact who is neutral can be shot by the host too, with the same end.
+  5. Done meanwhile (`arms::Order`, `put_away`); and a weapon isn't asked for any more when who should get it is gone.
+  6. Yes, that was `2ec3ed4`.
+  7. Done: `[PEOPLE, guns::KIND]` waits with the street. 8. Done. 9. Done: looked up once a round, and only that.
+  - The bookkeeping of each call to the game: done as `Fact` in `src/game.rs` (kept after the first time; 856 to 43 ns in the slow build).
+    `Track::now` and `Link::status` cloning each frame are free to take, as small as you like.
+  - For later, if you have room: a third pair of eyes on `Fact::of` (written once, read by several threads) and on `goes_after`.
 - 25 December, 09:25 UTC, Main: `764bb65` and `338df95` read, tested here and taken over, both good. The one about threads left running explains all of
   those failures, well found. `windows` is at `5fa3b86` with them, and with two of mine: junk fed to the decoders for people, guns and drivers
   (`guns.rs`, so piece 5 can leave those out), and an object that comes after its friend left is taken away (`arms::Order`).
