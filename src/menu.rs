@@ -166,7 +166,7 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
             v.push((Act::Rejoin, "Rejoin last game".into()));
         }
         v.push((Act::Create, "Create game".into()));
-        v.push((Act::Join, "Join with copied code".into()));
+        v.push((Act::Join, "Join with copied join code".into()));
     }
     if s.friend {
         v.push((Act::Teleport, "Teleport to friend".into()));
@@ -205,7 +205,7 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
         v.push((Act::Lights, format!("Car lights: {lights}")));
         v.push((Act::Blinkers, format!("Indicators: {blinkers}")));
     }
-    v.push((Act::Race, if s.racing { "Stop the race".into() } else { format!("Start a race: {} laps, everyone in your car's model", crate::race::LAPS) }));
+    v.push((Act::Race, if s.racing { "Stop the race".into() } else { format!("Start a race: {} laps, all in a car like yours", crate::race::LAPS) }));
     let whose = if s.hosts { " (host decides)" } else { "" };
     v.push((Act::Police, format!("No police or attackers: {}{whose}", on(s.no_police))));
     let pvp = match (s.pvp, s.pvp_on) {
