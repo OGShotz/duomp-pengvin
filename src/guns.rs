@@ -41,7 +41,7 @@ pub struct Told {
 }
 
 impl At {
-    fn pack(self) -> u8 {
+    pub(crate) fn pack(self) -> u8 {
         match self {
             At::Nobody => 0,
             At::You => 1,
@@ -49,7 +49,7 @@ impl At {
             At::Another(id) => 3 + id.min(100),
         }
     }
-    fn unpack(n: u8) -> Option<At> {
+    pub(crate) fn unpack(n: u8) -> Option<At> {
         Some(match n {
             0 => At::Nobody,
             1 => At::You,

@@ -103,6 +103,7 @@ struct Settings {
     poses: bool,
     poses_in_cars: bool,
     poses_of_people: bool,
+    riders: bool,
     map_icons: bool,
     /// Weapons, phones and bags are put into the hands of friends' characters and copies.
     hands: bool,
@@ -174,6 +175,7 @@ impl Settings {
             poses: on("share_poses", true),
             poses_in_cars: on("poses_in_cars", true),
             poses_of_people: on("poses_of_people", true),
+            riders: on("share_riders", false),
             map_icons: on("map_icons", true),
             hands: on("fill_hands", true),
             host_cars: amount(get("host_cars")),
@@ -198,7 +200,7 @@ impl Settings {
             text += &format!("menu_key={key}\n");
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
@@ -230,6 +232,7 @@ fn new_lines(met: &mut std::collections::BTreeMap<Id, (u16, u16)>, seats: &[Seat
 fn old_news(p: &[u8]) -> bool {
     match p.first() {
         // What somebody holds and how often they shot is old news as well: the next one says it again.
+        Some(&people::TAG) if p.get(1) == Some(&cars::riders::KIND) => cars::riders::Told::is_news(p),
         Some(&people::TAG) => !matches!(p.get(1), Some(&(people::HITS | crate::carry::KIND | crate::things::KIND | crate::drivers::KIND))),
         Some(&police::TAG) => p.get(1) != Some(&police::HITS),
         Some(&crate::moves::TAG) => true,
@@ -463,6 +466,8 @@ struct App {
     cops_at: f64,
     fighters_at: f64,
     real_drivers: crate::drivers::Real,
+    real_riders: cars::riders::Teller,
+    riders: cars::riders::Riders,
     check: Option<(Wheels, u64)>,
     ambience: Ambience,
     arms: crate::arms::Arms,
@@ -592,7 +597,7 @@ impl App {
             exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
             cops: (people::Sender::default().police(), cars::Sender::default().police()),
-            cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, fighters_at: 0.0, real_drivers: Default::default(), check: None,
+            cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, fighters_at: 0.0, real_drivers: Default::default(), real_riders: Default::default(), riders: Default::default(), check: None,
             ambience: Ambience::default(), arms: Default::default(), signals: Signals::default(), doors: Default::default(), chosen: Chosen::default(), driving: false, reader, emotes: Emotes::default(), feed: Feed::default(), paint: Paint::default(), cant_told: Default::default(), outfits: Default::default(), share_outfits, gaps: Default::default(), gaps_at: 0.0, vitals: Vitals::default(), damage: Damage::default(), weather: Weather::default(), map: Map::default(), race: Default::default(), was_me: None, called: false, called_by: None, maybe_another: None, joined: None,
             load: Default::default(),
             things: Default::default(),
@@ -647,6 +652,7 @@ impl App {
         self.cop_fleet.slept(ms);
         self.walkers.slept(ms);
         self.cop_walkers.slept(ms);
+        self.riders.slept(ms);
         (self.log)(&format!("this game stood still for {:.1} s, all is kept", ms / 1000.0));
     }
 
@@ -817,6 +823,7 @@ impl App {
         if let Some(id) = self.whose.or(self.partner) {
             self.fleet.stop_from(id);
             self.cop_fleet.stop_from(id);
+            self.riders.stop(Some(id));
             self.tow.stop_from(id);
             if self.called_by == Some(id) {
                 self.called = false;
@@ -836,6 +843,7 @@ impl App {
                 self.tow.stop();
                 self.fleet.stop();
                 self.cop_fleet.stop();
+                self.riders.stop(None);
                 [&mut self.fleet.presets, &mut self.cop_fleet.presets].into_iter().for_each(|p| *p = Default::default());
             }
             self.weather.stop();
@@ -1430,7 +1438,7 @@ impl App {
         let held: Vec<u16> = self.all_numbers().into_iter().filter(|n| cars::sides::of_police(*n)).collect();
         self.cop_fleet.run(now, me, ahead, mine.map(|m| m.0), &held, wait, most, &none, &mut self.bin, None);
         spent::on(Part::People);
-        let not: Vec<Entity> = self.cop_fleet.drivers().into_iter().chain(self.fleet.drivers()).chain(self.figures()).collect();
+        let not: Vec<Entity> = self.cop_fleet.drivers().into_iter().chain(self.fleet.drivers()).chain(self.riders.made()).chain(self.figures()).collect();
         let figures = self.cars_of.figures.clone();
         self.cop_walkers.run(now, me, ahead, &|id| figures.get(&id).copied(), &not, wait, &mut self.bin);
         self.leave_behind(now, me, mine);
@@ -2001,6 +2009,8 @@ impl App {
                 self.crowd.new_player(s);
                 self.cops.0.new_player(s);
                 self.real_drivers.new_player(s);
+                self.real_riders.new_player(s);
+                self.riders.new_player(s);
                 self.fleet.new_player(s);
                 self.cop_fleet.new_player(s);
                 self.walkers.new_player(s);
@@ -2164,6 +2174,12 @@ impl App {
                         self.fleet.hear_dead(from, &all, now);
                         self.cop_fleet.hear_dead(from, &all, now);
                     }
+                    None => {}
+                }
+            } else if p.get(1) == Some(&cars::riders::KIND) {
+                match cars::riders::Told::decode(p).filter(|_| self.set.extras && self.set.riders && self.stage >= PEOPLE) {
+                    Some(cars::riders::Told::Sit { time, all }) => self.riders.hear(from, time, &all, now),
+                    Some(cars::riders::Told::Harm(seat, h)) => self.real_riders.hit(from, seat, &h, now),
                     None => {}
                 }
             } else if p.get(1) == Some(&crate::guns::KIND) {
@@ -2706,11 +2722,12 @@ impl App {
             self.cops.0.settle(now, me);
             if self.set.extras {
                 let (mut real, not) = (std::mem::take(&mut self.real_drivers), self.figures());
-                real.settle(now, me, |id| self.my_numbered(id), &not, |id| self.crowd.friends.iter().chain(&self.cops.0.friends).find(|f| f.0 == id).map(|f| f.1));
+                real.settle(now, me, game::DRIVER, |id| self.my_numbered(id), &not, |id| self.crowd.friends.iter().chain(&self.cops.0.friends).find(|f| f.0 == id).map(|f| f.1));
                 if let Some(t) = real.dead(now, self.sender.shown().chain(self.cops.1.shown()), &not) {
                     self.tell_all(t.encode());
                 }
                 self.real_drivers = real;
+                self.tell_riders(now, me, &not);
             }
             if let Some(k) = self.crowd.looks_in_turn(now, looks::STREET) {
                 self.tell_all(k.encode());
@@ -2743,7 +2760,7 @@ impl App {
         self.fleet.gone.extend(gone);
         self.paint_cars(now, me, mine, friend.as_ref(), status);
         let wait = self.body.busy();
-        let not: Vec<Entity> = self.fleet.drivers().into_iter().chain(self.figures()).chain(self.bin.people()).collect();
+        let not: Vec<Entity> = self.fleet.drivers().into_iter().chain(self.riders.made()).chain(self.figures()).chain(self.bin.people()).collect();
         let figures = self.cars_of.figures.clone();
         spent::on(Part::People);
         #[cfg(feature = "dev")]
@@ -2766,6 +2783,11 @@ impl App {
         for (id, h) in self.cop_walkers.hits(now) {
             self.tell(id, Police::Hits(h).encode());
         }
+        let figures = self.cars_of.figures.clone();
+        self.riders.run(now, me, [&self.fleet, &self.cop_fleet], &|id| figures.get(&id).copied(), self.body.busy(), &mut self.bin);
+        for (id, t) in self.riders.hits(now) {
+            self.tell(id, t.encode());
+        }
         for (id, h) in self.fleet.harm.due(now).into_iter().chain(self.cop_fleet.harm.due(now)) {
             self.tell(id, crate::drivers::Told::Harm(h).encode());
         }
@@ -2784,6 +2806,20 @@ impl App {
             let place = self.tags.place(now, *id, o.pos, o.vel, self.others.body_of(*id));
             name_tag(o, pos, place, self.voice.speaks(now, *id));
         }
+    }
+
+    /// Who sits beside and behind the drivers of this game's cars, and what friends did to them.
+    fn tell_riders(&mut self, now: f64, me: Entity, figures: &[Entity]) {
+        let mut real = std::mem::take(&mut self.real_riders);
+        if self.set.riders && self.stage >= PEOPLE {
+            let (friends, not) = (self.figures_by_id(), figures.iter().copied().chain(self.riders.made()).collect::<Vec<_>>());
+            real.settle(now, me, |id| self.my_numbered(id), &not, |id| friends.iter().find(|f| f.0 == id).map(|f| f.1));
+            let players: Vec<(Id, Entity)> = [(self.me_id, me)].into_iter().chain(friends.iter().copied()).collect();
+            for (id, t) in real.look(now, self.me_id, self.sender.shown().chain(self.cops.1.shown()), &self.sides.for_police(), &players, &not) {
+                self.tell(id, t.encode());
+            }
+        }
+        self.real_riders = real;
     }
 
     fn pair_waits(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>) {

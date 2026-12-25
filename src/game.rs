@@ -1202,6 +1202,20 @@ pub fn let_go(car: Entity, driver: Option<Entity>, speed: f32) {
         call("SET_ENTITY_AS_NO_LONGER_NEEDED", &[h.0.as_ptr() as u64]);
     }
 }
+/// Whoever sits in a car that is this game's own again, and doesn't drive it.
+pub fn let_rider_go(e: Entity) {
+    if !alive(e) {
+        return;
+    }
+    call("SET_ENTITY_INVINCIBLE", &[e.lo, e.hi, 0]);
+    only_mine_to_hurt(e, false);
+    call("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", &[e.lo, e.hi, 0]);
+    visible(e, true);
+    #[repr(C, align(16))]
+    struct Held([u64; 2]);
+    let h = Held([e.lo, e.hi]);
+    call("SET_ENTITY_AS_NO_LONGER_NEEDED", &[h.0.as_ptr() as u64]);
+}
 pub fn hold(car: Entity, driver: Option<Entity>) {
     whole(car);
     if let Some(d) = driver.filter(|d| alive(*d)) {
