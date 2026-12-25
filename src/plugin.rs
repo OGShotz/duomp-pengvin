@@ -2404,9 +2404,11 @@ impl App {
         (self.fleet.silent, self.cop_fleet.silent, self.cop_walkers.silent, self.walkers.silent) = (silent, silent, silent, silent);
         self.walkers.quiet = waits || self.linked && !self.hosting && self.together && self.walkers.held_up(now);
         self.chat.expect(status.players.len().saturating_sub(1), now);
-        let heard: Vec<(Id, Vec<u8>)> = self.link.iter().flat_map(|l| std::iter::from_fn(|| l.receive_from())).collect();
+        let heard: Vec<crate::link::Came> = self.link.iter().flat_map(|l| std::iter::from_fn(|| l.receive_at())).collect();
         self.rules(now, status.connected);
-        for (from, p) in heard {
+        for (from, p, at) in heard {
+            // After the game stood still, what came meanwhile counts as new.
+            crate::motion::came_ago(if stood { 0.0 } else { (at.elapsed().as_secs_f64() * 1000.0).min(gone) });
             if self.hear_rules(from, &p) {
                 continue;
             }
@@ -2419,6 +2421,7 @@ impl App {
             }
             self.from_friend(now, from, &p);
         }
+        crate::motion::came_ago(0.0);
         match self.trip_to.filter(|id| self.mates.contains_key(id)) {
             Some(id) => self.with(id, |a| a.travel(now, me)),
             None => self.travel(now, me),
