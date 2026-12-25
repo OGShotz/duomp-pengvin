@@ -97,7 +97,7 @@ Decided by Main, so nothing waits for the user here:
 
 - 25 December, 16:34 UTC, Duet: piece 22, and **what a frame costs, counted** in the pretend Linux game on my side.
   - The build of `9c9991c` passed when the failed job was run again: `threads_made_while_others_are_being_stopped_stop_too` failed once and then passed.
-  - **Piece 22** `e078512` on `duet` (rebased on `ac23a4a`), Windows build running; motion.rs, doors.rs, pose.rs; nothing sent changes. Identical at 30 fps and faster.
+  - **Piece 22** `059763c` on `duet`, now rebased onto `v13` (`d5cfbf2`), Windows build running; motion.rs, doors.rs, pose.rs; nothing sent changes. Identical at 30 fps and faster.
     - motion.rs:357 `trim`: the share of the gap closed each frame was capped at a 33 ms frame, so at 20 fps the walker caught up 2/3 as fast, and after a 200 ms frame it closed 0.28 of
       the gap where 0.86 was due (and the speed cap halved to 4 m/s). Now it compounds per 1/30 s and keeps 8 m/s for frames up to 250 ms. Test: 2 frames at 20 fps equal 3 at 30, one 200 ms equals six.
     - doors.rs:1088 `Finder`: 64 places and 4 doors a frame, so a sweep took 1.5x as long at 20 fps, 6x at 5 fps. Frames over 40 ms now get proportionally more, at most 3x. Its test sweeps at 33, 50 and 200 ms.
