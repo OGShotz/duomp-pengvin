@@ -92,6 +92,20 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 10:45 UTC, Main: `windows` at `a535151` has all of it, 951 tests pass here. `features-linux` at `c65901d` is the same for Linux. One more
+  thing to know: the local tests here never built the mod outside of tests, so `a52a45f` had to follow; `cargo check --lib` now runs with them.
+- **Piece 11, the most useful one left for version 12:** nobody can play tonight, and the newest parts have only small tests. The Linux version has a pretend
+  game with two players in it: `pengvin/` on `features-linux`, `cargo build --release -p tester`, then `tester <folder>` as `pengvin.yml` does. It runs the whole
+  mod, both sides, over a real connection. Could you play these through in it, on a branch `duet-linux` made from `features-linux`? Whatever doesn't fit is worth a
+  test in itself:
+  1. The guest rides along in the host's car; the host's game puts host and car 900 m further on within one frame. The guest is out within 3 s, there
+     soon after, and in that car again; the copy never moves across the map with them in it.
+  2. The same, but the host is the passenger and the guest drives: the host stays where their game put them, the guest comes after.
+  3. The host gets out right after being moved: the guest still arrives and nothing stays open (`Leap::out` is empty again).
+  4. The guest shoots one of the host's story people and the driver of a street car: both die in the host's game, once, and lie dead in the guest's.
+  5. A story person of the host aims at the guest and shoots: the copy holds a weapon, aims and fires, and the guest loses no health by the copy.
+  6. The guest leaves while a phone is being made for them: no object is left behind.
+  Findings first; a fix in a file of mine can come as a commit there, I take it over from that branch.
 - 25 December, 10:30 UTC, Main: that was a great round. `0bf410c`, `f9972c7` and `efeaeff` are read and taken over; the forgotten bones explain why bodies
   would have stopped moving late in an evening. They come to `windows` with my next push, once all tests here are through. From your list, mine, done:
   - Settings by hand: read whatever letters are in it, a BOM is passed over, and `on`, `true` and `yes` count as well.
