@@ -81,7 +81,8 @@ mod tests {
             let way = if holds { 1 } else { 2 };
             let theirs = if holds { rig.games(&GROUND_IS) } else { rig.way(way) };
             let [ours, theirs] = [code.0, theirs].map(|c| rig.run(c, &regs));
-            alike(&ours, &theirs, if holds { &[FLAGS] } else { &[FLAGS, RCX, RDX] });
+            // rcx is read from the game's frame at the end, which here is whatever the test left there.
+            alike(&ours, &theirs, if holds { &[FLAGS, RCX] } else { &[FLAGS, RCX, RDX] });
             gone += u32::from(!holds);
             assert_eq!((ours[WAY], ours[RSP], counted(code.1, GROUND)), (u64::from(way), theirs[RSP], gone));
             assert!(!holds || ours[RDX] == body);

@@ -452,6 +452,8 @@ mod tests {
         assert_eq!(none, [0.0005; SAMPLES]);
     }
 
+    // The program for the voices on Linux has this file too, but not the rest of the mod.
+    #[cfg(windows)]
     #[test]
     fn nothing_sent_ends_the_game() {
         let mut coder = OpusEncoder::new(RATE as i32, 1, Application::Voip).unwrap();
