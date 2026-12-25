@@ -106,6 +106,7 @@ backed up first, and **Put my own saves back** in F6 brings them back. Rather st
   - The chat says who killed you
   - More crash guards: for a crash with many mission people around, and for one as a friend got out of one car and into yours
   - People who fight die in both games, those of a mission as well, whoever of you shot them. You see what they hold, whom they aim at and when they shoot, and drivers can be hurt too
+  - Whoever sits beside or behind the driver of a street or police car can be seen too, if they are armed, fight a player or belong to the story. **Passengers in street cars** under **Experimental** turns it on, for each of you: it is off at first
   - When a mission takes a friend somewhere else in a car you both sit in, you get out, go there and get in again, instead of being pushed across the map
   - Both of you need this version for the body, the pedals and the voices. With an older one the rest works as before
 - Since 0.3.7: street people wear the same clothes for both of you, and police cars and taxis look like police cars and taxis for both of you
