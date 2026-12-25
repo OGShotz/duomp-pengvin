@@ -143,6 +143,9 @@ const CRASH_MOST_MS: f64 = 2000.0;
 const THROWN_MOST_MS: f64 = 15_000.0;
 const THROWN: f32 = 2.0;
 const MOST_KEPT: usize = 512;
+/// Cars and people that weren't there within LATE_S, and whether each is a car.
+static LATER: std::sync::Mutex<Vec<(Creating, bool)>> = std::sync::Mutex::new(Vec::new());
+const MOST_LATER: usize = 64;
 
 impl Past {
     fn watched(&self, t: f64, vehicle: bool) -> bool {
@@ -446,15 +449,26 @@ impl Bin {
     }
 
     pub fn empty(&mut self, now: f64) {
-        late().retain(|(c, since, vehicle)| since.elapsed().as_secs() < LATE_S && match c.poll() {
+        let mut came = |c: &Creating, vehicle: bool| match c.poll() {
             Created::Waiting => true,
             Created::Failed => false,
             Created::Done(e) => {
-                game::note(if *vehicle { "a car came after all, and goes away" } else { "a character came after all, and goes away" });
-                self.add(e, *vehicle);
+                game::note(if vehicle { "a car came after all, and goes away" } else { "a character came after all, and goes away" });
+                self.add(e, vehicle);
                 false
             }
-        });
+        };
+        // After LATE_S they no longer count as being made, but still go away once they come: the game may have stood
+        // still in a menu all that time.
+        let mut later = LATER.lock().unwrap_or_else(|e| e.into_inner());
+        later.retain(|(c, vehicle)| came(c, *vehicle));
+        let mut late = late();
+        late.retain(|(c, _, vehicle)| came(c, *vehicle));
+        let too_late = late.extract_if(.., |l| l.1.elapsed().as_secs() >= LATE_S).map(|(c, _, vehicle)| (c, vehicle));
+        later.extend(too_late);
+        let extra = later.len().saturating_sub(MOST_LATER);
+        later.drain(..extra);
+        drop((late, later));
         let t = self.clock.go(now);
         if self.is_empty() {
             return;
@@ -584,6 +598,25 @@ mod tests {
         all
     }
     const T: f64 = 1e6;
+
+    /// The game stood still in a menu for longer than one waits for a car. It comes when the game goes on.
+    #[test]
+    fn a_car_that_comes_a_minute_late_still_goes_away() {
+        const MODEL: u64 = 77;
+        use crate::game::pretend;
+        let _game = pretend::start();
+        let long_ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60)).expect("a clock");
+        late().push((game::create_vehicle(MODEL, [500.0, 0.0, 0.0], 0.0, None).expect("asked for"), long_ago, true));
+        let there = || pretend::with(|w| w.all.values().filter(|t| t.car && t.model == MODEL).count());
+        let (mut bin, mut came) = (Bin::default(), false);
+        for _ in 0..600 {
+            pretend::step(16.0);
+            bin.empty(pretend::time().expect("a game").1);
+            came |= there() > 0;
+        }
+        assert!(came && there() == 0, "came {came}, there {}", there());
+        assert!(late().iter().all(|l| l.0.model() != MODEL) && LATER.lock().unwrap().iter().all(|l| l.0.model() != MODEL));
+    }
 
     #[test]
     fn whatever_the_game_says_nobody_is_deleted_at_a_bad_moment_and_nothing_waits_for_ever() {

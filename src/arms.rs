@@ -674,7 +674,9 @@ pub struct Order {
     what: Option<game::Creating>,
 }
 
-static UNWANTED: Mutex<Vec<(game::Creating, std::time::Instant)>> = Mutex::new(Vec::new());
+/// Objects nobody waits for any more: each is taken away once it comes, however long that takes.
+static UNWANTED: Mutex<Vec<game::Creating>> = Mutex::new(Vec::new());
+const MOST_UNWANTED: usize = 64;
 
 impl Order {
     pub fn new(model: u64, at: [f32; 3]) -> Option<Order> {
@@ -692,7 +694,11 @@ impl Order {
 impl Drop for Order {
     fn drop(&mut self) {
         if let Some(o) = self.what.take() {
-            UNWANTED.lock().unwrap_or_else(|e| e.into_inner()).push((o, std::time::Instant::now()));
+            let mut all = UNWANTED.lock().unwrap_or_else(|e| e.into_inner());
+            if all.len() >= MOST_UNWANTED {
+                all.remove(0);
+            }
+            all.push(o);
         }
     }
 }
@@ -710,14 +716,14 @@ pub fn put_away() {
     if all.is_empty() || !game::owns_things() {
         return;
     }
-    all.retain(|(order, since)| {
+    all.retain(|order| {
         if let Some(e) = came(order) {
             told("came too late", &format!("model {:016X} is taken away", order.model()));
             game::visible(e, false);
             delete(e);
             return false;
         }
-        since.elapsed().as_secs() < 60 && !(order.over() && matches!(order.poll(), game::Created::Failed))
+        !(order.over() && matches!(order.poll(), game::Created::Failed))
     });
 }
 
@@ -805,7 +811,7 @@ mod tests {
     #[test]
     fn an_object_that_comes_after_nobody_wants_it_is_taken_away() {
         let _game = game::pretend::start();
-        let mine = |list: &[(game::Creating, std::time::Instant)]| list.iter().filter(|o| o.0.model() == 4242).count();
+        let mine = |list: &[game::Creating]| list.iter().filter(|o| o.model() == 4242).count();
         let goes_on = |order: &mut Option<Order>| {
             let mut got = Vec::new();
             for _ in 0..60 {
