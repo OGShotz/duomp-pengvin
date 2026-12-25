@@ -713,8 +713,21 @@ mod linux {
         let status = room.join(format!("{who}.status"));
         let mut chats = 0u32;
         LOG.lock().unwrap().clear();
-        while began.elapsed() < Duration::from_secs(secs) {
+        let stand = std::env::var("TESTER_STAND_SECS").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let mut phase = 99u64;
+        while began.elapsed() < Duration::from_secs(secs + stand) {
             let t = began.elapsed();
+            let ph = if t.as_secs() < stand { 9 } else { ((t.as_secs() - stand) / 300) % 3 };
+            if ph != phase {
+                phase = ph;
+                println!("PHASE {ph} at unix {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+            }
+            if t.as_secs() < stand {
+                game.frame();
+                last = Instant::now();
+                continue;
+            }
+            let t = t - Duration::from_secs(stand);
             let dt = last.elapsed().as_secs_f32();
             last = Instant::now();
             let (speed, radius) = match (t.as_secs() / 300) % 3 { 0 => (1.5f32, 30.0f32), 1 => (5.0, 40.0), _ => (7.5, 120.0) };

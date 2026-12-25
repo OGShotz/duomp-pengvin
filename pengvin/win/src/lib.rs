@@ -108,7 +108,14 @@ pub mod Win32 {
             pub mod Debug {
                 use super::super::super::Foundation::HANDLE;
                 use core::ffi::c_void;
+                pub static READ_HOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                #[track_caller]
                 pub unsafe fn ReadProcessMemory(_: HANDLE, from: *const c_void, to: *mut c_void, n: usize, got: *mut usize) -> i32 {
+                    let h = READ_HOOK.load(std::sync::atomic::Ordering::Relaxed);
+                    if h != 0 {
+                        let f: fn(usize, &'static std::panic::Location<'static>) = unsafe { std::mem::transmute(h) };
+                        f(n, std::panic::Location::caller());
+                    }
                     // SAFETY: the caller's buffer of this size.
                     let ok = n == 0 || crate::copy(from as usize, unsafe { std::slice::from_raw_parts_mut(to.cast(), n) });
                     if !got.is_null() {

@@ -198,7 +198,10 @@ impl Drive {
         if self.now >= self.silent && self.d.once(300.0) {
             packets(self.street.clone(), self.now).into_iter().for_each(|t| if !self.d.once(100.0) { self.fleet.hear(t, self.now) });
         }
+        crate::measure::sim_begin(7);
         self.mod_runs(drives, here, vel);
+        crate::measure::sim_end();
+        crate::measure::sim_frame();
     }
 
     fn crashes(&mut self, drives: Entity, here: [f32; 3]) {
@@ -343,7 +346,9 @@ fn two_people_drive_about_for_minutes_and_nothing_is_done_that_crashed_the_game(
     for seed in from..from + said("DRIVES", 2) {
         EXACT.store(seed as u32 % 2, Relaxed);
         let (placed, took) = (PLACED.load(Relaxed), ADOPTED.load(Relaxed));
+        crate::measure::dump(Some("discard-before-drive"));
         let mut g = drive(seed, 5000);
+        crate::measure::dump(Some(&format!("drive seed {seed}: 5000 frames, 60 cars around")));
         let cars = pretend::with(|w| w.calls.get("SET_ENTITY_COORDS_NO_OFFSET").copied().unwrap_or(0));
         let made = pretend::with(|w| w.calls.get("made").copied().unwrap_or(0));
         println!("seed {seed}: {} hits, {} too early, {made} made, {cars} put somewhere, {} by the exact way, {} taken over, {} in the bin, {} told of drivers hurt", g.hits, g.early, PLACED.load(Relaxed) - placed, ADOPTED.load(Relaxed) - took, g.bin.len(), g.told);

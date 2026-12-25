@@ -3065,10 +3065,15 @@ mod tests {
         }
 
         fn frame(&mut self, events: bool) {
+            crate::measure::sim_begin(5);
             self.host_frame(events);
+            crate::measure::sim_end();
             swap(&mut self.away);
+            crate::measure::sim_begin(6);
             self.friend_frame(events);
+            crate::measure::sim_end();
             swap(&mut self.away);
+            crate::measure::sim_frame();
             self.now += 16.0;
             game::FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if events && !self.perfect && self.d.often(0.05) {
@@ -3095,9 +3100,11 @@ mod tests {
         for seed in from..from + seeds {
             let mut t = Town::new(seed);
             let end = t.now + minutes * 60_000.0;
+            crate::measure::dump(Some("discard-before-street"));
             while t.now < end {
                 t.frame(true);
             }
+            crate::measure::dump(Some(&format!("street seed {seed}: bad line, events")));
             let (friend, host) = t.odd_in_both();
             assert!(friend.is_empty() && host.is_empty(), "seed {seed}: the friend's game {friend:?}, the host's {host:?}");
             // Whatever the friend dealt counted once at most, whoever it was.
@@ -3119,6 +3126,7 @@ mod tests {
             t.perfect = true;
             t.cut = 0.0;
             (0..800).for_each(|_| t.frame(false));
+            crate::measure::dump(Some(&format!("street seed {seed}: good line, settled")));
             swap(&mut t.away);
             let copies = t.copies();
             let at = t.friend_at;

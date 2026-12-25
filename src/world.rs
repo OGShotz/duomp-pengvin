@@ -10,6 +10,7 @@ use crate::safely;
 const MANAGER: usize = 0x99A_AD30;
 const LISTS: [(usize, usize); 3] = [(0x2F60, 0x3428), (0x30F8, 0x3440), (0x3290, 0x3458)];
 
+#[track_caller]
 pub fn read<const N: usize>(at: usize) -> Option<[u32; N]> {
     let (mut v, mut got) = ([0u32; N], 0);
     // SAFETY: a checked copy of our own process's memory; a bad address fails.
@@ -17,6 +18,7 @@ pub fn read<const N: usize>(at: usize) -> Option<[u32; N]> {
     (ok != 0 && got == N * 4).then_some(v)
 }
 
+#[track_caller]
 pub fn bytes(at: usize, n: usize) -> Option<Vec<u8>> {
     let (mut v, mut got) = (vec![0u8; n], 0);
     // SAFETY: as in [`read`].
@@ -24,6 +26,7 @@ pub fn bytes(at: usize, n: usize) -> Option<Vec<u8>> {
     (ok != 0 && got == n).then_some(v)
 }
 
+#[track_caller]
 pub fn code(at: usize, n: usize) -> Option<Vec<u8>> {
     let mut v = bytes(at, n)?;
     for i in 0..n.saturating_sub(8) {
@@ -33,6 +36,7 @@ pub fn code(at: usize, n: usize) -> Option<Vec<u8>> {
     }
     Some(v)
 }
+#[track_caller]
 fn own_place(at: usize, now: &[u8]) -> Option<([u8; 9], u32)> {
     if now[0] != 0xE8 || now[5..9] != [0x0F, 0x1F, 0x40, 0] {
         return None;
@@ -43,6 +47,7 @@ fn own_place(at: usize, now: &[u8]) -> Option<([u8; 9], u32)> {
     let lea = b[9] & 0xFA == 0x48 && b[10] == 0x8D && b[11] & 0xC0 == 0x80 && b[16] == 0xC3;
     (mov && lea).then(|| (std::array::from_fn(|i| b[i]), u32::from_le_bytes([b[12], b[13], b[14], b[15]])))
 }
+#[track_caller]
 pub fn thread_place(at: usize) -> Option<u32> {
     let now = bytes(at, 9)?;
     match own_place(at, &now) {
@@ -56,43 +61,53 @@ const AT_WORK: usize = 0x2_0C34;
 
 pub const SIZE: u32 = 0x0B06_D000;
 
+#[track_caller]
 pub fn base() -> Option<usize> {
     static BASE: OnceLock<Option<usize>> = OnceLock::new();
     *BASE.get_or_init(|| crate::boot::game().filter(|g| g.1 == SIZE as _).map(|g| g.0 as usize))
 }
 
+#[track_caller]
 pub(crate) fn pointer(at: usize) -> Option<usize> {
     let [lo, hi] = read::<2>(at)?;
     Some((lo as usize) | (hi as usize) << 32).filter(|p| *p != 0)
 }
 
+#[track_caller]
 pub fn physics_at_work() -> bool {
+    crate::measure::count(crate::measure::GAMEFN, "physics_at_work()", std::panic::Location::caller(), 0);
     base().and_then(|b| read::<1>(pointer(b + PHYSICS)? + AT_WORK)).is_some_and(|b| b[0] & 0xFF != 0)
 }
 
 const OBJECT: usize = 0x35_0170;
 const ANIMATED: usize = 0x4D9_FA40;
 const MUST_KNOW: [&str; 2] = ["the look-up of an entity", "the look-up of a body's moves"];
+#[track_caller]
 pub fn must_know(name: &str) -> bool {
     MUST_KNOW.contains(&name)
 }
+#[track_caller]
 pub fn blind() -> bool {
     MUST_KNOW.iter().any(|n| crate::game::is_broken(n))
 }
 
+#[track_caller]
 fn found(base: usize, e: &crate::game::Entity) -> Option<usize> {
     // SAFETY: the game's own look-up, at its place in the one build `base` accepts. It only reads, 16 bytes of `e`.
     unsafe { safely::call(MUST_KNOW[0], base + OBJECT, [std::ptr::from_ref(e) as u64]) }.map(|a| a as usize)
 }
+#[track_caller]
 fn animated(base: usize, id: u32) -> Option<usize> {
     // SAFETY: as in [`found`]; it takes the number only.
     unsafe { safely::call(MUST_KNOW[1], base + ANIMATED, [id.into()]) }.map(|a| a as usize)
 }
 
+#[track_caller]
 fn parts(rows: [u32; 4]) -> impl Iterator<Item = u8> {
     rows.into_iter().flat_map(u32::to_le_bytes).take(12).enumerate().filter(|(i, p)| i % 6 != 0 && *p < 30).map(|(_, p)| p)
 }
 
+#[track_caller]
 fn object(e: crate::game::Entity) -> Option<(usize, u32)> {
     let base = base()?;
     let object = found(base, &e)?;
@@ -100,14 +115,17 @@ fn object(e: crate::game::Entity) -> Option<(usize, u32)> {
     Some((object, id))
 }
 
+#[track_caller]
 pub fn place_of(e: crate::game::Entity) -> Option<usize> {
     object(e).map(|o| o.0)
 }
 
 const GUN: usize = 0x523_F870;
+#[track_caller]
 pub fn gun_of(e: crate::game::Entity) -> Option<usize> {
     gun_by(object(e)?.1)
 }
+#[track_caller]
 pub fn gun_by(id: u32) -> Option<usize> {
     static SAME: OnceLock<bool> = OnceLock::new();
     let base = base()?;
@@ -123,6 +141,7 @@ const CONTROLS: usize = 0x4EC_2D10;
 /// Whether it can be steered. The game's steering and handbrake functions read through this without
 /// looking, and end the game for something without it, such as a trailer (found by larp-coop,
 /// https://github.com/d1ll3x3/larp-coop, GPL-3.0-or-later).
+#[track_caller]
 pub fn steerable(e: crate::game::Entity) -> bool {
     #[cfg(test)]
     if let Some(k) = crate::game::pretend::kind(e) {
@@ -130,6 +149,7 @@ pub fn steerable(e: crate::game::Entity) -> bool {
     }
     controls_of(e).is_some()
 }
+#[track_caller]
 pub fn controls_of(e: crate::game::Entity) -> Option<usize> {
     static SAME: OnceLock<bool> = OnceLock::new();
     let base = base()?;
@@ -145,6 +165,7 @@ const HURT: usize = 0x111_DC50;
 const HURT_WALK: usize = 0x524_5750;
 const HURT_ONE: usize = 0x58;
 const HURT_COUNT: usize = 0x370;
+#[track_caller]
 pub fn hurt_by(e: crate::game::Entity) -> Option<Vec<usize>> {
     static SAME: OnceLock<bool> = OnceLock::new();
     let base = base()?;
@@ -165,6 +186,7 @@ pub fn hurt_by(e: crate::game::Entity) -> Option<Vec<usize>> {
     culprits(&bytes(pointer(hurt.checked_add(0x10).filter(|_| hurt != 0)?)?, HURT_COUNT + 4)?)
 }
 
+#[track_caller]
 fn culprits(list: &[u8]) -> Option<Vec<usize>> {
     let n = u32::from_le_bytes(list.get(HURT_COUNT..HURT_COUNT + 4)?.try_into().ok()?) as usize;
     let who = |i: usize| list[i * HURT_ONE + 8..][..8].try_into().map_or(0, usize::from_le_bytes);
@@ -179,7 +201,9 @@ pub enum Off {
 }
 /// Takes a vehicle about to be deleted off the list of half-made ones: a deleted one would hold its
 /// place there for good (ReVIved-MP's veh_pending_drop, GPL-3.0).
+#[track_caller]
 pub fn take_off(e: crate::game::Entity) -> Off {
+    #[track_caller]
     fn look(e: crate::game::Entity) -> Option<Off> {
         static SAME: OnceLock<bool> = OnceLock::new();
         let base = base()?;
@@ -207,7 +231,10 @@ pub fn take_off(e: crate::game::Entity) -> Off {
     look(e).unwrap_or(Off::Not)
 }
 
+#[track_caller]
 pub fn moves_at_work(e: crate::game::Entity) -> bool {
+    crate::measure::count(crate::measure::GAMEFN, "moves_at_work()", std::panic::Location::caller(), 0);
+    #[track_caller]
     fn look(e: crate::game::Entity) -> Option<bool> {
         let base = base()?;
         let object = found(base, &e)?;
@@ -223,6 +250,7 @@ pub fn moves_at_work(e: crate::game::Entity) -> bool {
 }
 
 #[cfg(feature = "dev")]
+#[track_caller]
 pub fn moves_line(e: crate::game::Entity) -> String {
     let Some(base) = base() else { return "?".into() };
     let Some(object) = found(base, &e) else { return "?".into() };
@@ -250,6 +278,7 @@ pub struct Thread {
     pub text: String,
 }
 
+#[track_caller]
 pub fn threads() -> Vec<Thread> {
     let Some(base) = base() else { return Vec::new() };
     let (Some(list), Some(n)) = (pointer(base + THREADS), read::<1>(base + THREAD_COUNT)) else { return Vec::new() };
@@ -267,6 +296,7 @@ pub fn threads() -> Vec<Thread> {
 
 /// Only which scripts run, by the names' hashes: this is asked several times a second, and the rest of [`threads`] takes
 /// five looks at each of them.
+#[track_caller]
 pub fn running() -> Vec<u32> {
     let Some(base) = base() else { return Vec::new() };
     let (Some(list), Some(n)) = (pointer(base + THREADS), read::<1>(base + THREAD_COUNT)) else { return Vec::new() };
@@ -278,16 +308,19 @@ pub fn running() -> Vec<u32> {
     (0..n).filter_map(|i| hash(pointer(list + i * 8)?)).collect()
 }
 
+#[track_caller]
 fn printable(raw: &[u8]) -> String {
     raw.split(|b| !(0x20..0x7F).contains(b)).filter(|r| r.len() >= 4).max_by_key(|r| r.len()).map_or(String::new(), |r| String::from_utf8_lossy(r).into())
 }
 
 const SCRIPT_CARS: usize = 0xA4A_CA50;
 
+#[track_caller]
 pub fn script_cars() -> Option<u32> {
     read::<1>(base()? + SCRIPT_CARS).map(|b| b[0]).filter(|n| *n < 1000)
 }
 
+#[track_caller]
 pub fn unfinished() -> Option<[(u32, u32); 3]> {
     let manager = pointer(base()? + MANAGER)?;
     let mut all = [(0, 0); 3];
@@ -310,33 +343,41 @@ const SCRIPT_THINGS: Pool = Pool(0x7BC_4FD8, 120, 0x1_FFFF);
 const MOVEMENTS: Pool = Pool(0xA9E_8AD0, 1536, 0xFF_FFFF);
 const DRAWABLES: Pool = Pool(0x8FE_0848, 1792, 0x1_FFFF);
 
+#[track_caller]
 fn places_left(p: &Pool, w: [u32; 13]) -> Option<u32> {
     let (room, used, first, end) = (w[3], w[4], w[8], p.2 - 1);
     let sound = w[2] == p.1 && w[12] == p.2 && room != 0 && room <= end && used <= room && (first < room || first == end);
     sound.then(|| if first == end { 0 } else { room - used })
 }
+#[track_caller]
 fn left_in(p: &Pool) -> Option<u32> {
     places_left(p, read(pointer(base()? + p.0)?)?)
 }
 
+#[track_caller]
 pub fn script_room() -> bool {
     left_in(&SCRIPT_THINGS).is_none_or(|n| n >= 48)
 }
+#[track_caller]
 pub fn script_places() -> Option<u32> {
     left_in(&SCRIPT_THINGS)
 }
+#[track_caller]
 pub fn movements_left() -> Option<u32> {
     left_in(&MOVEMENTS)
 }
+#[track_caller]
 pub fn drawables_left() -> Option<u32> {
     left_in(&DRAWABLES)
 }
 
+#[track_caller]
 pub fn pools_line() -> String {
     let n = |v: Option<u32>| v.map_or("?".into(), |n| n.to_string());
     format!("room left: script things {}  movements {}  drawables {}", n(left_in(&SCRIPT_THINGS)), n(movements_left()), n(drawables_left()))
 }
 
+#[track_caller]
 pub fn line() -> String {
     unfinished().map_or("unknown".into(), |l| format!("objects {} people {} vehicles {}  locks {:x} {:x} {:x}", l[0].0, l[1].0, l[2].0, l[0].1, l[1].1, l[2].1))
 }

@@ -134,6 +134,7 @@ mod phone;
 mod icons;
 #[cfg(any(windows, target_os = "linux"))]
 mod spent;
+pub mod measure;
 #[cfg(any(windows, target_os = "linux"))]
 mod turns;
 #[cfg(any(windows, target_os = "linux"))]

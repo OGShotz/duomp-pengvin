@@ -173,7 +173,9 @@ pub fn locked<T>(f: impl FnOnce() -> T) -> Option<T> {
 ///
 /// # Safety
 /// The function is there and takes these. Nothing it could free or change is held on to by the caller.
+#[track_caller]
 pub unsafe fn call<const N: usize>(name: &'static str, at: usize, with: [u64; N]) -> Option<u64> {
+    crate::measure::count(crate::measure::GAMEFN, name, std::panic::Location::caller(), 0);
     // SAFETY: by the caller.
     unsafe { call_with(locks(), name, at, with) }
 }

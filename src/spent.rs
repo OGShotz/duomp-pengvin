@@ -79,6 +79,7 @@ fn spent() -> MutexGuard<'static, Spent> {
 
 impl Spent {
     fn on(&mut self, part: Part, now: Instant) {
+        crate::measure::PART.store(part as u8, std::sync::atomic::Ordering::Relaxed);
         if let Some(since) = self.since.replace(now) {
             self.frame[self.part as usize] += now.saturating_duration_since(since).as_secs_f32() * 1e6;
         }
@@ -93,6 +94,7 @@ impl Spent {
     /// A line for the log, now and then.
     fn next(&mut self, now: Instant) -> Option<String> {
         let frame = std::mem::take(&mut self.frame);
+        crate::measure::frame(&frame);
         let last = self.last.replace(now);
         self.most = self.most.max(frame.iter().sum());
         for (m, f) in self.mean.iter_mut().zip(frame) {
@@ -108,10 +110,13 @@ impl Spent {
 }
 
 pub fn on(part: Part) {
+    crate::measure::set_tick(true);
+    crate::measure::hook();
     spent().on(part, Instant::now());
 }
 pub fn end() {
     spent().end(Instant::now());
+    crate::measure::set_tick(false);
 }
 /// A new picture begins; now and then this gives a line for the log.
 pub fn next() -> Option<String> {
