@@ -552,12 +552,18 @@ async fn stay(ep: Endpoint, halt: &Notify, work: impl Future<Output = Result<()>
     r
 }
 
+fn local_port() -> Option<u16> { std::env::var("DUOMP_LOCAL_PORT").ok()?.parse().ok() }
+
 async fn go(role: Role, pipe: Pipe, halt: &Notify) -> Result<()> {
     pipe.shared.say("Going online...");
     match role {
         Role::Host { identity: file } => {
             let (key, secret) = identity(&file)?;
-            let ep = Endpoint::builder(presets::N0).secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).transport_config(patience()).bind().await?;
+            let ep = match local_port() {
+                // Only for the pretend game on a machine without the internet: no relay, a fixed port on this machine.
+                Some(port) => Endpoint::builder(presets::Minimal).secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).transport_config(patience()).bind_addr(std::net::SocketAddr::from(([127, 0, 0, 1], port)))?.bind().await?,
+                None => Endpoint::builder(presets::N0).secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).transport_config(patience()).bind().await?,
+            };
             stay(ep.clone(), halt, async move {
                 pipe.shared.status.lock().unwrap_or_else(PoisonError::into_inner).code = Some(code(ep.id(), &secret));
                 if timeout(Duration::from_secs(20), ep.online()).await.is_err() {
@@ -568,6 +574,13 @@ async fn go(role: Role, pipe: Pipe, halt: &Notify) -> Result<()> {
         }
         Role::Join { code } => {
             let (id, secret) = parse_code(&code)?;
+            if let Some(port) = local_port() {
+                let ep = Endpoint::builder(presets::Minimal).transport_config(patience()).bind().await?;
+                // A local delay-and-loss relay may stand between the two: then the friend goes to its port.
+                let port = std::env::var("DUOMP_JOIN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(port);
+                let to = EndpointAddr::new(id).with_ip_addr(([127, 0, 0, 1], port).into());
+                return stay(ep.clone(), halt, join(ep, to, secret, pipe)).await;
+            }
             let ep = Endpoint::builder(presets::N0).transport_config(patience()).bind().await?;
             stay(ep.clone(), halt, join(ep, id.into(), secret, pipe)).await
         }
