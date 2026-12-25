@@ -49,6 +49,7 @@ kept! {
     they_climb: Option<(Ride, f64, f64)> = None,
     kept_out: Option<((Entity, i32), f64)> = None,
     contest: Contest<Entity> = Contest::default(),
+    leap: Leap = Leap::default(),
     theirs_only: Option<(Entity, Entity)> = None,
     arms: crate::arms::Arms = Default::default(),
     outfits: crate::outfits::Sync = Default::default(),

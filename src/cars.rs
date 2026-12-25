@@ -353,6 +353,13 @@ fn may_put(e: Entity, from: [f32; 3], to: [f32; 3], reach: f32) -> bool {
     !places::crowded(e, &[from, to], reach)
 }
 
+/// It stands from now on, unless it is in the middle of a crash: the game's physics have it then.
+pub fn halt(e: Entity) {
+    if game::still(e) && !game::collided(e) && !BORN.did(e) {
+        game::push(e, [0.0; 3]);
+    }
+}
+
 fn in_the_way(here: [f32; 3], ahead: [f32; 3], spot: [f32; 3]) -> bool {
     let soon: [f32; 3] = std::array::from_fn(|i| here[i] + (ahead[i] - here[i]) * (0.7 / 3.0));
     distance(here, ahead) > 3.0 * 5.0 && passes(spot, here, soon) < 7.0
