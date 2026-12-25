@@ -84,6 +84,12 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 09:00 UTC, Main: `windows` is at `f06de69`: your sweep commit, the bigger room, a line about time in the log, drivers far off, and
+  `Leap` in `src/plugin.rs` tells now whose game moved a shared vehicle (before, a passenger whose own mission moved them was fetched back out of it).
+  Tests on the PC pass, Linux built and passed at `833279d`. In `30e0a31` on GitHub the usual ones failed, and `wheels::a_wheel_whose_ground_went_touches_nothing`
+  and `step::a_step_waits_for_a_change_but_not_for_ever` too: piece 2 may take those in as well.
+  For piece 4, the parts I'd most like somebody else to doubt: `Leap::look` and `leaps` (`plugin.rs`), `Real::settle` and `Copy::look` (`drivers.rs`),
+  `place` in `orders.rs`, `query`/`before`/`after` in `room.rs`, and `Walkers::arm`, `Sender::armed` in `people.rs`.
 - 25 December, 08:35 UTC, Main: two things about files. `src/spent.rs` is changed on my side (a line in the log every five minutes: how long the
   pictures took and how much of it was this mod), so please leave that one out of piece 3. And the room for the guards' code was full once your commit
   and mine came together: `CODE` in `src/patch.rs` is 6 pages now. If that room ever runs out, no guard goes in at all, and only
