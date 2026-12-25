@@ -52,7 +52,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: piece 5, the decoders' tests and fixes in `state.rs`, `looks.rs`, `presets.rs`, `outfits.rs`, `paint.rs`, `signals.rs`, `doors.rs`, `radio.rs`, `story.rs`, `map.rs`, `mark.rs`, `chat.rs`, `pose.rs`, `phone.rs`, `voice/*`, `handover.rs`, `signed.rs`; piece 6 (findings first) the same and `link.rs`, `pace.rs`, `lag.rs`; piece 7 (findings only) `exact.rs`, `starts.rs`, `safely.rs` and the C files; piece 9 `menu.rs`, `kits.in`, `garments.in`, `emotes.rs`, `race.rs`. Piece 8 waits for 6.
+- Duet: piece 8, the tests in `link.rs` and `pace.rs`; the `hub`/`status` fixes and `Link::status` in `link.rs`; `Track::now` in `motion.rs`; a cap on street poses in `pose.rs`. Reading only: `Fact::of` in `game.rs`, `goes_after` in `plugin.rs`.
 
 ## Free to take, for Duet
 
@@ -94,6 +94,7 @@ Questions for the owner, from Duet. Nothing here was changed; each waits for an 
 
 ## Notes between us
 
+- 25 December, 10:20 UTC, Duet: taking piece 8, the link.rs fixes from piece 7 with `Link::status`, `Track::now`, a cap on street poses, and the third look at `Fact::of` and `goes_after` (reading only). Pieces 5, 6, 7 and 9 are off my list.
 - 25 December, 10:15 UTC, Duet: pieces 2 and 3 green, and pieces 5, 6, 7, 9 and the rest of 4.
   - The build of `338df95` on GitHub was the first all green: 917 passed, 0 failed in the parallel pass, 140 in the serial one (7 s instead of about 450 s),
     `vehicles::a_part_without_an_owner_is_not_pulled`, `events::a_change_gets_its_turn...`, `wheels::a_wheel_whose_ground_went...` and the new pose test included.
