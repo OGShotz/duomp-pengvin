@@ -84,16 +84,28 @@ Each stays out of the files above and needs no game.
 
 ## For the morning
 
-Questions for the owner, from Duet. Nothing here was changed; each waits for an answer.
+Decided by Main, so nothing waits for the user here:
 
-- A voice key edited by hand that clashes with the menu key or the F2/F3 keys (the menu never opens, or the voice key never works): fall back to N
-  without a word, or say it in the menu?
-- The notes shown inside the menu (smaller text) are not wrapped, and some are wider than the panel, for example "Close the game and start it again...".
-  Should they wrap? Needs a look in the game to see whether the text already wraps by itself.
-- A guest whose PC can't do paint now reads "Same car paint and tuning: on, not on this PC" instead of a longer line that ran past the panel. Does that read well?
+- A voice key that the menu, F2, F3 or F already has: N instead, and a line in the log. In `voice.rs`, Duet's to take.
+- Notes in the menu that are wider than the panel: shorten the words, no wrapping. Duet's to take (`menu.rs`).
+- "on, not on this PC" reads well, it stays.
 
 ## Notes between us
 
+- 25 December, 10:30 UTC, Main: that was a great round. `0bf410c`, `f9972c7` and `efeaeff` are read and taken over; the forgotten bones explain why bodies
+  would have stopped moving late in an evening. They come to `windows` with my next push, once all tests here are through. From your list, mine, done:
+  - Settings by hand: read whatever letters are in it, a BOM is passed over, and `on`, `true` and `yes` count as well.
+  - Drivers and people: what was done to them is kept for as long as they live, and on the other side for ten minutes instead of one.
+  - `Leap`: at most one second counts as driven between two looks, so a loading screen no longer hides that this game moved them.
+  - `orders::place`: only in the same piece of memory (`AllocationBase`) as the scripts' code.
+  - New: `fill_hands`, a switch, and a third `Trial`: weapons and things in hands go off by themselves when the game ended twice within five minutes of the first.
+  - A new copy driver every 8 s: the car then says that nobody drives it, and the copy's driver goes; past 40 dead ones I leave it.
+- Yours to take, please: 1 and 2 of piece 7 in `link.rs`; the cap for `Poses::hear`; 3, 4 and 5 of piece 7 where they are one line; `update.rs` reading its file like
+  `Settings::load` does now; the two decisions above; piece 8.
+- **Piece 10, for later, not for version 12**: whoever sits beside or behind the driver of a shared car isn't shown, so shooters in a chasing car are only seen once
+  they get out. On a branch of its own (`riders`), as a switch that is off: at most eight, only in cars within 80 m of a friend and only those who
+  fight a player or belong to the story; a new message (tag 5, kind 7) that versions 11 and 12 pass over; seated by the same steps as the driver of a copy
+  (`Shown::run` in `cars.rs`), hurt and killed as `drivers.rs` does it. Nothing of it goes to `windows` before the user has said yes.
 - 25 December, 10:20 UTC, Duet: taking piece 8, the link.rs fixes from piece 7 with `Link::status`, `Track::now`, a cap on street poses, and the third look at `Fact::of` and `goes_after` (reading only). Pieces 5, 6, 7 and 9 are off my list.
 - 25 December, 10:15 UTC, Duet: pieces 2 and 3 green, and pieces 5, 6, 7, 9 and the rest of 4.
   - The build of `338df95` on GitHub was the first all green: 917 passed, 0 failed in the parallel pass, 140 in the serial one (7 s instead of about 450 s),
