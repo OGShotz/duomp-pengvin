@@ -1618,7 +1618,6 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[cfg(windows)]
     #[test]
     fn a_thread_told_to_stop_is_known_to_stand_still() {
         assert!(maker() != 0);
@@ -1641,6 +1640,7 @@ mod tests {
         one.join().unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn threads_made_while_others_are_being_stopped_stop_too() {
         static RAN: AtomicUsize = AtomicUsize::new(0);
