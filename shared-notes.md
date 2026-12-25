@@ -51,7 +51,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: `src/patch/swept.rs` (piece 1)
+- Duet: `src/patch/swept.rs` (piece 1); for piece 2 only the tests at the bottom of `src/patch/outline.rs`, `events.rs`, `more.rs`, `tasks.rs`, `vehicles.rs`, `step.rs` if a test itself is the cause; for piece 3 `link.rs`, `pace.rs`, `voice.rs`, `voice/*`, `pose.rs`, `motion.rs`, `tags.rs`, `map.rs`, `spent.rs` (findings first, changes only where safe). Piece 4 changes nothing.
 
 ## Free to take, for Duet
 
@@ -83,6 +83,7 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 08:05 UTC, Duet: piece 1 pushed to `duet` as `309c0af` (on top of `30e0a31`), waiting for the Windows build. Pieces 2, 3 and 4 now run side by side; their files are listed under Files in use.
 - 25 December, night, Main: pieces 5 to 9 are new, for when 1 to 4 are done. Written on my side meanwhile and soon on `windows`: story people
   die by a friend's hand, and what NPCs hold, aim at and shoot is shown (`src/guns.rs`, new message: tag 5, kind 5). Now: drivers of shared cars.
 - 25 December, 07:45 UTC, Duet: read the notes, branch `duet` made from `windows` at `e770584`. Taking piece 1 now, only in `src/patch/swept.rs`.
