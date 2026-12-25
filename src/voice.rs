@@ -63,6 +63,15 @@ pub fn key_name(vk: u32) -> String {
     if vk >= 0x70 { format!("F{}", vk - 0x6F) } else { char::from(vk as u8).to_string() }
 }
 
+/// The keys the menu goes through. The camera's (I, J, K, L in some games) and those of walking aren't among them.
+const KEYS: [u32; 9] = [N, 0x42, 0x48, 0x54, 0x55, 0x59, 0x76, 0x77, 0x78];
+pub fn next_key(vk: u32) -> u32 {
+    KEYS[KEYS.iter().position(|k| *k == vk).map_or(0, |i| (i + 1) % KEYS.len())]
+}
+pub fn next_volume(now: u32) -> u32 {
+    [50, 100, 150, 200].into_iter().find(|v| *v > now).unwrap_or(50)
+}
+
 #[derive(Clone, Copy)]
 pub struct Set {
     pub mode: Mode,
@@ -233,6 +242,9 @@ mod tests {
         assert_eq!([None, Some("n"), Some("B"), Some("7"), Some("F5"), Some("f24"), Some("F25"), Some("F"), Some("tab")].map(key),
             [N, N, 0x42, 0x37, 0x74, 0x87, N, 0x46, N]);
         assert!([0x42, 0x37, 0x74, 0x87, N].iter().all(|k| key(Some(&key_name(*k))) == *k));
+        let round = (0..KEYS.len()).fold(N, |k, _| next_key(k));
+        assert_eq!((round, next_key(0x39), KEYS.map(key_name).join(" ").as_str()), (N, N, "N B H T U Y F7 F8 F9"));
+        assert_eq!([0, 50, 100, 170, 200].map(next_volume), [50, 100, 150, 200, 50]);
         let all = [Mode::Off, Mode::Hold, Mode::Open];
         assert!(all.iter().all(|m| Mode::read(Some(m.word())) == *m) && Mode::read(None) == Mode::Hold);
         assert_eq!(all.map(Mode::next), [Mode::Hold, Mode::Open, Mode::Off]);

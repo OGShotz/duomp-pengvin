@@ -1,0 +1,94 @@
+//! The menu's page for what is new or not tried much, and for all that only online.ini could change before.
+use super::rules::{self, RULES};
+use super::{App, Settings};
+use crate::menu::Act;
+
+struct Switch {
+    name: &'static str,
+    /// The number of the host's rule it is, when the host decides.
+    rule: Option<u8>,
+    /// Only looked at as the game starts.
+    later: bool,
+    is: fn(&mut Settings) -> &mut bool,
+}
+
+const fn own(name: &'static str, is: fn(&mut Settings) -> &mut bool) -> Switch {
+    Switch { name, rule: None, later: false, is }
+}
+const fn host(name: &'static str, rule: u8, is: fn(&mut Settings) -> &mut bool) -> Switch {
+    Switch { name, rule: Some(rule), later: false, is }
+}
+
+const SWITCHES: &[Switch] = &[
+    own("Friends move their whole body", |s| &mut s.poses),
+    host("Phone, bags and food in hands", 13, |s| &mut s.share_things),
+    own("Friends on the map", |s| &mut s.map_icons),
+    own("Real steering, gas and brake", |s| &mut s.pedals),
+    own("Make up for the ping", |s| &mut s.make_up_ping),
+    host("Sitting, smoking and dancing", 6, |s| &mut s.share_scenes),
+    host("Bodies over the shoulder", 10, |s| &mut s.share_load),
+    host("Same song on the radio", 11, |s| &mut s.share_songs),
+    host("Shared doors", 12, |s| &mut s.share_doors),
+    host("Same clothes on street people", 7, |s| &mut s.same_clothes),
+    host("Police cars and taxis look the same", 9, |s| &mut s.same_cars),
+    Switch { later: true, ..host("World goes on behind the map", 8, |s| &mut s.run_in_menus) },
+    own("Friends can knock me over", |s| &mut s.flinch),
+    own("F2 and F3 keys", |s| &mut s.keys),
+    Switch { later: true, ..own("Crash guards", |s| &mut s.guards) },
+];
+
+impl App {
+    /// The lines of the page, as the menu shows them.
+    pub(super) fn switches(&self) -> Vec<(Act, String)> {
+        let (mut set, follows) = (self.set.clone(), self.follows());
+        SWITCHES.iter().enumerate().map(|(i, s)| {
+            let on = if *(s.is)(&mut set) { "On" } else { "Off" };
+            let more = if s.rule.is_some() && follows { " (host decides)" } else if s.later { " (after a restart)" } else { "" };
+            (Act::Switch(i as u8), format!("{}: {on}{more}", s.name))
+        }).collect()
+    }
+
+    pub(super) fn hosts_switch(&self, i: u8) -> bool {
+        self.follows() && SWITCHES.get(usize::from(i)).is_some_and(|s| s.rule.is_some())
+    }
+
+    pub(super) fn switch(&mut self, i: u8) {
+        let Some(s) = SWITCHES.get(usize::from(i)) else { return };
+        let is = (s.is)(&mut self.set);
+        *is ^= true;
+        let on = *is;
+        if let Some(r) = RULES.iter().find(|r| Some(r.id()) == s.rule) {
+            (r.after)(self);
+        }
+        if s.later {
+            self.say(&format!("{} {} from the next start of the game", s.name, if on { "on" } else { "off" }));
+        }
+        self.tell_rules();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_switch_changes_its_own_setting_and_the_hosts_are_the_rules() {
+        let mut set = Settings::load(std::path::Path::new("nowhere"));
+        for s in SWITCHES {
+            let all = |set: &mut Settings| SWITCHES.iter().map(|o| *(o.is)(set)).collect::<Vec<_>>();
+            let before = all(&mut set);
+            *(s.is)(&mut set) ^= true;
+            let changed = all(&mut set).iter().zip(&before).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 1, "{}", s.name);
+            if let Some(rule) = s.rule {
+                let r = RULES.iter().find(|r| r.id() == rule).unwrap();
+                assert_eq!((r.on)(&set), *(s.is)(&mut set), "{}", s.name);
+            }
+            *(s.is)(&mut set) ^= true;
+        }
+        // No rule is without a switch: three have theirs on the first page.
+        let here: Vec<u8> = SWITCHES.iter().filter_map(|s| s.rule).collect();
+        assert!(RULES.iter().all(|r| here.contains(&r.id()) || ["no_police", "pvp", "share_paint"].contains(&r.key)));
+        assert!(!rules::HOSTS.is_empty() && SWITCHES.iter().all(|s| s.name.len() <= 36));
+    }
+}

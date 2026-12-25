@@ -109,6 +109,8 @@ mod voice;
 #[cfg(windows)]
 mod pose;
 #[cfg(windows)]
+mod phone;
+#[cfg(windows)]
 mod icons;
 #[cfg(windows)]
 mod spent;

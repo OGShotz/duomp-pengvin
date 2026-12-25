@@ -6,7 +6,7 @@ Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/Go
 
 | Project | Licence | Used for |
 | --- | --- | --- |
-| [FasterMP](https://github.com/traidy2222/FasterMP) | GPL-3.0-or-later | movement and steering, crash guards, lock order, full speed, checkpoint beams, race loop and start, car lights, wheels, police cars and taxis, car parts, room checks, weapons, damage, street people's looks, doors, going to a friend, the world behind the map, sitting and emotes, how helicopters and planes follow, seats, punches, walking, carried bodies, bags and drinks in the hand, songs on the radio, how bodies move, pedals, voice chat, friends on the map |
+| [FasterMP](https://github.com/traidy2222/FasterMP) | GPL-3.0-or-later | movement and steering, crash guards, lock order, full speed, checkpoint beams, race loop and start, car lights, wheels, police cars and taxis, car parts, room checks, weapons, damage, street people's looks, doors, going to a friend, the world behind the map, sitting and emotes, how helicopters and planes follow, seats, punches, walking, carried bodies, bags and drinks in the hand, songs on the radio, how bodies move, pedals, voice chat, friends on the map, phones |
 | [GotTwoApples](https://github.com/TideOPL/GotTwoApples) | GPL-3.0-or-later, credit required | wheels, car lights, car kits and presets (through FasterMP, changed), songs on the radio |
 | [ReVIved-MP](https://github.com/ReVIvedMP/ReVIved-MP) | GPL-3.0-or-later | exact positioning, picking the nearest car, dropping unfinished cars, where car parts are kept |
 | [larp-coop](https://github.com/d1ll3x3/larp-coop) | GPL-3.0-or-later | steering check, aiming crash, reloads, being in cover |
