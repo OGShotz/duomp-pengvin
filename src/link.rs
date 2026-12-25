@@ -1087,6 +1087,119 @@ mod tests {
         assert!(parse_code("").is_err());
     }
 
+    /// A line with a game that sends in every frame of 16 ms: whether what is sent now arrives, with `loss` of it lost.
+    /// What is late still arrives, so 250 ms each way changes nothing here. Made-up time, the same on every PC.
+    struct Line { seed: u32, loss: f64 }
+
+    impl Line {
+        fn arrives(&mut self, dark: bool) -> bool {
+            self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            !dark && f64::from(self.seed >> 8) / f64::from(1u32 << 24) >= self.loss
+        }
+    }
+
+    /// Half a second of nothing every 8 s.
+    fn dark(ms: u64) -> bool { (3000..3500).contains(&(ms % 8000)) }
+
+    #[test]
+    fn a_line_that_comes_and_goes_keeps_its_place_and_one_that_ends_is_let_go_in_its_time() {
+        // Ten minutes with a tenth lost and the dark half seconds, then the relay ends: when each end gives up on the
+        // other. Till then the status still says connected, with the last ping.
+        let ended = 600_000;
+        for (direct, after) in [(false, SILENT_RELAY), (true, SILENT_DIRECT)] {
+            let (mut line, mut q, mut came, mut gone) = (Line { seed: 9, loss: 0.10 }, Quiet::default(), 0u64, None);
+            for ms in (16..ended + 60_000).step_by(16) {
+                if ms < ended && line.arrives(dark(ms)) { came += 1 }
+                if ms % 1000 < 16 && gone.is_none() && q.gone(came, direct) { gone = Some(ms) }
+            }
+            let gone = gone.expect("a line that ended is given up on");
+            assert!(gone > ended + u64::from(after - 1) * 1000 && gone <= ended + u64::from(after + 1) * 1000, "direct {direct}: {gone}");
+        }
+        // The relay ends and the line comes back before the time is over, through another relay and then straight: the
+        // place is kept.
+        let (mut line, mut q, mut came) = (Line { seed: 3, loss: 0.10 }, Quiet::default(), 0u64);
+        for ms in (16..200_000).step_by(16) {
+            let direct = ms >= 116_000;
+            if !(100_000..115_000).contains(&ms) && line.arrives(dark(ms)) { came += 1 }
+            assert!(ms % 1000 >= 16 || !q.gone(came, direct), "{ms}");
+        }
+    }
+
+    #[test]
+    fn hellos_on_a_line_that_comes_and_goes_keep_who_can_be_sent_to_until_it_ends() {
+        let t = Instant::now();
+        let players = [Seat::default(), Seat { id: 1, serial: 1 }, Seat { id: 2, serial: 2 }];
+        // The other friend's come through the host: two lines that each lose a tenth, and the dark half seconds. Now and
+        // then all hellos of 12 s are lost and that friend can't be told anything apart for a moment, till the next one.
+        let dark = |ms: u64| (3000..3500).contains(&(ms % 8300));
+        let ended = 600_000;
+        for seed in 0..20 {
+            let (mut line, mut k, mut out, mut longest, mut forgotten) = (Line { seed, loss: 0.19 }, Known::default(), 0, 0, None);
+            let mut away = 0;
+            for ms in (0..ended + 30_000).step_by(100) {
+                let at = t + Duration::from_millis(ms);
+                if ms < ended && ms % 2000 == 0 && line.arrives(dark(ms)) { k.hello(HOST_ID, &players, at) }
+                if ms < ended && ms % 2000 == 1000 && line.arrives(dark(ms)) { k.hello(2, &players, at) }
+                let able = k.able(1, &players, at);
+                if ms >= 12_000 { assert!(able[0], "seed {seed}, {ms}: the host's lasts as long as the line") }
+                if (12_000..ended).contains(&ms) {
+                    out = if able[2] { 0 } else { out + 100 };
+                    (longest, away) = (longest.max(out), away + u64::from(!able[2]) * 100);
+                }
+                if ms >= ended && !able[2] && forgotten.is_none() { forgotten = Some(ms) }
+            }
+            assert!(longest <= 10_000 && away * 100 <= ended, "seed {seed}: {longest} ms at most, {away} ms in all");
+            assert!(forgotten.is_some_and(|ms| ms <= ended + HELLO_LASTS.as_millis() as u64), "seed {seed}: {forgotten:?}");
+        }
+        // With the next line all starts again, and the host is known at its first hello.
+        let mut k = Known::default();
+        let at = t + Duration::from_secs(700);
+        assert_eq!(k.able(1, &players, at).map(u8::from), [0, 1, 0, 0, 0, 0]);
+        k.hello(HOST_ID, &players, at);
+        assert_eq!(k.able(1, &players, at).map(u8::from), [1, 1, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_burst_after_a_gap_is_taken_as_it_comes_and_nothing_stays_shut() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let (mut a, p) = (Apart::default(), [kind::PLAYER, 1]);
+        for ms in (0..1000).step_by(50) {
+            assert!(a.takes(2, true, &p, at(ms)) && !a.takes(2, false, &p, at(ms)));
+        }
+        // Half a second of nothing, then all that waited comes at once, both kinds mixed.
+        for n in 0..20 {
+            assert_eq!(a.takes(2, n % 2 == 0, &p, at(1500)), n % 2 == 0);
+        }
+        // If nothing comes told apart any more after that, what is said to all is taken a second after the last, not later.
+        assert!(!a.takes(2, false, &p, at(2499)) && a.takes(2, false, &p, at(2500)));
+        // And the next line starts with nothing shut.
+        assert!(Apart::default().takes(2, false, &p, at(2500)));
+    }
+
+    #[test]
+    fn whose_relay_ended_gets_back_in_whoever_notices_first_even_in_a_full_game() {
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mut l = Lobby::default();
+        let seats: Vec<Seat> = (1..=5).map(|n| l.take_at(n, t).unwrap().0).collect();
+        seats.iter().for_each(|s| l.hello(*s));
+        // The first friend's game finds out first and is back before the host knows: all six places are taken, but the
+        // old one is theirs, and it is handed back to be shut.
+        let (back, old) = l.take_at(1, at(21)).expect("not full");
+        assert_eq!((back.id, old, l.primary()), (1, Some(seats[0]), Some(1)));
+        assert!(!l.able(1) && l.world_to().contains(&1), "a hello under the new number first, and the first friend has the world anyway");
+        // When the host finds out about the old line, nothing of the new one goes.
+        assert!(!l.lose(seats[0], at(25)) && l.holds(back) && l.primary() == Some(1));
+        l.hello(back);
+        assert!(l.able(1));
+        // The other way round: the host finds out first, and they are back within the minute, first friend again.
+        assert!(l.lose(back, at(100)) && l.primary() == Some(2));
+        let (again, old) = l.take_at(1, at(130)).expect("their place");
+        assert_eq!((again.id, old, l.primary()), (1, None, Some(1)));
+        assert!(l.seats().len() == MOST_PLAYERS && seats[1..].iter().all(|s| l.holds(*s)));
+    }
+
     async fn local() -> Endpoint {
         Endpoint::builder(presets::Minimal).alpns(vec![ALPN.to_vec()]).transport_config(patience()).bind().await.unwrap()
     }
