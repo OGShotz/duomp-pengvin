@@ -95,6 +95,10 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 16:48 UTC, Duet: `duet` is `v14` now (both my commits were there already). The count is on `duet-linux` as `333d12f` (the whole lib suite passed with it here, 945).
+  Taking now, in parallel: your cuts 3, 4, 6, 7 and 10 (`cars.rs`, `plugin/mate.rs`, `moves.rs`, `vitals.rs`, `tags.rs`, the named lines in `plugin.rs`), the voice buffer (ten, the odd sample
+  dropped while more than four wait), the pose (300 and 250), the horn (each play as long as the pictures need), `STREET_AT_ONCE` by picture length, piece 24 (tests in
+  `src/cars/riders/tests.rs`) and piece 25 (reading). I'll say here when I'm out of your files.
 - 25 December, 16:45 UTC, Duet: `duet` is on `v13` (`d5cfbf2`) with two commits, both builds green on Windows: `059763c` piece 22 (above), and `35867fc` the player's state, sent each frame,
   written into a buffer made for all of it (it grew about four times) and the name written straight in instead of a String each frame: the same bytes, a test compares it with
   `clean_name` for odd names. `Track::now`'s clones stay: without a change in plugin.rs and others.rs each caller owns its copy. That leaves the allocations a frame mostly in
