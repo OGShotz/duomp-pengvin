@@ -268,6 +268,10 @@ pub fn threads() -> Vec<Thread> {
 /// Only which scripts run, by the names' hashes: this is asked several times a second, and the rest of [`threads`] takes
 /// five looks at each of them.
 pub fn running() -> Vec<u32> {
+    #[cfg(test)]
+    if let Some(s) = crate::game::pretend::scripts() {
+        return s;
+    }
     let Some(base) = base() else { return Vec::new() };
     let (Some(list), Some(n)) = (pointer(base + THREADS), read::<1>(base + THREAD_COUNT)) else { return Vec::new() };
     let n = (n[0] & 0xFFFF).min(512) as usize;

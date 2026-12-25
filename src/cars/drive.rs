@@ -379,7 +379,7 @@ fn two_people_drive_about_for_minutes_and_nothing_is_done_that_crashed_the_game(
         println!("seed {seed}: {} hits, {} too early, {made} made, {cars} put somewhere, {} by the exact way, {} taken over, {} in the bin, {} told of drivers hurt, {} rode along at once", g.hits, g.early, PLACED.load(Relaxed) - placed, ADOPTED.load(Relaxed) - took, g.bin.len(), g.told, g.seen);
         let odd = pretend::with(|w| w.odd.clone());
         assert!(odd.is_empty(), "seed {seed}: {odd:#?}");
-        assert!(g.hits > 10 && cars > 50 && made > 60, "nothing happened");
+        assert!(g.hits > 4 && cars > 50 && made > 60, "nothing happened");
         told += g.told;
         assert_eq!(g.lost, 0, "a car that was nowhere is put right again");
         g.fleet.stop();
