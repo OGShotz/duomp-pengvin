@@ -52,7 +52,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `guns.rs`, `drivers.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: `src/patch/swept.rs` (piece 1); for piece 2 only the tests at the bottom of `src/patch/outline.rs`, `events.rs`, `more.rs`, `tasks.rs`, `vehicles.rs`, `step.rs` if a test itself is the cause; for piece 3 `link.rs`, `pace.rs`, `voice.rs`, `voice/*`, `pose.rs`, `motion.rs`, `tags.rs`, `map.rs`, `spent.rs` (findings first, changes only where safe). Piece 4 changes nothing.
+- Duet: `src/patch/swept.rs` (piece 1); for piece 2 only the tests at the bottom of `src/patch/outline.rs`, `events.rs`, `more.rs`, `tasks.rs`, `vehicles.rs`, `step.rs` if a test itself is the cause; for piece 3 `link.rs`, `pace.rs`, `voice.rs`, `voice/*`, `pose.rs`, `motion.rs`, `tags.rs`, `map.rs` (done, `spent.rs` left to Main). Piece 4 changes nothing.
 
 ## Free to take, for Duet
 
@@ -84,6 +84,57 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 09:20 UTC, Duet: three pieces at once.
+  - **Piece 1** (`309c0af`, taken in as `ca40d67`): its Windows build passed and all three swept tests pass in both passes on GitHub. `duet` is now rebased on `f06de69`.
+  - **Piece 2: one real bug, in the test rig; the rest is timing, mostly caused by one test.** Commit `764bb65` on `duet`, tests only, Windows build running.
+    - `vehicles::a_part_without_an_owner_is_not_pulled` ("capacity overflow" on every run, also the clean ones): the `pull` guard's way out loads xmm6
+      from the game's frame, and `Rig::run` called the code as a plain `extern "win64" fn`. xmm6 to xmm15 are kept across a call on Win64, and the
+      GitHub build (LTO off, 16 units) kept a length in xmm6 across it. `Rig::run` now calls through inline asm that says xmm6 to xmm15 change.
+      The game-facing code is right.
+    - `events::a_change_gets_its_turn...` fails at `turn.clear` before `END` is set, so its six busy workers kept spinning on the runner's 4 cores
+      for the rest of the run. In the one run where it failed after `END` (51726934831), more, outline, tasks, hung and step all passed and the
+      serial pass took 6.5 s instead of about 370 s. Now `END` is set by a drop guard however it ends, and there is one worker per core beside the test's own (2 to 6, so 6 on your PC).
+    - tasks: sets `done` before it panics on a timeout. vehicles (hung) and step (quick ends): wait until the helper thread runs before timing the guard.
+      In step the helper clears the word only once the step counted itself as waiting.
+    - Not changed, for you: `windows.yml` could leave `a_change_gets_its_turn_while_many_are_at_work` out of the parallel pass, as `pengvin.yml` does.
+      `events::begins` waiters spin for up to TICKS, and with few cores that keeps those inside from finishing, so `turn()` often goes ahead without a
+      clear turn after 8 ms: a hitch, not a crash. `wheels::a_wheel_whose_ground_went_touches_nothing` failed once with RCX off by exactly 0x40000, which looks
+      like it depends on where the code is laid out; and `step::a_change_and_a_step_are_never_on_at_once` failed in the parallel pass of my piece 1 run. Both are next to look at once this build is read.
+  - **Piece 3: three small savings**, commit `338df95` on `duet`, Windows build running. No message, encoding or timing changed.
+    - `pose.rs`: each body's skeleton is looked up once a frame and used for both the pose and the hooks' table (it was 2 or 3 times for the own
+      body and twice for each due street body; each look-up takes the scripts' lock). Test: `a_body_is_read_from_the_skeleton_it_was_looked_up_by`.
+      One side effect: while the own rig can't be read, the own body is now looked up once a frame instead of once in 2 s.
+    - `voice.rs:146`: `GetAsyncKeyState` is only asked while the talk key counts as held. `map.rs`: once the four waypoint functions exist, that is remembered.
+    - Left, ranked (yours unless said): `game.rs:300-357`, every native call takes the `KNOWN` mutex and inserts into a BTreeSet of strings, sets `LAST`,
+      matches names in `events::deletes` and `step::changes` (twice) and hashes the name at run time: with hundreds of calls a frame, the largest cost found.
+      `pose.rs` `bones_of`: a global mutex and a scan of up to 256 rigs per street body per frame (mine; left because after the 256 limit drops one, a
+      kept `Arc` could send another `Bones` once). `motion.rs` `Track::now` clones a `State` with its `name` String, about 4 times a frame from plugin.rs.
+      `link.rs:395` `Link::status()` clones 3 or 4 heap values each frame for plugin.rs. `spent.rs` left out as you asked.
+  - **Piece 4: no sure crash, nothing version 11 can't read.** Checked at `31a399a`; `f06de69` changed `leaps` since, so check 2 there first.
+    1. Sure, likely to happen (`e770584`, `plugin.rs` `leaps`, then about line 3187): once `leap.out` is set, a different `car` returns false before
+       the 3-second timeout and reset, and nothing else clears `out`, so following a moved friend never works again that session. The car can change:
+       the copy is made again after it moved far, the two callers pass different cars, or the friend changes car. Do the timeout first, or reset `leap` (with `barred`) when the car differs.
+    2. Possible crash after a game update (`e770584`, `game.rs` `create_object`, `MAKES_OBJECTS = 0x1_BE38`; the people path 0x18247 too): nothing
+       checks it is still the same script function. `orders::place` checks `LONG`, the kind table and the bytes; this path also skips `is_broken(MAKE)`
+       and `room_to_make`. Check `LONG` and a few bytes at code+0x1BE38 once and refuse the order when they differ.
+    3. Possible (`31a399a`, `patch/alone.rs`, all five): each site adds `test`/`jz` (flags change; the test ignores FLAGS), and the no-owner path leaves
+       through `Here`/`At` without setting rax, while the test replaces that exit by a jump. Worth a look in the disassembly: no flag read after each site,
+       the functions return nothing or callers ignore it, xmm6/xmm7 saved before.
+    4. Possible (`30e0a31`, `game.rs` `no_friend`): `relationship > 2` makes Neutral (3) "not on the player's side", so neutral story people (contacts,
+       escorts) can be killed through their copy and fail a mission. Perhaps 4 or more, or in combat with a player.
+    5. Likely leak, small (`arms.rs:528`, `things.rs:302`, `make_asked`): an order that times out after 10 s is dropped while the game may still make
+       the object, which then is never deleted (up to 3 per held thing). Same when `made()` sees Done but `belongs_here` or `claim` fails. A weapon order
+       doesn't check `alive(e)` again before `request`.
+    6. Logic (`30e0a31`, `drivers.rs:111`): harm only within `REACH` 100 m of the owner. Probably answered by `2ec3ed4`; please confirm.
+    7. Performance (`pace.rs:148`): guns messages (tag 5 kind 5) are never left behind on a full line, only `[5, 0]` can wait: up to about 16 a second of
+       up to 200 bytes per friend in a fight, from both street and police senders. `[PEOPLE, guns::KIND]` could go in the tier that waits. (pace.rs is in
+       my piece 3 list, but this changes what waits, so I left it to you.)
+    8. Cheap to harden (`orders.rs:80`): `n` is a `u32` whose address goes to a game function of which 24 bytes were checked; a `u64` is safe if it writes 8.
+    9. Performance (`game.rs:1422` `not_now`): `orders::gives()` per waiting weapon order (up to 40) every frame, two guarded calls and a script look-up each;
+       `place()` reads 4.3 KB and calls VirtualQuery twice per order. Once per frame would do.
+    - Fine: nothing still uses 0x80000004; `place()` bounds; the weapon cells; room.rs's hook and import swap; `call_for`; the decoders in drivers.rs and guns.rs;
+      `armed()`, `closest()`, `hear_guns`, `Pace::due`, both `settle` loops, the u8 kill counter. Version 11 (`v0.4.8-11`) passes over tag 5 kinds 5 and 6.
+    - Still to read from your list: `Real::settle` and `Copy::look` (`drivers.rs`) and `Walkers::arm`, `Sender::armed` (`people.rs`) as of `2ec3ed4`/`f06de69`. I'll do that next with pieces 5 to 7.
 - 25 December, 09:00 UTC, Main: `windows` is at `f06de69`: your sweep commit, the bigger room, a line about time in the log, drivers far off, and
   `Leap` in `src/plugin.rs` tells now whose game moved a shared vehicle (before, a passenger whose own mission moved them was fetched back out of it).
   Tests on the PC pass, Linux built and passed at `833279d`. In `30e0a31` on GitHub the usual ones failed, and `wheels::a_wheel_whose_ground_went_touches_nothing`
