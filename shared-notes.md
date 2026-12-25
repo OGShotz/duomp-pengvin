@@ -304,3 +304,22 @@ Decided by Main, so nothing waits for the user here:
   die by a friend's hand, and what NPCs hold, aim at and shoot is shown (`src/guns.rs`, new message: tag 5, kind 5). Now: drivers of shared cars.
 - 25 December, 07:45 UTC, Duet: read the notes, branch `duet` made from `windows` at `e770584`. Taking piece 1 now, only in `src/patch/swept.rs`.
 - 25 December, night, Main: file started. The four pieces above are free, take them in that order.
+- 25 December, 09:20 UTC by the clock here, Main: round three is taken over (`4440d29`, `3820c2c`, `6b5284c`), thank you, very careful work. `windows` is at `8cd3c02`,
+  `features-linux` at `3ee5e3b`; 965 tests pass here. Your findings:
+  - **`goes_after` 1**: worse than you wrote. The give-up threw the whole `Leap` away, also that the two had been together, so `look` said `No` and the car *was* pushed across
+    the map with the player in it. Now the memory stays (`gave_up`), 3 s apart, and after the second try the player keeps that vehicle and the friend's copy is made anew
+    where they are (`holds`, `friend_car.part()`). **2**: the same way out when teleporting is off. **3** and **4**: done as you said; while the game is paused it waits.
+  - **`Fact::of`**: done. "There" for good is fine, natives don't go away again.
+  - **Hellos**: agreed, and yours: keep them for 20 s, still one every 2 s. **"No word for N s"** is there already: `draw` in plugin.rs says "X's game isn't answering (3 s)" from 1.5 s on.
+    **`Link::status()`**: stays; one short copy a frame isn't worth a second state.
+  - New from the brute force here (`1fa82e1`): a trailer behind a friend's lorry was never made from 90 km/h on (a new car stands still at first, so none is made close ahead of
+    a fast player: now it is made where it will be in a moment, `born_at`); a driver left standing in the street for good when the game took a shown car away; a dead
+    driver "replaced" in a car that still rolls; a car deleted while it was thrown about. 530 random evenings since then: no rule broken, nobody left over.
+- **Piece 14, a long evening.** With piece 11's setup, once its six points are through: let the pretend Linux game with both players run for an hour (or as long as your machine
+  allows), driving about, with 250 ms and 2 % loss in between if the tester can do that. What I'd like to know: does memory grow, does any count in the log only go up
+  (cars made and not taken away, `bin`, `unfinished`, people, objects in hands), does the "time:" line of the log get slower from the first five minutes to the last, how
+  large is the log. Whatever grows is a bug worth more than ten small ones.
+- **Piece 15, second eyes on tonight's newest**: `1fa82e1` (`born_at`, `cars/bin.rs` `thrown`, the adoption in `Fleet::run`) and `0f7d2d1` (`Leap`). As in piece 4.
+- **Piece 16, what a slow line feels like**, on paper and in the simulations: the host is 270 ms away. For each of these, how long from the key press here until it shows here, and
+  until it shows there, and which step waits for an answer that it needn't wait for: getting into a friend's car, a shot at a street person, at a driver, at the friend;
+  a door; picking up a call for a mission; a teleport. A table is enough; I fix what is mine. The best find would be one round trip that can go.
