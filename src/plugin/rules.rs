@@ -21,7 +21,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule { id: 3, key: "share_paint", name: "Same car paint and tuning", on: |s| s.share_paint, put: |s, v| s.share_paint = v, after: |a| a.paint = Paint::default() },
     Rule { id: 6, key: "share_scenes", name: "Sitting and emotes", on: |s| s.share_scenes, put: |s, v| s.share_scenes = v, after: |_| {} },
     Rule { id: 7, key: "same_clothes", name: "Same clothes on street people", on: |s| s.same_clothes, put: |s, v| s.same_clothes = v, after: |a| looks::ON.store(a.set.same_clothes, Relaxed) },
-    Rule { id: 8, key: "run_in_menus", name: "World keeps going behind the map", on: |s| s.run_in_menus, put: |s, v| s.run_in_menus = v, after: |a| if !a.set.run_in_menus { crate::unpaused::off() } },
+    Rule { id: 8, key: "run_in_menus", name: "World keeps going behind the map", on: |s| s.run_in_menus, put: |s, v| s.run_in_menus = v, after: |a| if a.set.run_in_menus { a.world_goes_on() } else { crate::unpaused::off() } },
     Rule { id: 9, key: "same_cars", name: "Police cars and taxis", on: |s| s.same_cars, put: |s, v| s.same_cars = v, after: |a| presets::ON.store(a.set.same_cars, Relaxed) },
     Rule { id: 10, key: "share_load", name: "Bodies over the shoulder", on: |s| s.share_load, put: |s, v| s.share_load = v, after: |a| a.load.stop() },
     Rule { id: 11, key: "share_songs", name: "Same song on the radio", on: |s| s.share_songs, put: |s, v| s.share_songs = v, after: |_| {} },
@@ -65,6 +65,15 @@ impl Rule {
 }
 
 impl App {
+    /// Puts it into the game when it isn't there yet: the host may turn it on for someone who began without it.
+    /// From a thread of its own, as the game's others have to stand still for that moment, this one too.
+    fn world_goes_on(&self) {
+        if self.set.guards {
+            let log = self.log.clone();
+            std::thread::spawn(move || crate::unpaused::start(&log));
+        }
+    }
+
     pub(super) fn follows(&self) -> bool {
         self.own.kept.is_some()
     }

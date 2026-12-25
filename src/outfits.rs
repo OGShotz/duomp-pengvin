@@ -539,11 +539,11 @@ impl Sync {
             3 => {
                 if !self.needs_kit {
                     self.notice =
-                        Some("Missing clothing kit. Untested extras can load it but may freeze.");
+                        Some("One piece of their clothes can't be shown here, only the game's own people wear it");
                     self.needs_kit = true;
                 }
                 log(&format!(
-                    "outfits: {change:?} needs an NPC kit, waiting for extras"
+                    "outfits: {change:?} needs an NPC kit, left out"
                 ));
                 fit.skip.push(change);
                 fit.pending = None;

@@ -69,6 +69,11 @@ struct Station {
 }
 
 impl Station {
+    /// One of the game's own, or the radio is off. Another mod's station is only in the game that has that mod.
+    fn known(&self) -> bool {
+        self.name != 0 || self.index < 0
+    }
+
     fn same(&self, other: &Station) -> bool {
         if self.name != 0 && other.name != 0 { self.name == other.name } else { self.index == other.index }
     }
@@ -165,14 +170,16 @@ impl Dial {
     }
 
     fn hear(&mut self, stamp: Stamp, station: Station) {
-        if self.agreed.is_none_or(|(s, _)| stamp > s) {
+        // Of two that turned it at once, the same one wins in every game.
+        let as_new = |s: Stamp, was: Station| stamp == s && (station.name, station.index) > (was.name, was.index);
+        if self.agreed.is_none_or(|(s, was)| stamp > s || as_new(s, was)) {
             self.agreed = Some((stamp, station));
         }
     }
 
     fn wanted(&self, now: f64) -> Option<(Stamp, Station)> {
         let here = self.here.filter(|_| self.turned.is_none() && self.began.is_some_and(|b| now - b >= SETTLE_MS))?;
-        self.agreed.filter(|(_, s)| !s.same(&here))
+        self.agreed.filter(|(_, s)| s.known() && !s.same(&here))
     }
 }
 
@@ -505,6 +512,21 @@ struct Rooms {
     doing: &'static str,
 }
 
+/// Which buildings are kept loaded for whom: each friend has their own [`Rooms`], and two may be in the same one.
+static KEPT: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+fn keep(id: i32) {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+}
+/// Whether nobody else is in there.
+fn last_out(id: i32) -> bool {
+    let mut all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = all.iter().position(|k| *k == id) {
+        all.swap_remove(i);
+    }
+    !all.contains(&id)
+}
+
 impl Rooms {
     fn outgoing(&mut self, now: f64, me: Entity) -> Option<Vec<u8>> {
         if self.sent_at.is_some_and(|t| now - t < ROOM_MS) || !able(&ROOM_NEEDS) {
@@ -549,6 +571,7 @@ impl Rooms {
                 self.unpin();
                 if game::owns_things() {
                     game::call("PIN_INTERIOR_IN_MEMORY", &[id as u64]);
+                    keep(id);
                     self.pinned = Some((id, now));
                 }
             }
@@ -600,7 +623,7 @@ impl Rooms {
 
     fn let_go(&mut self) {
         if !self.unwanted.is_empty() && game::owns_things() {
-            for id in self.unwanted.drain(..).filter(|id| valid(*id)) {
+            for id in self.unwanted.drain(..).filter(|id| last_out(*id) && valid(*id)) {
                 game::call("UNPIN_INTERIOR", &[id as u64]);
             }
         }
@@ -720,7 +743,7 @@ mod tests {
     const COUNT: i32 = 20;
 
     fn st(index: i32) -> Station {
-        Station { index, name: 0 }
+        Station { index, name: 1000u32.wrapping_add_signed(index) }
     }
 
     fn by(n: u32, host: bool) -> Stamp {
@@ -777,12 +800,20 @@ mod tests {
     }
 
     #[test]
+    fn a_building_with_two_friends_in_it_is_let_go_by_the_last() {
+        [7001, 7001, 7002].into_iter().for_each(keep);
+        assert_eq!([7001, 7002, 7001].map(last_out), [false, true, true]);
+        assert!(last_out(7003), "one it never kept holds nothing up");
+    }
+
+    #[test]
     fn stations_are_known_by_the_names_the_game_uses() {
         assert_eq!(title(0xF7AA_5DA0), Some("Vice City FM"));
         assert_eq!(title(0xC93A_6878), Some("V-Rock"));
         assert_eq!(title(0), None);
         let (a, b) = (Station { index: 3, name: 8 }, Station { index: 4, name: 8 });
-        assert!(a.same(&b) && !a.same(&st(4)) && a.same(&st(3)));
+        let nameless = |index| Station { index, name: 0 };
+        assert!(a.same(&b) && !a.same(&nameless(4)) && a.same(&nameless(3)));
     }
 
     struct Set {
@@ -868,6 +899,31 @@ mod tests {
             moved += i32::from(s.on != was);
         }
         assert!(s.tuner.lost && !s.tuner.deaf && moved == COUNT + 3, "{moved}");
+    }
+
+    #[test]
+    fn a_station_of_another_mod_is_not_looked_for_and_the_next_known_one_is() {
+        let custom = Station { index: 22, name: 0 };
+        let mut s = Set::new(3, true);
+        s.dial.hear(by(1, true), custom);
+        (0..2000).for_each(|i| s.run(f64::from(i) * 20.0, false));
+        assert_eq!((s.on, s.tuner.taps), (3, 0), "they keep their own");
+        s.dial.hear(by(2, true), st(6));
+        (2000..4000).for_each(|i| s.run(f64::from(i) * 20.0, false));
+        assert_eq!(s.on, 6);
+        s.dial.hear(by(3, true), Station { index: -1, name: 0 });
+        assert!(s.dial.wanted(80_000.0).is_some(), "off is something else");
+    }
+
+    #[test]
+    fn of_two_who_turn_it_at_once_all_games_take_the_same() {
+        let (mut a, mut b, mut c) = (Dial::default(), Dial::default(), Dial::default());
+        a.hear(by(4, false), st(2));
+        b.hear(by(4, false), st(7));
+        [st(2), st(7)].iter().for_each(|s| c.hear(by(4, false), *s));
+        a.hear(by(4, false), st(7));
+        b.hear(by(4, false), st(2));
+        assert_eq!((a.agreed, b.agreed), (c.agreed, c.agreed));
     }
 
     #[test]

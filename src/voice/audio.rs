@@ -3,6 +3,7 @@
 //! How sound is cut into frames, cleaned, evened out, packed, and put in line again on the other side is from
 //! FasterMP (voice.rs, GPL-3.0-or-later), made shorter and with a side for each voice.
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -47,7 +48,9 @@ impl Audio {
 fn work(orders: &Receiver<To>, news: &Sender<News>) {
     let mixer = Arc::new(Mutex::new(Mixer::default()));
     let (send, mic_frames) = sync_channel::<MicPcm>(16);
-    let (mut out, mut said_no) = (None, false);
+    let (mut out, mut said_no, mut out_tried) = (None, false, None::<Instant>);
+    // A headset pulled out, or the sound system started anew: what was open is dead then and is opened again.
+    let (mic_broke, out_broke) = (Broke::default(), Broke::default());
     let (mut mic, mut mic_tried) = (None, None::<Instant>);
     let (mut talk, mut wanted_at) = (Talk::No, None::<Instant>);
     let (mut clean, mut level, mut coder) = (Clean::default(), Level::default(), None);
@@ -62,15 +65,17 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
             Err(_) => return,
         };
         let now = Instant::now();
+        if out_broke.swap(false, Relaxed) { out = None }
+        if mic_broke.swap(false, Relaxed) { mic = None }
         for order in first.into_iter().chain(orders.try_iter().take(64)) {
             match order {
                 To::Talk(t) => talk = t,
                 To::Loud(who, loud) => held(&mixer).loud(who, loud),
                 To::Frame(who, number, bytes) => {
-                    if out.is_none() && !said_no {
-                        out = speakers(mixer.clone());
-                        said_no = out.is_none();
-                        if said_no && news.send(News::NoSpeakers).is_err() { return }
+                    if out.is_none() && out_tried.is_none_or(|t| now - t > AGAIN) {
+                        out_tried = Some(now);
+                        out = speakers(mixer.clone(), out_broke.clone());
+                        if out.is_none() && !std::mem::replace(&mut said_no, true) && news.send(News::NoSpeakers).is_err() { return }
                     }
                     if let Some((pcm, lost)) = decode(&mut decoders, who, number, &bytes) {
                         held(&mixer).push(who, pcm, lost, now);
@@ -83,11 +88,11 @@ fn work(orders: &Receiver<To>, news: &Sender<News>) {
         if !open {
             (mic, mic_tried, coder, spoke) = (None, None, None, None);
             before.clear();
-        } else if mic.is_none() && mic_tried.is_none_or(|t| now - t > Duration::from_secs(10)) {
+        } else if mic.is_none() && mic_tried.is_none_or(|t| now - t > AGAIN) {
             mic_tried = Some(now);
             (clean, level) = (Clean::default(), Level::default());
             mic_frames.try_iter().for_each(drop);
-            mic = microphone(send.clone());
+            mic = microphone(send.clone(), mic_broke.clone());
             coder = OpusEncoder::new(RATE as i32, 1, Application::Voip).ok().map(|mut c| { c.bitrate_bps = 24_000; c });
             if mic.is_none() && news.send(News::NoMic).is_err() { return }
         }
@@ -259,12 +264,23 @@ impl Mixer {
     }
 }
 
-fn microphone(send: SyncSender<MicPcm>) -> Option<cpal::Stream> {
+/// Whether what was open doesn't work any more.
+type Broke = Arc<AtomicBool>;
+/// So long after the last try, at the earliest.
+const AGAIN: Duration = Duration::from_secs(10);
+
+fn watch(broke: Broke) -> impl FnMut(cpal::StreamError) + Send + 'static {
+    broke.store(false, Relaxed);
+    // Too late once with some sound is only a crackle.
+    move |e| if !matches!(e, cpal::StreamError::BufferUnderrun) { broke.store(true, Relaxed) }
+}
+
+fn microphone(send: SyncSender<MicPcm>, broke: Broke) -> Option<cpal::Stream> {
     let device = cpal::default_host().default_input_device()?;
     let supported = device.default_input_config().ok()?;
     let config = supported.config();
     if config.channels == 0 || config.sample_rate < 8000 { return None }
-    fn build<T: SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig, send: SyncSender<MicPcm>) -> Option<cpal::Stream>
+    fn build<T: SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig, send: SyncSender<MicPcm>, broke: Broke) -> Option<cpal::Stream>
     where f32: FromSample<T> {
         let (n, rate, mut cut) = (usize::from(config.channels), config.sample_rate, Cut::default());
         device.build_input_stream(config, move |all: &[T], _| {
@@ -273,13 +289,13 @@ fn microphone(send: SyncSender<MicPcm>) -> Option<cpal::Stream> {
                 let s = one.iter().map(|x| f32::from_sample(*x)).fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a });
                 if let Some(frame) = cut.push(s, rate) { let _ = send.try_send(frame); }
             }
-        }, |_| {}, None).ok()
+        }, watch(broke), None).ok()
     }
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &config, send),
-        SampleFormat::I16 => build::<i16>(&device, &config, send),
-        SampleFormat::U16 => build::<u16>(&device, &config, send),
-        SampleFormat::I32 => build::<i32>(&device, &config, send),
+        SampleFormat::F32 => build::<f32>(&device, &config, send, broke),
+        SampleFormat::I16 => build::<i16>(&device, &config, send, broke),
+        SampleFormat::U16 => build::<u16>(&device, &config, send, broke),
+        SampleFormat::I32 => build::<i32>(&device, &config, send, broke),
         _ => None,
     }?;
     stream.play().ok()?;
@@ -316,12 +332,12 @@ impl Cut {
     }
 }
 
-fn speakers(mixer: Arc<Mutex<Mixer>>) -> Option<cpal::Stream> {
+fn speakers(mixer: Arc<Mutex<Mixer>>, broke: Broke) -> Option<cpal::Stream> {
     let device = cpal::default_host().default_output_device()?;
     let supported = device.default_output_config().ok()?;
     let config = supported.config();
     if config.channels == 0 || config.sample_rate < 8000 { return None }
-    fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig, mixer: Arc<Mutex<Mixer>>) -> Option<cpal::Stream> {
+    fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig, mixer: Arc<Mutex<Mixer>>, broke: Broke) -> Option<cpal::Stream> {
         let (n, rate) = (usize::from(config.channels), config.sample_rate);
         let (mut phase, mut was, mut is) = (0u32, [0.0f32; 2], [0.0f32; 2]);
         device.build_output_stream(config, move |all: &mut [T], _| {
@@ -349,13 +365,13 @@ fn speakers(mixer: Arc<Mutex<Mixer>>) -> Option<cpal::Stream> {
                     [] => {}
                 }
             }
-        }, |_| {}, None).ok()
+        }, watch(broke), None).ok()
     }
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &config, mixer),
-        SampleFormat::I16 => build::<i16>(&device, &config, mixer),
-        SampleFormat::U16 => build::<u16>(&device, &config, mixer),
-        SampleFormat::I32 => build::<i32>(&device, &config, mixer),
+        SampleFormat::F32 => build::<f32>(&device, &config, mixer, broke),
+        SampleFormat::I16 => build::<i16>(&device, &config, mixer, broke),
+        SampleFormat::U16 => build::<u16>(&device, &config, mixer, broke),
+        SampleFormat::I32 => build::<i32>(&device, &config, mixer, broke),
         _ => None,
     }?;
     stream.play().ok()?;

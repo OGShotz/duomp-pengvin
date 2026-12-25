@@ -754,6 +754,9 @@ fn on_over(age: f64, far: f32, seen: bool) -> bool {
     age > ON_MOST_MS || far > 2.0 * ON_NEAR || !seen && (age > ON_MS || far > 1.4 * ON_NEAR)
 }
 
+/// Longer than anyone's number stays theirs once nobody is near them.
+const DEALT_MS: f64 = 60_000.0;
+
 #[derive(Default)]
 pub struct Walkers {
     people: HashMap<u16, Shown>,
@@ -767,6 +770,8 @@ pub struct Walkers {
     next_at: f64,
     making: Vec<Making>,
     reports: Reports,
+    /// What was dealt to each, by their number, and when last.
+    dealt: HashMap<u16, (u16, f64)>,
     own: Own,
     looks: looks::Heard,
     trust: looks::Trust,
@@ -818,7 +823,11 @@ impl Walkers {
                 Some(_) => {}
                 None if !room => {}
                 None => {
-                    self.people.insert(who.id, Shown::new(from, who, now));
+                    let id = who.id;
+                    let mut s = Shown::new(from, who, now);
+                    // Whoever has the real one counts all that was ever told of it, so a copy made anew goes on from there.
+                    s.health.lost = self.dealt.get(&id).filter(|d| now - d.1 < DEALT_MS).map_or(0, |d| d.0);
+                    self.people.insert(id, s);
                 }
             }
         }
@@ -885,6 +894,8 @@ impl Walkers {
             }
             if s.drive(now, me, here, figures, &mut self.fells, bin) {
                 self.reports.add(s.from, Hit { id: s.who.id, lost: s.health.lost, dead: s.health.dead });
+                self.dealt.retain(|_, d| now - d.1 < DEALT_MS);
+                self.dealt.insert(s.who.id, (s.health.lost, now));
             }
             if std::mem::take(&mut s.lost)
                 && let Some(e) = s.entity.take()
