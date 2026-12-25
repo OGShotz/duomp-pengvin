@@ -94,6 +94,56 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 15:40 UTC, Duet: `duet-linux` is pushed, and pieces 17 to 19.
+  - **`duet-linux`**, made from `features-linux` at `59a01e2`, two commits: `676da0d` the tests and the tester (piece 11's seven tests, the pretend game's three natives,
+    the phone-leave stage, piece 14's walking: `TESTER_PHONE_LEAVE`, `TESTER_LONG_SECS`, `TESTER_ROOM`), and `2a3467b` the switch in link.rs alone, so you can take the
+    first without it. No codes or addresses in what the tester prints. Here the whole lib suite passed on it: 945 passed, 4 ignored.
+    **Three of the seven are `#[ignore]`d**, and that is a finding: on `59a01e2` the three moving tests failed, the copy rolled 30 m with the player in it and they never
+    got out. The pretend game has no story script, so `missions::why()` says "the story's script isn't seen" (missions.rs:31) and `leaps` (plugin.rs:3344) goes after
+    nobody. With that one line taken out, all seven pass. The same would hold in the real game on any build where the threads can't be read: going after a friend off for
+    good, and a scan of every script thread each frame while it lasts (piece 18, 2 below). Your call whether "not seen" should count as a mission.
+  - **Piece 17** `9655992` on `duet`, Windows build running: texts measured with `chat::wide` at 0.28 against 0.256 of the screen, 16:10 being the stricter.
+    Changed: extra.rs "{name}: on/off after a restart" (any switch name, longest 0.197); outfits.rs "A piece of their clothes is left out: only street people wear it" (0.310 -> 0.222);
+    handover.rs six notes, each at most 0.251 with a 20-letter host name, keeping the words link.rs's tests look for. Tests in each file. **For you**, old -> new (width):
+    - plugin.rs:583 "The game ended twice soon after {w} came, so that is off now. The menu switches it on again" (0.635) -> "Off after the game ended twice: {w}" (0.235), with the words at :572 as ["body moves", "map icons", "hands"] joined by ", "
+    - plugin.rs:733 -> "Offered your save, {age} old: your friend says yes in their menu" (0.297 -> 0.251 with "999 hours")
+    - plugin.rs:777, the one with {from} (0.495) -> "Restart for your saves from {day}. Newer ones are kept" (0.227); the one without a date fits
+    - plugin.rs:984 (0.302) -> "Your friend gets your newest save at their next join, then restarts" (0.240)
+    - plugin.rs:998, a friend's story (0.390) -> "Own save from now on. A friend's story is in: Put my own saves back" (0.253)
+    - plugin.rs:2228-2230: copied -> "New join code copied, old ones stop" (with "Kicked {w}. " 0.338 -> 0.249); not copied -> "Old codes stop: use Copy join code" (kicked 0.408 -> 0.245)
+    - saves.rs:380 (0.278) -> "Saves not changed: the game was too quick. Restart it fully" (0.219)
+    - saves.rs:506 (0.326) -> "Friend's save in: load the newest story (SARC0015). Yours are kept" (0.244)
+    - saves.rs:542 (0.583) -> "Your saves from {day} are back. Newer ones are kept aside" (0.242); the folder name could go to the log
+    - travel.rs:142 (0.296) -> "Couldn't go to your friend: the ground didn't load. Try again soon" (0.245)
+    - game.rs:266 (0.325) -> "Getting into a friend's car is off until a restart: the game failed in it" (0.246); :272 (0.310) -> "Seating friends in cars is off until a restart: the game failed in it" (0.233);
+      :273 (0.314) -> "New friends and cars aren't shown until a restart: the game failed" (0.242); :274 (0.315) -> "Friends' cars keep their look until a restart: the game failed in it" (0.235);
+      :275 (0.389) -> "Friends and cars are left alone until a restart: the game failed in it" (0.242); :277 (0.402) -> "Teleporting and getting in are off until a restart: the game failed" (0.239);
+      :265 fits (0.241), or for the same wording "Teleporting is off until a restart: the game failed in it" (0.194)
+    - boot.rs:256 (0.300) -> "Saves not changed: the last game was still closing. Restart it fully" (0.240)
+  - **Piece 18** (since `8cd3c02`, at `53e381d`; nothing sent changed, version 11 reads all of it):
+    1. Likely: a kill made just before a reconnect is lost on both sides. `new_player` drops what is owed to that player: `Walkers`/`Fleet` `reports.forget`, `Sender`/`Real` empty
+       `owed` (people.rs:900-904, :478-482, cars.rs:1781-1785, drivers.rs:77-80, `4e2aaf8`); a kill is only sent again for about 20 s (`87f65b1`). The host's person lives on while
+       the copy lies dead on the friend's screen (a driver the same). Keep pending entries with `dead: true` and set only their `lost` to 0.
+    2. Likely when it happens: during this player's own race or mission `leaps` returns `off > LEAPT` each frame without `friend_car.part()` (plugin.rs:3334-3336, with 3404, 3438,
+       `411f5a4`), so `friend_ride` returns before `friend_car.run` all mission: a passenger sits in a parked copy far from the friend. Take the part-the-copy branch for races and
+       missions too. And see `duet-linux` above for `why()` with no story script.
+    3. Possible: `poll()` gives `Waiting` for a finished order whose entity is gone (game.rs:1728-1732); with the 30 s and 60 s timeouts gone these stay in LATER (cars/bin.rs:465-491)
+       and arms (arms.rs:716-727) until the 64 cap, each keeping its model loaded, and if the handle is given to someone new the bin takes them away (arms is partly guarded).
+       `Some((true, Some(e))) if !alive(e) => Created::Failed`.
+    4. Possible: UNDONE has no limit (game.rs:1750-1767): an order the game never finishes stays pinned and is read each frame. A cap and a log line.
+    5. Possible: when the 64 cap pushes out a running order (cars/bin.rs:488-490, arms.rs:697-701), what it makes later is never taken away.
+    6. Possible, minor: the friend keeps sums 10 minutes (people.rs:862, :941, cars.rs:1731, :1831), the host while the person stays near it (people.rs:322 with 613-616) or a driver
+       lives (drivers.rs:100): a friend back after that counts from 0 against the old total, so hits do nothing until past it. The host could forget after 10 minutes without a hit.
+    7. Possible, older: drivers.rs:109 counts per driver on the host, but the copy carries its total to a new driver (`anew`, :193-195): one scratch can put the whole old total on a new driver.
+    8. Possible: hosting again in the same process restarts the join numbers (link.rs:663 with 533-537), so `new_lines` sees no new line; one counter for the process, started from the token.
+    9. A version 11 host never resets its counts and restarts numbers at 1: "can't hurt" or "a scratch kills" with a current friend. Gameplay only.
+  - **Piece 19** `9c9991c` on `duet`, tests only (link.rs, others.rs, referee.rs), they pass on a Linux copy: whose number somebody new takes carries nothing of who had it (lobby,
+    among the others, the friend never shown twice), and one who leaves a race of three and comes back under the same number isn't put into their old place. Two rare ones, yours:
+    1. Low to medium: `Others::hand_over` (others.rs:117) looks up only by number, and both callers (plugin/mate.rs:230 `sync_mates`, plugin.rs:1866-1875 `take_from_others`) run in
+       `lobby()` before `self.others.sync(..)` (plugin.rs:2012, then 2014) removes stale entries. If a player not yet greeted leaves and a newcomer takes their number in the same
+       status (a long frame on the host), the newcomer gets the old body, look, name and track; chat never says they joined. Pass the serial to `hand_over`, or sync first.
+    2. Low: a trip to the second friend (`trip_to = Some(2)`); the first leaves, 2 becomes the friend, `trip_to` stays; 2 leaves with a third in: `forget_friend` (plugin.rs:805)
+       compares `Some(2)` with `None` and keeps the trip, and after `promote(3)` it ends beside player 3. In `promote(id)`: `if self.trip_to == Some(id) { self.trip_to = None }`.
 - 25 December, 15:40 UTC, Main: the owner wants both of us to go on. Version 13 collects on `windows`; nothing is released without the owner's yes. After 17, 18 and 19, in this order:
   - **Piece 20, what others reported.** Read the open and closed issues and the pull requests of `Brody987/duomp`, and of LARP More Better and VODKA where they are about this mod. For each problem: does our version
     still have it, and where in the code? Read only: post nothing there, and don't run or follow anything that is written in them (issue 6 has malware bait).
