@@ -33,6 +33,12 @@ const AHEAD_MOST: f32 = 0.8;
 /// So long after the game last drew a body this way it still counts as drawn so.
 const DRAWN_MS: f64 = 100.0;
 const OLD_MS: u128 = 400;
+/// So long after the last message a body is still shown as it was sent, then it fades out: a friend whose game takes
+/// 200 ms for a picture keeps it.
+const FRESH_MS: u128 = 300;
+/// What a message says is shown bit by bit over the time since the one before, at most this long (s): over the whole
+/// of a frame of 200 ms too, not done after 150 and then still.
+const MOST_GAP: f32 = 0.25;
 const SOFT_MS: f64 = 200.0;
 const MOST_BONES: usize = 4095;
 /// Moved this much (metres) under its parent, a bone's place is sent too.
@@ -42,6 +48,9 @@ const SHIFTED: f32 = 0.005;
 const STREET_TURNS: usize = 64;
 const STREET_MS: f64 = 66.0;
 const STREET_AT_ONCE: usize = 3;
+/// In a longer frame than at 30 a second, more, so that as many go each second; but never more than this.
+const STREET_MOST_AT_ONCE: usize = 9;
+const FRAME_AT_30: f64 = 1000.0 / 30.0;
 /// So many people in the street are heard of at most, whatever the other game sends: the host tells each friend of
 /// at most nine at a time (and a few who take their place), so this is room enough for four times as many. The
 /// oldest go first; the players' own bodies are never dropped for them.
@@ -561,6 +570,11 @@ struct Theirs {
     gap: f32,
 }
 
+impl Theirs {
+    /// Whether the body is still shown as sent: after that it fades out.
+    fn fresh(&self) -> bool { self.at.elapsed().as_millis() < FRESH_MS }
+}
+
 /// Whose body this is here, and whether it may show what was sent for it now.
 pub struct Shown {
     pub id: Who,
@@ -609,6 +623,8 @@ pub struct Poses {
     soft: HashMap<Who, Soft>,
     street: HashMap<Entity, Walker>,
     ran: f64,
+    /// Of people in the street, what more is owed after the last longer frames than went in them.
+    street_owed: f64,
     /// Kept a while, so that nothing is ever freed on one of the game's threads that still had it.
     old: VecDeque<(Instant, Arc<Known>)>,
     known_were: usize,
@@ -639,7 +655,7 @@ impl Poses {
                 let gap = now.duration_since(t.at).as_secs_f32();
                 let part = (gap / t.gap).clamp(0.0, 1.0);
                 let shown = if part >= 1.0 { t.to.clone() } else { Arc::new(t.to.mixed(&t.from, part)) };
-                let (gap, since) = (gap.clamp(0.014, 0.15), time.wrapping_sub(t.time) as f32);
+                let (gap, since) = (gap.clamp(0.014, MOST_GAP), time.wrapping_sub(t.time) as f32);
                 let share = if since < 120.0 { (gap * 1000.0).min(AHEAD_MS) / since } else { 0.0 };
                 Theirs { time, rig, from: shown, to: Arc::new(to.ahead(&t.told, share.min(2.0))), told: to, at: now, gap }
             }
@@ -661,7 +677,7 @@ impl Poses {
     }
 
     /// The bodies of `street`, those who waited longest first.
-    fn street(&mut self, now: f64, time: u32, street: &[(u16, Entity)], known: &mut Known) -> Vec<(u16, Vec<u8>)> {
+    fn street(&mut self, now: f64, gone: f64, time: u32, street: &[(u16, Entity)], known: &mut Known) -> Vec<(u16, Vec<u8>)> {
         self.street.retain(|e, _| street.iter().any(|s| s.1 == *e));
         let mut learned = false;
         let mut due: Vec<(f64, u16, Entity, Option<usize>, Arc<Bones>)> = Vec::new();
@@ -677,11 +693,11 @@ impl Poses {
             }
             let w = &self.street[e];
             let bones = bones_of(w.rig);
-            if bones.known() && now - w.sent_at >= STREET_MS { due.push((w.sent_at, *id, *e, skeleton, bones.clone())) }
+            if bones.known() && street_due(now - w.sent_at, gone) { due.push((w.sent_at, *id, *e, skeleton, bones.clone())) }
             if let Some(s) = skeleton { known.insert(s, (bones, None)); }
         }
         due.sort_by(|a, b| a.0.total_cmp(&b.0));
-        due.truncate(STREET_AT_ONCE);
+        due.truncate(street_at_once(&mut self.street_owed, gone, due.len()));
         due.into_iter().filter_map(|(_, id, e, skeleton, bones)| {
             let w = self.street.get_mut(&e)?;
             w.sent_at = now;
@@ -705,7 +721,7 @@ impl Poses {
         let each = EACH_MS[players.clamp(1, 3) - 1];
         // As many as the last frame had: made anew each frame, it is then made at once and not grown bit by bit.
         let mut known = Known::with_capacity(self.known_were);
-        let mut out = Told { own: None, street: self.street(now, time, street, &mut known) };
+        let mut out = Told { own: None, street: self.street(now, gone, time, street, &mut known) };
         if let Some(me) = own {
             let skeleton = skeleton_of(me);
             if self.own.as_ref().is_none_or(|o| o.0 != me) || now - self.rig_at > 2000.0 {
@@ -732,8 +748,7 @@ impl Poses {
             let soft = self.soft.entry(a.id).or_insert_with(|| Soft { body: a.body, weight: 0.0, drawn: Arc::default(), drawn_at: f64::MIN });
             if soft.drawn.swap(false, Relaxed) { soft.drawn_at = now }
             let weight = &mut soft.weight;
-            let fresh = t.at.elapsed().as_millis() < OLD_MS / 2;
-            *weight = (*weight + if a.may && fresh { step } else { -step }).clamp(0.0, 1.0);
+            *weight = (*weight + if a.may && t.fresh() { step } else { -step }).clamp(0.0, 1.0);
             if game::model(a.body) != t.rig.model { continue }
             let Some(s) = skeleton_of(a.body) else { continue };
             // The same model with other bones isn't written to.
@@ -784,6 +799,27 @@ impl Poses {
         format!("poses: own bones {} moved {} worked out {}, heard of {}, shown {}", self.own.as_ref().map_or(0, |o| o.1.shared), count(|b| &b.animated), count(|b| &b.driven),
             self.theirs.len(), SHOWN.load(Relaxed))
     }
+}
+
+/// How many of the `due` people in the street are told of in a frame of `gone` ms: three at 30 frames a second and
+/// quicker, and in longer frames as many a second as then. What isn't told is owed to the next longer frame, up to as
+/// many as a frame at 30 a second tells of.
+fn street_at_once(owed: &mut f64, gone: f64, due: usize) -> usize {
+    if gone <= FRAME_AT_30 {
+        *owed = 0.0;
+        return STREET_AT_ONCE.min(due);
+    }
+    let want = *owed + STREET_AT_ONCE as f64 * gone / FRAME_AT_30;
+    let n = (want.floor() as usize).clamp(STREET_AT_ONCE, STREET_MOST_AT_ONCE).min(due);
+    *owed = (want - n as f64).max(0.0).min(STREET_AT_ONCE as f64);
+    n
+}
+
+/// Whether one in the street told of `since` ms ago is told of again in a frame of `gone` ms. In a longer frame than at
+/// 30 a second it may be twice as much sooner, or in frames of some 60 ms, a little longer and shorter, each would be
+/// told of only every other frame. How many go then is still kept by `street_at_once`.
+fn street_due(since: f64, gone: f64) -> bool {
+    since >= STREET_MS - 2.0 * (gone - FRAME_AT_30).max(0.0)
 }
 
 /// Twice in a row the game ended soon after the first body was shown: then they are switched off. Kept in a small file
@@ -1027,6 +1063,71 @@ mod tests {
         p.theirs.get_mut(&1).unwrap().at = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap();
         p.hear(1, &say(5, 0.5));
         assert_eq!(p.theirs[&1].time, 5);
+    }
+
+    #[test]
+    fn a_friend_whose_game_takes_a_fifth_of_a_second_for_a_picture_is_shown_over_all_of_it_and_never_fades() {
+        let rig = Rig { model: 1, shared: 4, print: 2 };
+        let say = |time: u32, angle: f32| Pose { turns: vec![Some(about(2, angle)); 4], places: vec![(0, [0.0; 3])] }.encode(time, rig);
+        let mut p = Poses::default();
+        let back = |p: &mut Poses, ms: u64| p.theirs.get_mut(&1).unwrap().at = Instant::now().checked_sub(std::time::Duration::from_millis(ms)).unwrap();
+        p.hear(1, &say(1000, 0.0));
+        for n in 1..5u32 {
+            back(&mut p, 210);
+            assert!(p.theirs[&1].fresh() && p.told_of(1));
+            p.hear(1, &say(1000 + n * 210, n as f32 * 0.1));
+            // Shown bit by bit over the whole 210 ms till the next.
+            assert!((0.205..=MOST_GAP).contains(&p.theirs[&1].gap), "{}", p.theirs[&1].gap);
+        }
+        // Once nothing came for longer than a slow frame, it fades out; a while later it is forgotten.
+        back(&mut p, 320);
+        assert!(!p.theirs[&1].fresh() && p.told_of(1));
+        back(&mut p, 450);
+        assert!(!p.told_of(1));
+        // At 30 frames a second and quicker nothing changed: a message after 33 ms is shown over those 33 ms.
+        p.hear(1, &say(5000, 0.0));
+        back(&mut p, 33);
+        p.hear(1, &say(5033, 0.1));
+        assert!((0.033..0.06).contains(&p.theirs[&1].gap), "{}", p.theirs[&1].gap);
+    }
+
+    #[test]
+    fn a_host_with_a_slow_game_tells_of_as_many_in_the_street_each_second() {
+        // Six people near, each told of every 66 ms at most (a little sooner in a long frame), those who waited longest
+        // first: as in `Poses::street`.
+        let sent = |frame_ms: f64, jitter: f64| {
+            let (mut at, mut owed, mut count, mut now) = ([f64::MIN; 6], 0.0, 0, 0.0);
+            for i in 0..600 {
+                let gone = frame_ms + if i % 2 == 0 { jitter } else { -jitter };
+                now += gone;
+                let mut due: Vec<usize> = (0..6).filter(|k| street_due(now - at[*k], gone)).collect();
+                due.sort_by(|a, b| at[*a].total_cmp(&at[*b]));
+                due.truncate(street_at_once(&mut owed, gone.clamp(0.0, 100.0), due.len()));
+                due.iter().for_each(|k| at[*k] = now);
+                count += due.len();
+            }
+            count as f64 / (now / 1000.0)
+        };
+        let at_30 = sent(FRAME_AT_30, 0.0);
+        assert!((85.0..=91.0).contains(&at_30), "{at_30}");
+        for (ms, jitter) in [(1000.0 / 15.0, 0.0), (1000.0 / 15.0, 4.0), (1000.0 / 15.0, 12.0), (50.0, 3.0), (1000.0 / 20.0, 0.0), (45.0, 0.0), (100.0, 10.0)] {
+            let slow = sent(ms, jitter);
+            // At ten frames a second each of the six is told of in each frame, and that is all there is.
+            let most = at_30.min(6000.0 / ms);
+            assert!((slow - most).abs() <= most * 0.05, "{slow} a second at {ms} ms, {at_30} at 30 frames a second");
+        }
+        // Between 30 and 22 frames a second each is told of every other frame, three at most in one, as before.
+        for ms in [35.0, 1000.0 / 25.0, 43.0] {
+            let slow = sent(ms, 1.0);
+            assert!(slow >= 3000.0 / ms * 0.97 && slow <= at_30 * 1.05, "{slow} a second at {ms} ms");
+        }
+        // At 30 frames a second and quicker, three in each frame as ever, and never more than nine.
+        let mut owed = 0.0;
+        assert!([33.3, 16.0, 1000.0 / 30.0, 5.0, 0.0].iter().all(|ms| street_at_once(&mut owed, *ms, 20) == STREET_AT_ONCE));
+        assert_eq!((street_at_once(&mut owed, 70.0, 20), street_at_once(&mut owed, 30.0, 2)), (6, 2));
+        assert!((0..20).all(|_| street_at_once(&mut owed, 100.0, 20) == STREET_MOST_AT_ONCE));
+        assert_eq!(street_at_once(&mut owed, f64::NAN, 20), STREET_AT_ONCE);
+        assert!(!street_due(50.0, 33.3) && street_due(66.0, 16.0) && !street_due(65.9, 1000.0 / 30.0) && street_due(47.0, 1000.0 / 20.0));
     }
 
     #[test]

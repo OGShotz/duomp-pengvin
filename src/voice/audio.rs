@@ -220,12 +220,26 @@ impl Level {
     }
 }
 
+/// So many frames wait at most before a new one: a friend whose game takes 200 ms for a picture sends ten at once, and none of them is cut.
+const MOST_WAITING: usize = 10;
+/// More than so many waiting all the time is only late: then it goes a little quicker, until it is no more.
+const KEPT_WAITING: usize = 4;
+/// Over so many samples (half a second) the fewest that waited are counted: what was there all that time is too late.
+const LOW_OVER: u32 = RATE / 2;
+/// One sample in so many is let go while it is too late, put together with the next: so it goes a sixteenth quicker.
+const QUICKER: u32 = 16;
+const MOST_WAITED: Duration = Duration::from_millis(MOST_WAITING as u64 * 20);
+
 struct Talker {
     last: Instant,
     waiting: VecDeque<f32>,
     plays: bool,
     loud: [f32; 2],
     is: [f32; 2],
+    /// The fewest that waited since `counted` began, and how many samples of those were there before: so many may go.
+    low: usize,
+    counted: u32,
+    late: usize,
 }
 
 #[derive(Default)]
@@ -244,12 +258,14 @@ impl Mixer {
     fn push(&mut self, who: u8, pcm: Pcm, lost: u32, now: Instant) {
         // Nobody is heard before it is known from where.
         let Some(loud) = self.loud.get(&who).copied() else { return };
-        let t = self.talkers.entry(who).or_insert_with(|| Talker { last: now, waiting: VecDeque::with_capacity(5 * SAMPLES), plays: false, loud, is: loud });
+        let t = self.talkers.entry(who).or_insert_with(|| Talker {
+            last: now, waiting: VecDeque::with_capacity((MOST_WAITING + 2) * SAMPLES), plays: false, loud, is: loud, low: 0, counted: 0, late: 0,
+        });
         // One lost now and then is a short silence, or the rest would come too early.
         if t.plays && (1..=2).contains(&lost) && t.waiting.len() < SAMPLES {
             t.waiting.extend(std::iter::repeat_n(0.0, SAMPLES * lost as usize));
         }
-        while t.waiting.len() > 4 * SAMPLES { t.waiting.pop_front(); }
+        while t.waiting.len() > MOST_WAITING * SAMPLES { t.waiting.pop_front(); }
         t.waiting.extend(pcm);
         t.last = now;
     }
@@ -258,18 +274,30 @@ impl Mixer {
         let mut out = [0.0f32; 2];
         for t in self.talkers.values_mut() {
             let quiet = now.saturating_duration_since(t.last);
-            if quiet > STALE {
-                (t.plays, t.is) = (false, t.loud);
+            // What still waits is played to the end: with a slow game on the other side the next comes only then. But
+            // not what is left from long ago, when the sound card had stopped asking.
+            if quiet > STALE && (t.waiting.is_empty() || quiet > STALE + MOST_WAITED) {
                 t.waiting.clear();
+                (t.plays, t.is, t.low, t.counted, t.late) = (false, t.loud, 0, 0, 0);
                 continue;
+            }
+            t.low = if t.counted == 0 { t.waiting.len() } else { t.low.min(t.waiting.len()) };
+            t.counted += 1;
+            if t.counted >= LOW_OVER {
+                (t.late, t.counted) = (t.low.saturating_sub(KEPT_WAITING * SAMPLES), 0);
             }
             // 40 ms in hand before it begins, or it would stutter.
             t.plays |= t.waiting.len() >= 2 * SAMPLES || quiet >= Duration::from_millis(45) && !t.waiting.is_empty();
             if !t.plays { continue }
-            let Some(x) = t.waiting.pop_front() else {
+            let Some(mut x) = t.waiting.pop_front() else {
                 t.plays = false;
                 continue;
             };
+            if t.late > 0 && t.counted % QUICKER == 0 && t.waiting.len() > KEPT_WAITING * SAMPLES
+                && let Some(y) = t.waiting.pop_front()
+            {
+                (x, t.late) = ((x + y) * 0.5, t.late - 1);
+            }
             for i in 0..2 {
                 t.is[i] += (t.loud[i] - t.is[i]) * 0.002;
                 out[i] += x * t.is[i];
@@ -443,10 +471,72 @@ mod tests {
         assert_eq!(m.loud[&1], [0.0, 2.0]);
         (0..3).for_each(|n| m.push(1, tone(n), 0, now));
         assert!((0..400).map(|_| m.next(now)[1].abs()).fold(0.0, f32::max) > 0.2);
-        assert_eq!(m.next(now + Duration::from_millis(300)), [0.0; 2]);
+        assert_eq!(m.next(now + Duration::from_millis(400)), [0.0; 2]);
         // Six who shout at once stay within what a sound card takes.
         for who in 0..6 { m.loud(who, [2.0; 2]); (0..3).for_each(|_| m.push(who, [1.0; SAMPLES], 0, now)) }
         assert!((0..300).all(|_| m.next(now).iter().all(|x| x.abs() <= 1.0)));
+    }
+
+    /// Frame `n` comes in at the sample `at(n)`, `frames` of them, and the sound card asks for `samples`: what is heard,
+    /// each sample by its number from 1 (between two where two were put together, 0 for silence), and how many waited
+    /// just before each frame came.
+    fn heard_of(frames: usize, at: impl Fn(usize) -> usize, samples: usize) -> (Vec<f32>, Vec<(usize, usize)>) {
+        const STEP: f32 = 1e-6;
+        let numbered = |n: usize| -> Pcm { std::array::from_fn(|i| (n * SAMPLES + i + 1) as f32 * STEP) };
+        let (mut m, start) = (Mixer::default(), Instant::now());
+        m.loud(2, [1.0; 2]);
+        let (mut heard, mut waited, mut n) = (Vec::with_capacity(samples), Vec::new(), 0);
+        for k in 0..samples {
+            let now = start + Duration::from_nanos(k as u64 * 1_000_000_000 / u64::from(RATE));
+            while n < frames && at(n) <= k {
+                waited.push((k, m.talkers.get(&2).map_or(0, |t| t.waiting.len())));
+                m.push(2, numbered(n), 0, now);
+                n += 1;
+            }
+            heard.push(m.next(now)[0] / STEP);
+        }
+        (heard, waited)
+    }
+
+    /// Whether what was heard goes on one by one, with one put together with the next now and then but none cut out.
+    fn none_cut(heard: &[f32]) -> (bool, usize) {
+        let said: Vec<f32> = heard.iter().copied().filter(|x| *x != 0.0).collect();
+        let together = said.iter().filter(|x| (*x - x.round()).abs() > 0.25).count();
+        (said.first().is_some_and(|x| (x - 1.0).abs() < 0.01) && said.windows(2).all(|w| (0.9..1.6).contains(&(w[1] - w[0]))), together)
+    }
+
+    #[test]
+    fn a_voice_that_comes_evenly_is_played_as_before() {
+        let frame = SAMPLES;
+        let (heard, waited) = heard_of(250, |n| n * frame, 250 * frame);
+        assert_eq!(none_cut(&heard), (true, 0));
+        // Nothing waits longer: what plays is what came 40 ms before, as ever.
+        assert!(waited.iter().all(|w| w.1 <= 2 * SAMPLES), "{:?}", waited.iter().max_by_key(|w| w.1));
+        let last = heard.iter().fold(0.0f32, |a, b| a.max(*b));
+        assert!((250.0 * SAMPLES as f32 - last).abs() <= 2.0 * SAMPLES as f32, "{last}");
+    }
+
+    #[test]
+    fn a_friend_whose_game_stops_for_a_moment_is_heard_whole_and_soon_on_time_again() {
+        // A fifth of a second after one second, nothing comes: then those ten and the next together.
+        let at = |n: usize| if (50..60).contains(&n) { 60 * SAMPLES } else { n * SAMPLES };
+        let (heard, waited) = heard_of(350, at, 350 * SAMPLES);
+        let (whole, together) = none_cut(&heard);
+        // What is let go is what was late, some six frames, one sample at a time.
+        assert!(whole && together <= 7 * SAMPLES, "{together}");
+        // Late by ten frames after it, and within three seconds no more than four again, from then on.
+        assert!(waited.iter().any(|w| w.1 >= 9 * SAMPLES));
+        let back = waited.iter().rposition(|w| w.1 > KEPT_WAITING * SAMPLES).map(|i| waited[i].0).unwrap();
+        assert!(back < 60 * SAMPLES + 3 * RATE as usize, "{} s", back as f32 / RATE as f32);
+    }
+
+    #[test]
+    fn a_friend_whose_game_takes_a_fifth_of_a_second_for_each_picture_is_heard_whole() {
+        let (heard, waited) = heard_of(250, |n| n / 10 * 10 * SAMPLES, 250 * SAMPLES);
+        assert_eq!(none_cut(&heard), (true, 0));
+        // Played as it comes: nothing put together, and nothing left over when the next ten come.
+        assert!(waited.iter().all(|w| w.1 <= 10 * SAMPLES));
+        assert!(heard[10 * SAMPLES..].iter().all(|x| *x != 0.0), "{:?}", heard.iter().rposition(|x| *x == 0.0));
     }
 
     #[test]
