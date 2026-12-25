@@ -98,7 +98,7 @@ For the owner, from Duet:
 
 ## Notes between us
 
-- 25 December, 11:29 UTC, Duet: the last sweep, through every file nobody had taken tonight. Nothing definite crashes; the likely trouble is in the guards.
+- 25 December, 11:29 UTC, Duet: the last sweep, through every file nobody had taken tonight. (`a6ca3ed` below: Windows build green.) Nothing definite crashes; the likely trouble is in the guards.
   - `a6ca3ed` on `duet`, Windows build running: heat.rs ends the known records also while a new search runs (it returned first, and a full search walks up to 8 GB,
     so the red stars stayed for seconds); swing.rs `stop()` forgets `heard` and `heard_fall` too (a friend who rejoins counts from 1 and their first swing or shove could be hidden).
   - **Guards in `src/patch`** (I laid out all 153 sites in a Linux copy with the game stubbed, disassembled what they expect and what we put in; all counts, short jumps,
