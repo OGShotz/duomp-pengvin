@@ -14,7 +14,7 @@ const _: () = assert!(super::COUNTS + super::NAMES.len() * 4 <= PLACES && PLACES
 /// Time in parts of a million ticks. One held for 8000 of them, some 2.5 s, is never given back. A thread can stand
 /// still for a third of a second when memory runs short, and what it had half made was read then.
 const SINCE: u8 = 20;
-const LOST: u32 = if cfg!(test) { 1024 } else { 8192 };
+const LOST: u32 = 8192;
 
 /// r10 is the outline; leaves its place in rcx, and rdx changed.
 fn place(c: &mut Code, data: usize) {
@@ -198,22 +198,39 @@ mod tests {
 
     #[test]
     fn nobody_reads_an_outline_whose_thread_stands_still_for_some_milliseconds() {
+        static BEGUN: AtomicBool = AtomicBool::new(false);
         static HALF: AtomicBool = AtomicBool::new(false);
+        static GO_ON: AtomicBool = AtomicBool::new(false);
         extern "win64" fn job(_: u64) {
             HALF.store(true, SeqCst);
-            std::thread::sleep(Duration::from_millis(40));
+            BEGUN.store(true, SeqCst);
+            while !GO_ON.load(SeqCst) { std::thread::yield_now() }
             HALF.store(false, SeqCst);
         }
-        let (ask, _) = asks(job);
+        let (ask, data) = asks(job);
         let (car, shape) = (thing(&[]), thing(&[]));
         let (car, shape) = (at(&car), at(&shape));
-        std::thread::scope(|s| {
-            let first = s.spawn(move || ask(car, shape));
-            while !HALF.load(SeqCst) { std::thread::yield_now() }
-            let all: Vec<_> = (0..3).map(|_| s.spawn(move || { let made = ask(car, shape); (made, HALF.load(SeqCst)) })).collect();
-            assert!(all.into_iter().all(|t| t.join().unwrap() == (0, false)));
-            assert_eq!(first.join().unwrap(), 1);
+        // All three have to be there while it is half made. On a machine with too much to do some come after that, and
+        // work it out themselves: that says nothing, so it is tried again.
+        let judged = (0..20).any(|_| {
+            [&BEGUN, &GO_ON].into_iter().for_each(|b| b.store(false, SeqCst));
+            let before = counted(data, WORKS);
+            std::thread::scope(|s| {
+                let first = s.spawn(move || ask(car, shape));
+                while !BEGUN.load(SeqCst) { std::thread::yield_now() }
+                let all: Vec<_> = (0..3).map(|_| s.spawn(move || { let made = ask(car, shape); (made, HALF.load(SeqCst)) })).collect();
+                let began = Instant::now();
+                while counted(data, WORKS) < before + 3 && began.elapsed() < Duration::from_secs(1) { std::thread::yield_now() }
+                let there = counted(data, WORKS) == before + 3;
+                std::thread::sleep(Duration::from_millis(20));
+                GO_ON.store(true, SeqCst);
+                let got: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
+                assert_eq!(first.join().unwrap(), 1);
+                assert!(!there || got.iter().all(|g| *g == (0, false)), "{got:?}");
+                there
+            })
         });
+        assert!(judged, "never all three in time");
     }
 
     #[test]
@@ -293,7 +310,7 @@ mod tests {
             let began = Instant::now();
             // Not before it is known for lost: what is there until then is half made.
             assert_eq!(ask(car, shape), 0);
-            assert!(began.elapsed() > Duration::from_millis(100) && began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+            assert!(began.elapsed() > Duration::from_secs(1) && began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
             assert!(free(data) && counted(data, WORKS) == 1);
             // The place is another's by now: the first one doesn't give that back.
             let theirs = places(data).iter().map(|p| p[0].store(car + 0x70, SeqCst)).count();
