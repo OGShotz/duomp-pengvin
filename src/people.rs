@@ -273,7 +273,7 @@ struct Known {
 
 const HURT_AROUND: f32 = 60.0;
 /// The story's own people don't lie there at once as others do, so nobody has to come near for them to die.
-const STORY_AROUND: f32 = 100.0;
+const STORY_AROUND: f32 = 300.0;
 
 impl Sender {
     pub fn police(mut self) -> Self {
@@ -2235,7 +2235,7 @@ mod tests {
 
     #[test]
     fn those_of_the_story_die_by_a_friends_hand_too_but_not_the_players_own_side() {
-        for (stands, off, dies) in [(0, 10.0, true), (5, 80.0, true), (5, 101.0, false), (3, 10.0, true), (2, 10.0, false), (1, 10.0, false)] {
+        for (stands, off, dies) in [(0, 10.0, true), (5, 80.0, true), (5, 101.0, true), (5, 280.0, true), (5, 301.0, false), (3, 10.0, true), (2, 10.0, false), (1, 10.0, false)] {
             let _game = pretend::start();
             let me = pretend::with(|w| { w.humans = true; w.me });
             let pos = [off, 0.0, 0.0];
