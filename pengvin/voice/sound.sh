@@ -2,7 +2,8 @@
 # For tests on a machine without sound: a sound server whose microphone hears something like a voice, and what is
 # played goes into heard.raw. Then runs what it is given. Needs pulseaudio, pulseaudio-utils and libasound2-plugins.
 set -euo pipefail
-room=$(mktemp -d); export XDG_RUNTIME_DIR=$room HOME=$room
+room=$(mktemp -d); export XDG_RUNTIME_DIR=$room
+export RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup} CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} HOME=$room
 chmod 700 "$room"
 printf 'pcm.!default pulse\nctl.!default pulse\n' > "$room/.asoundrc"
 pulseaudio --daemonize=yes --exit-idle-time=-1 -n -L module-native-protocol-unix -L "module-null-sink sink_name=out" -L "module-null-sink sink_name=mic"

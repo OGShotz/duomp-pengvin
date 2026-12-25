@@ -42,6 +42,8 @@ mod linux {
     static COST: Mutex<Duration> = Mutex::new(Duration::ZERO);
     static MADE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
     static PLACES: Mutex<BTreeMap<u64, [f32; 3]>> = Mutex::new(BTreeMap::new());
+    const LABEL: u64 = 0x6D50_6409_F43F_5177;
+    static ICONS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
     static NATIVES: &[(u32, u64, u32)] = &include!("../../natives.in");
 
     fn joaat(name: &str) -> u32 {
@@ -89,7 +91,7 @@ mod linux {
         static IDS: std::sync::OnceLock<HashMap<u64, &str>> = std::sync::OnceLock::new();
         let names = IDS.get_or_init(|| {
             ["PLAYER_PED_ID", "GET_FRAME_COUNT", "GET_ENTITY_COORDS", "DOES_ENTITY_EXIST", "GET_ENTITY_MODEL", "GET_ENTITY_HEALTH", "IS_SCREEN_FADED_IN", "HAS_MODEL_LOADED",
-                "IS_MODEL_IN_CDIMAGE", "IS_MODEL_VALID", "IS_PED_HUMAN", "SET_ENTITY_COORDS_NO_OFFSET", "IS_ENTITY_VISIBLE", "GET_CLOCK_HOURS", "DOES_ENTITY_BELONG_TO_THIS_SCRIPT", "GET_ENTITY_MAX_HEALTH"]
+                "IS_MODEL_IN_CDIMAGE", "IS_MODEL_VALID", "IS_PED_HUMAN", "SET_ENTITY_COORDS_NO_OFFSET", "IS_ENTITY_VISIBLE", "GET_CLOCK_HOURS", "DOES_ENTITY_BELONG_TO_THIS_SCRIPT", "GET_ENTITY_MAX_HEALTH", "BLIP_ADD_FOR_COORDS"]
                 .into_iter().filter(|n| NATIVES.binary_search_by_key(&joaat(n), |x| x.0).is_ok()).map(|n| (id(n), n)).collect()
         });
         *CALLS.lock().unwrap().entry(hash).or_default() += 1;
@@ -102,6 +104,21 @@ mod linux {
             // Done at once: the state is 5, and who it is comes after.
             let task = Box::leak(Box::new([0u64, 0, 5 << 16, 0, 0, who, 1, 0]));
             r[0] = task.as_ptr() as u64;
+            return r;
+        }
+        // Is there, unlike a thing: an icon on the map.
+        if hash == id("DOES_BLIP_EXIST") {
+            r[0] = (a[0] == 77).into();
+            return r;
+        }
+        if hash == LABEL {
+            // As the game does it: the fourth method of what is in the object's fourth word gives the words.
+            let words = unsafe {
+                let provider = *((a[1] + 0x18) as *const *const [usize; 2]);
+                let give: extern "win64" fn(usize, u64) -> *const std::ffi::c_char = std::mem::transmute(*(((*provider)[0] + 0x18) as *const usize));
+                CStr::from_ptr(give(provider as usize, 0)).to_string_lossy().into_owned()
+            };
+            ICONS.lock().unwrap().push((a[0], words));
             return r;
         }
         match names.get(&hash).copied() {
@@ -119,6 +136,7 @@ mod linux {
             Some("GET_ENTITY_MODEL") => r[0] = 0x1234_5678_9ABC,
             Some("GET_ENTITY_HEALTH" | "GET_ENTITY_MAX_HEALTH") => r[0] = 200,
             Some("GET_CLOCK_HOURS") => r[0] = 12,
+            Some("BLIP_ADD_FOR_COORDS") => r[0] = 77,
             Some(_) => r[0] = 1,
             None => {}
         }
@@ -488,6 +506,8 @@ mod linux {
             game.until("and that is told", 10, || shown("story is ready"));
             game.key(0x0D); // reads that and goes on
         }
+        let other_name = if who == "host" { "friend" } else { "host" };
+        game.until("the friend is on the map with their name", 20, || ICONS.lock().unwrap().iter().any(|i| i.0 == 77 && i.1 == other_name));
         // Chat: Enter, a word, Enter.
         game.key(0x0D);
         "HELLO".bytes().chain(who.to_uppercase().bytes()).for_each(|b| { game.key(b); });
