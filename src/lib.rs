@@ -108,9 +108,9 @@ mod wine;
 use linux::wine;
 #[cfg(any(windows, target_os = "linux"))]
 mod world;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod guns;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod drivers;
 #[cfg(windows)]
 mod orders;
