@@ -28,8 +28,9 @@ use super::*;
 /// A car:
 ///  5. The player or someone made here or by the story uses it: it stays, for however long.
 ///  6. Anyone else in it, or in it until a moment ago (so people go before their car), or someone near is
-///     getting into one: it waits. So it does in the middle of a crash, for [`CRASH_MOST_MS`] at most: what the
-///     physics still keep of the two would be about a car that is gone.
+///     getting into one: it waits. So it does in the middle of a crash, for [`CRASH_MOST_MS`] at most, or for
+///     [`THROWN_MOST_MS`] while it is still thrown about: what the physics still keep of the two would be about
+///     a car that is gone.
 ///  7. Deleted.
 ///
 /// Giving up: what steps 4 to 6 held for [`GIVE_UP_MS`] of its own script's time, or what is still there after
@@ -99,6 +100,7 @@ struct Facts {
     ride: Option<InCar>,
     seats: Seats,
     crashing: bool,
+    thrown: bool,
     boarding: bool,
 }
 
@@ -138,6 +140,8 @@ const LOOKS_ELSEWHERE: usize = 2;
 const MOST_AT_ONCE: usize = 3;
 const GONE_MS: f64 = 50.0;
 const CRASH_MOST_MS: f64 = 2000.0;
+const THROWN_MOST_MS: f64 = 15_000.0;
+const THROWN: f32 = 2.0;
 const MOST_KEPT: usize = 512;
 
 impl Past {
@@ -223,7 +227,7 @@ fn car(t: f64, ours: f64, p: &mut Past, f: &Facts) -> Option<Do> {
         p.busy = Some(t);
         return Some(Do::Wait(100.0));
     }
-    if f.crashing && ours < CRASH_MOST_MS {
+    if f.crashing && ours < if f.thrown { THROWN_MOST_MS } else { CRASH_MOST_MS } {
         return Some(Do::Wait(100.0));
     }
     (f.boarding && ours < BOARDING_MOST_MS).then_some(Do::Wait(KEPT_MS))
@@ -334,6 +338,7 @@ fn facts(t: f64, x: &Trash, crowded: bool, halts: &Halts, all: &[(Entity, bool)]
             () => Seats::Strangers,
         };
         f.crashing = f.still && f.seats == Seats::Empty && game::collided(e) && !game::asleep(e);
+        f.thrown = f.crashing && game::speed(e) > THROWN;
         f.boarding = f.still && f.seats == Seats::Empty && !f.crashing && someone_boards(e);
         return f;
     }
@@ -537,7 +542,7 @@ mod tests {
 
     const FREE: Facts = Facts {
         whose: Whose::Here, still: true, crowded: false, dead: false, down: false, scene: false, begun: false, carried: false, near: true, ride: None,
-        seats: Seats::Empty, crashing: false, boarding: false,
+        seats: Seats::Empty, crashing: false, thrown: false, boarding: false,
     };
 
     fn all_facts(vehicle: bool) -> Vec<Facts> {
