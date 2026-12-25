@@ -1759,4 +1759,18 @@ mod tests {
         assert!(orders(a, Lamps { engine: None, horn: false, ..a }).is_empty());
         assert_eq!(orders(a, Lamps { engine: Some(false), ..a }), [Order::Engine(false)]);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let lamps = Lamps { engine: Some(true), siren: true, wail: false, horn: true, chosen: Chosen { lights: Lights::Low, left: true, right: false } };
+        let car = CarPacket { from: 5, number: 1, lamps: Some(lamps), presses: 2 };
+        let sirens = SirenPacket { from: 5, number: 2, police: true, on: vec![1, 2, 3] };
+        let pedals = crate::cars::pedals::Pedals { steer: 0.5, gas: 1.0, brake: 0.0, hand: false };
+        let pedals = crate::cars::pedals::Told::default().due(0.0, 5, pedals).unwrap();
+        let mut s = Signals::default();
+        crate::state::shaken(&[car.encode(), sirens.encode(), packet(5, 0, 0, 1..4), pedals], |b| {
+            s.hear(0.0, b);
+        });
+        assert!(s.to_show.len() <= MOST && s.sirens.iter().all(|x| x.theirs.as_ref().is_none_or(|t| t.0.len() <= MOST_SIRENS)));
+    }
 }

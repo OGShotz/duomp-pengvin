@@ -2174,4 +2174,17 @@ mod tests {
         assert_eq!(doors_in(&b).collect::<Vec<_>>(), [(ID, 0x2000_0000)]);
         assert_eq!(doors_in(&[]).count(), 0);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let one = |i: u64| Told { id: i + 1, at: AT, turn: 1, n: 2, open: 0.5, forced: false, rests: true, only: false };
+        let valid = [encode(&[one(0)]), encode(&(0..IN_ONE as u64).map(one).collect::<Vec<_>>())];
+        let mut s = Share::default();
+        crate::state::shaken(&valid, |b| {
+            let all = decode(b);
+            assert!(all.len() <= IN_ONE);
+            all.into_iter().for_each(|t| s.hear(0.0, 1, t));
+        });
+        assert!(s.known.len() <= MOST);
+    }
 }

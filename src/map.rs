@@ -373,4 +373,13 @@ mod tests {
         assert!(Agreed::decode(&Agreed { count: 1, mark: Some([f32::NAN, 0.0, 0.0]) }.encode()).is_none());
         assert!(Agreed::decode(&Agreed { count: u32::MAX, mark: None }.encode()).is_none());
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let mut m = Map::default();
+        crate::state::shaken(&[Agreed { count: 3, mark: A }.encode(), Agreed { count: 4, mark: None }.encode()], |b| {
+            m.hear(1, b, true);
+            assert!(Agreed::decode(b).is_none_or(|a| a.count < 1_000_000 && a.mark.is_none_or(|v| v.iter().all(|x| x.abs() <= 50_000.0))));
+        });
+    }
 }

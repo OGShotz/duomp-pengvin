@@ -124,4 +124,15 @@ mod tests {
         assert_eq!(spot([0.0; 3], [0.0, 1.0, 0.0], -1.0)[1], FARTHEST);
         assert_eq!(spot([0.0; 3], [0.0, 0.0, -1.0], 5.0), [0.0; 3], "under the ground already");
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let mut a = Marks::default();
+        a.set(0.0, [1.0, 2.0, 3.0]);
+        let mut b = Marks::default();
+        crate::state::shaken(&[a.outgoing(0.0).unwrap()], |p| {
+            b.hear(0.0, p);
+        });
+        assert!(b.shown(1.0).all(|m| m.at.iter().all(|v| v.abs() <= 50_000.0)));
+    }
 }

@@ -451,4 +451,21 @@ mod tests {
         Level::default().even(&mut none);
         assert_eq!(none, [0.0005; SAMPLES]);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let mut coder = OpusEncoder::new(RATE as i32, 1, Application::Voip).unwrap();
+        coder.bitrate_bps = 24_000;
+        let mut bytes = [0; MOST_BYTES];
+        let size = coder.encode(&tone(0), SAMPLES, &mut bytes).unwrap();
+        let (mut decoders, mut n) = (HashMap::new(), 0u32);
+        // As the game's side lets them through: at most MOST_BYTES, from anyone, numbered anyhow.
+        crate::state::shaken(&[bytes[..size].to_vec()], |b| {
+            n = n.wrapping_add(if n % 7 == 0 { 0x8000_0000 } else { 1 });
+            if let Some((pcm, _)) = decode(&mut decoders, (n % 9) as u8, n, &b[..b.len().min(MOST_BYTES)]) {
+                assert!(pcm.iter().all(|x| x.abs() <= 1.0));
+            }
+            assert!(decoders.len() <= MOST_TALKERS);
+        });
+    }
 }

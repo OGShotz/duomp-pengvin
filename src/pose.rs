@@ -1016,4 +1016,16 @@ mod tests {
         assert_eq!([ends(false), ends(true), ends(false), ends(false), ends(true), ends(false)], [false, false, false, false, true, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let rig = Rig { model: 7, shared: 20, print: 9 };
+        let turns = (0..20).map(|i| (i % 3 != 1 || i < 4).then(|| about(i % 3, i as f32 * 0.3))).collect();
+        let pose = Pose { turns, places: vec![(0, [0.0, 0.1, -0.9]), (5, [0.3; 3])] };
+        crate::state::shaken(&[pose.encode(4, rig)], |b| {
+            if let Some((_, r, p)) = Pose::decode(b) {
+                assert!(p.turns.len() == usize::from(r.shared) && usize::from(r.shared) <= MOST_BONES && p.places.len() <= 6);
+            }
+        });
+    }
 }

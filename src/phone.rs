@@ -267,4 +267,13 @@ mod tests {
         t.step(100_000.0, None, Some(Entity { lo: 7, hi: 8 }), &mut g);
         assert_eq!((t.shown, t.again), (None, 0));
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let mut t = Theirs::default();
+        crate::state::shaken(&[encode((4, 1)), encode((NO, u8::MAX))], |b| {
+            t.hear(0.0, b);
+        });
+        assert!(t.heard.is_none_or(|h| h.0.0 == NO || STATES.contains(&h.0.0)));
+    }
 }

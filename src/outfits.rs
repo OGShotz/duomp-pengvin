@@ -790,4 +790,18 @@ mod tests {
         // SAFETY: the buffer spans all signature offsets.
         assert_eq!(unsafe { wardrobe_check(unrelated.as_ptr() as usize) }, 0);
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let (mut theirs, have) = (Sync::default(), Outfit { model: 123, items: vec![first(0), first(10), first(15)] });
+        let mut two = [item(1, 0), item(10, 0)];
+        two.sort();
+        crate::state::shaken(&[test_packet(), look(&two).encode(5)], |b| {
+            if let Some((_, o)) = Outfit::decode(b) {
+                assert!(o.items.len() <= LIMIT && o.items.windows(2).all(|p| p[0].id < p[1].id));
+                difference(&o, &have, &[]);
+            }
+            theirs.receive(0.0, b);
+        });
+    }
 }

@@ -471,4 +471,15 @@ mod tests {
         let kits: std::collections::BTreeSet<_> = FIRST.iter().map(|f| (f.0, f.1)).collect();
         assert_eq!(kits.len(), FIRST.len());
     }
+
+    #[test]
+    fn nothing_sent_ends_the_game() {
+        let valid = [message(looks::STREET, 5, &[(1, STANIER, POLICE)]), message(looks::POLICE, 6, &[(1, STANIER, POLICE), (2, 7, 8)])];
+        let mut heard = Heard::default();
+        crate::state::shaken(&valid, |b| {
+            if let Some(k) = unpack(b) {
+                heard.hear(&k, 0.0);
+            }
+        });
+    }
 }
