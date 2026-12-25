@@ -93,6 +93,7 @@ backed up first, and **Put my own saves back** in F6 brings them back. Rather st
 - New in 0.4.4, not tried much yet: the map, the menu and dying don't disconnect you from each other, boats and aircraft you've used stay visible when they're empty, police helicopters and boats are shared, and knocking each other over shows for both
 - New in 0.4.1, not tried much yet: you see each other's punches and kicks when they're aimed at you or street people
 - New in 0.4.0, not tried much yet: helicopters and planes follow the pilot, trailers come along behind a friend's lorry, and motorbikes and bicycles stay upright. Trains and street helicopters are separate in each game
+- New, only tried with pretend players so far: the time messages take between you is made up for, so friends and their cars are shown where they are now and not where they were. `make_up_ping=0` in `mods\duomp\online.ini` turns it off for you
 - Since 0.3.7: street people wear the same clothes for both of you, and police cars and taxis look like police cars and taxis for both of you
 
 Someone on 0.4.6 or older still works like before when there are more than two of you: only the host and the first friend share everything, the others are a name tag when they're in a car.

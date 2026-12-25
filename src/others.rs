@@ -108,6 +108,10 @@ impl Others {
         None
     }
 
+    pub fn trips(&mut self) {
+        self.players.iter_mut().for_each(|(id, o)| o.track.trip = crate::lag::of(*id));
+    }
+
     pub fn slept(&mut self, ms: f64) {
         self.players.values_mut().filter(|o| o.heard_at > 0.0).for_each(|o| o.heard_at += ms);
     }

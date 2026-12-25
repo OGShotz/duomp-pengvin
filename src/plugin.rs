@@ -87,6 +87,7 @@ struct Settings {
     outfits: bool,
     /// Traffic needs no limit: the car check made 130 in this game build without a freeze.
     cars_proven: bool,
+    make_up_ping: bool,
     pvp: bool,
     allow_bring: bool,
     debug: bool,
@@ -132,6 +133,7 @@ impl Settings {
             share_songs: on("share_songs", false),
             outfits: always("share_outfits", true),
             cars_proven: on("cars_proven", true),
+            make_up_ping: on("make_up_ping", true),
             pvp: on("pvp", false),
             allow_bring: always("allow_bring", true),
             debug: cfg!(feature = "dev") && on("debug", false),
@@ -153,7 +155,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = fs::write(dir.join("online.ini"), text);
@@ -1865,6 +1867,7 @@ impl App {
         self.come_back();
         let now = self.now();
         let slept = now - std::mem::replace(&mut self.ticked, now);
+        let gone = slept;
         let stood = slept > SLEPT_MS;
         if stood {
             self.others.slept(slept);
@@ -2022,6 +2025,10 @@ impl App {
         self.rejoin_host(now, me.is_some());
         let partner = self.lobby(now, &status);
         self.linked = status.connected && partner.is_some();
+        crate::lag::tick(self.set.make_up_ping, &status, gone);
+        self.track.trip = crate::lag::of(partner.unwrap_or(HOST_ID));
+        self.mates.iter_mut().for_each(|(id, m)| m.trip(crate::lag::of(*id)));
+        self.others.trips();
         let waits = self.friend_waits() && self.heard_at > 0.0;
         if waits != std::mem::replace(&mut self.waited, waits) {
             (self.log)(if waits { "the friend's game stands still, all of theirs is kept" } else { "the friend's game goes on" });
@@ -2938,7 +2945,7 @@ impl App {
         }
         if let Some(f) = self.track.latest() {
             let ago = now - self.heard_at;
-            v.push(format!("motion: delay {:.0} ms, stale {}, rejected {}", self.track.delay(), self.track.stale(now), self.track.rejected));
+            v.push(format!("motion: delay {:.0} ms, ahead {:.0} ms for a way of {:.0}, stale {}, rejected {}", self.track.delay(), self.track.lead(), self.track.trip, self.track.stale(now), self.track.rejected));
             v.push(format!("friend {:.1} {:.1} {:.1}  heard {ago:.0} ms ago  flags {}", f.pos[0], f.pos[1], f.pos[2], f.flags));
             v.push(format!("friend model {:016X}", f.model));
         }

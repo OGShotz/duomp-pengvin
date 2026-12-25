@@ -1676,12 +1676,14 @@ impl Fleet {
             match self.cars.get_mut(&car.id) {
                 Some(s) if s.from == from && s.car.model == car.model && (s.heard == f64::MIN || t.time > s.stamp) => {
                     let prior = s.due(now);
-                    let error = distance(prior, car.pos);
+                    let on = (crate::lag::of(from) / 1000.0) as f32;
+                    let fresh: [f32; 3] = std::array::from_fn(|i| car.pos[i] + car.vel[i] * on);
+                    let error = distance(prior, fresh);
                     s.correction = if now - s.heard <= 500.0 && (0.03..4.0).contains(&error)
                         && distance(car.vel, [0.0; 3]) > 0.5 && distance(s.car.vel, [0.0; 3]) > 0.5
                         && (0..3).map(|i| s.car.vel[i] * car.vel[i]).sum::<f32>() > 0.0
                     {
-                        std::array::from_fn(|i| prior[i] - car.pos[i])
+                        std::array::from_fn(|i| prior[i] - fresh[i])
                     } else { [0.0; 3] };
                     (s.car, s.heard, s.stamp) = (car, now, t.time);
                 }
@@ -2065,7 +2067,8 @@ impl Shown {
     fn due(&self, now: f64) -> [f32; 3] {
         let age = ((now - self.heard) / 1000.0).clamp(0.0, 0.25) as f32;
         let weight = (1.0 - age * 10.0).max(0.0);
-        std::array::from_fn(|i| self.car.pos[i] + self.car.vel[i] * age + self.correction[i] * weight)
+        let on = age + (crate::lag::of(self.from) / 1000.0) as f32;
+        std::array::from_fn(|i| self.car.pos[i] + self.car.vel[i] * on + self.correction[i] * weight)
     }
 
     fn velocity(&self, now: f64) -> [f32; 3] {
