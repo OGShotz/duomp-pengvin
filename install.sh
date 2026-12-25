@@ -6,9 +6,9 @@
 # It asks for no password and changes nothing outside your own folders.
 set -euo pipefail
 
-TAG=v0.4.8-4
-FILE=duomp-pengvin-0.4.8-4.tar.gz
-SUM=06dd3231e425eba9c0eb0389acfa296363f5d8b4a2df855b06999c38fece1e6c
+TAG=v0.4.8-5
+FILE=duomp-pengvin-0.4.8-5.tar.gz
+SUM=18580183ec06e66c253bbce82af18360df9a1152dd1fa0b79e11898ac8299e70
 FROM=${DUOMP_FROM:-https://github.com/OGShotz/duomp-pengvin/releases/download/$TAG}
 
 say() { printf '%s\n' "$*"; }

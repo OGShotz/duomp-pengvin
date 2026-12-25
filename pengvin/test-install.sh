@@ -21,6 +21,7 @@ ok "  both saves are copied" '[ "$(cat "$HOME"/pengvin-saves-*/*/saves/7952987A/
 ok "  nothing is left over" '[ -z "$(find "$data/mods" -name ".duomp-*")" ]'
 ok "  the network program starts" '"$data/mods/duomp/duomp-net" < /dev/null > /dev/null 2>&1; [ $? -lt 126 ]'
 ok "  the mod can be loaded" '! ldd "$data/mods/duomp/libduomp.so" | grep -q "not found"'
+ok "  the voice program is there" '[ -x "$data/mods/duomp/duomp-voice" ]'
 echo mine > "$data/mods/duomp/extra"; printf '[enabled]\nalpha = true\n"duomp" = false\nzeta = false\n' > "$data/mods/.pengvin/state.toml"; put "$data/mods/.pengvin/data/duomp/online.ini" keep
 sleep 1
 ok "again, as an update" 'run && [ ! -e "$data/mods/duomp/extra" ] && [ -f "$data/mods/duomp/mod.toml" ]'
@@ -55,7 +56,7 @@ ok "a folder that is named, not whole" 'run here && [ -f "$HOME/here/duomp/mod.t
 home stranger; put "$data/mods/duomp/notes" mine
 ok "somebody else's folder is left alone" '! run && [ "$(cat "$data/mods/duomp/notes")" = mine ] && [ -z "$(find "$data/mods" -name ".duomp-*")" ]'
 
-home broken; mkdir -p "$data" "$room/wrong"; echo nonsense > "$room/wrong/duomp-pengvin-0.4.8-4.tar.gz"
+home broken; mkdir -p "$data" "$room/wrong"; echo nonsense > "$room/wrong/duomp-pengvin-0.4.8-5.tar.gz"
 if command -v curl > /dev/null; then ok "a damaged download" '! DUOMP_FROM="file://$room/wrong" run && grep -q damaged "$out" && [ ! -e "$data/mods" ]'; fi
 ok "no download" '! DUOMP_FROM="http://127.0.0.1:9" run && grep -q "download failed" "$out" && [ ! -e "$data/mods" ]'
 exit $bad
