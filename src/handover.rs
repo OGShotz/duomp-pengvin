@@ -270,7 +270,7 @@ impl Desk {
             yes = self.wait(|s| s.answer.take()) => yes,
             _ = from.read(&mut early) => {
                 ensure!(conn.close_reason().is_none(), "the connection ended");
-                return Ok(Some("Your friend took the offer of their save back".into()));
+                return Ok(Some("Your friend took back the offer of their save".into()));
             }
         };
         to.write_all(&[if yes { YES } else { NO }]).await?;
@@ -310,7 +310,7 @@ impl Desk {
             to.write_all(&[SKIP]).await?;
             let _ = to.finish();
             return Ok(match choice {
-                Choice::Have => Some(format!("You play in {host}'s story already")),
+                Choice::Have => Some(format!("You're in {host}'s story already")),
                 Choice::Waiting => {
                     self.lock().loading = Some(Loading { host: host.clone(), got: size, size, step: Step::Ready });
                     Some(waits(&host))
