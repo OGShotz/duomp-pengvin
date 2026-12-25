@@ -71,7 +71,7 @@ fn newer(n: u8, was: u8) -> bool {
     n.wrapping_sub(was) < 128
 }
 
-fn may(name: &str) -> bool {
+fn may(name: &'static str) -> bool {
     exists(name) && !game::is_broken(name)
 }
 

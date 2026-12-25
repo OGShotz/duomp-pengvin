@@ -144,13 +144,75 @@ pub const fn hash(name: &str) -> u64 {
 #[repr(C, align(16))]
 pub struct Aligned(pub [u64; 2]);
 
-pub fn exists(name: &str) -> bool {
+pub fn exists(name: &'static str) -> bool {
     #[cfg(test)]
     if let Some(yes) = pretend::exists() {
         return yes;
     }
+    let fact = Fact::of(name);
+    // One that is there stays there; one that isn't may come once the game is further.
+    if fact.is & Fact::THERE != 0 {
+        return true;
+    }
     // SAFETY: a query the hook answers for any hash.
-    unsafe { (api().native_exists)(hash(name)) != 0 }
+    let there = unsafe { (api().native_exists)(fact.hash) != 0 };
+    if let Some(s) = fact.slot.filter(|_| there) {
+        s.is.fetch_or(Fact::THERE, std::sync::atomic::Ordering::Relaxed);
+    }
+    there
+}
+
+/// What each function of the game is, by its name. Worked out once: this is asked for some thousand times a frame.
+#[derive(Clone, Copy)]
+struct Fact {
+    hash: u64,
+    is: u8,
+    slot: Option<&'static Slot>,
+}
+struct Slot {
+    /// Where the name lies and how long it is; 0: free, 1: being written. Written once and never changed.
+    key: std::sync::atomic::AtomicUsize,
+    hash: std::sync::atomic::AtomicU64,
+    is: std::sync::atomic::AtomicU8,
+}
+const SLOTS: usize = 2048;
+static FACTS: [Slot; SLOTS] = [const {
+    Slot { key: std::sync::atomic::AtomicUsize::new(0), hash: std::sync::atomic::AtomicU64::new(0), is: std::sync::atomic::AtomicU8::new(0) }
+}; SLOTS];
+
+impl Fact {
+    const TASK: u8 = 1;
+    const CHANGES: u8 = 2;
+    const DELETES: u8 = 4;
+    const THERE: u8 = 8;
+    const CALLED: u8 = 16;
+
+    fn work_out(name: &str) -> (u64, u8) {
+        let is = |yes: bool, bit: u8| if yes { bit } else { 0 };
+        (hash(name), is(gives_a_task(name), Fact::TASK) | is(crate::patch::step::changes(name), Fact::CHANGES) | is(crate::patch::events::deletes(name), Fact::DELETES))
+    }
+
+    fn of(name: &'static str) -> Fact {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let key = name.as_ptr() as usize ^ name.len() << 48;
+        let first = (key ^ key >> 11 ^ name.len() * 37) % SLOTS;
+        for i in 0..8 {
+            let s = &FACTS[(first + i) % SLOTS];
+            let k = s.key.load(Acquire);
+            if k == key {
+                return Fact { hash: s.hash.load(Relaxed), is: s.is.load(Relaxed), slot: Some(s) };
+            }
+            if k == 0 && s.key.compare_exchange(0, 1, Acquire, Relaxed).is_ok() {
+                let (hash, is) = Fact::work_out(name);
+                s.hash.store(hash, Relaxed);
+                s.is.store(is, Relaxed);
+                s.key.store(key, Release);
+                return Fact { hash, is, slot: Some(s) };
+            }
+        }
+        let (hash, is) = Fact::work_out(name);
+        Fact { hash, is, slot: None }
+    }
 }
 
 pub fn call(name: &'static str, args: &[u64]) -> [u64; 2] {
@@ -364,17 +426,23 @@ fn call_it(name: &'static str, args: &[u64]) -> [u64; 2] {
     if is_broken(name) {
         return [0; 2];
     }
-    let new = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(name);
-    if new && let Some(log) = LOG.get() {
-        log(&format!("first {name}"));
+    let fact = Fact::of(name);
+    if fact.is & Fact::CALLED == 0 {
+        let new = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(name);
+        if let Some(s) = fact.slot {
+            s.is.fetch_or(Fact::CALLED, std::sync::atomic::Ordering::Relaxed);
+        }
+        if new && let Some(log) = LOG.get() {
+            log(&format!("first {name}"));
+        }
     }
-    let _giving = gives_a_task(name).then(crate::patch::tasks::giving).flatten();
-    let _turn = if crate::patch::step::changes(name) {
+    let _giving = (fact.is & Fact::TASK != 0).then(crate::patch::tasks::giving).flatten();
+    let _turn = if fact.is & Fact::CHANGES != 0 {
         Some(crate::patch::step::turn())
     } else {
-        crate::patch::events::deletes(name).then(crate::patch::step::turn_events)
+        (fact.is & Fact::DELETES != 0).then(crate::patch::step::turn_events)
     };
-    watched(name, || run(name, args), |r| *r != [0; 2]).unwrap_or_default()
+    watched(name, || run(fact.hash, args), |r| *r != [0; 2]).unwrap_or_default()
 }
 
 fn gives_a_task(name: &str) -> bool {
@@ -390,10 +458,10 @@ pub fn last() -> (&'static str, bool) {
     (LAST.try_lock().map_or("unknown", |l| *l), INSIDE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-fn run(name: &str, args: &[u64]) -> [u64; 2] {
+fn run(hash: u64, args: &[u64]) -> [u64; 2] {
     // SAFETY: the hook checks the name; the argument layouts follow this build's native table.
     unsafe {
-        (api().native_init)(hash(name));
+        (api().native_init)(hash);
         for a in args {
             (api().native_push64)(*a);
         }
@@ -1908,6 +1976,45 @@ pub fn visible(e: Entity, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_function_is_is_the_same_the_first_time_and_ever_after() {
+        const NAMES: [&str; 8] = ["TASK_LEAVE_VEHICLE", "_TASK_INTIMIDATED_2", "DELETE_PED", "SET_ENTITY_HEALTH", "GET_ENTITY_COORDS", "SET_PED_TO_LOAD_COVER", "CLEAR_AREA", "PLAYER_PED_ID"];
+        let many: Vec<&'static str> = (0..3000).map(|i| &*Box::leak(format!("{}_{i}", NAMES[i % 8]).into_boxed_str())).collect();
+        std::thread::scope(|s| (0..4).for_each(|t| {
+            let many = &many;
+            s.spawn(move || for round in 0..3 {
+                for i in 0..many.len() {
+                    let n = many[(i * (t * 2 + 1) + round) % many.len()];
+                    let f = Fact::of(n);
+                    assert_eq!((f.hash, f.is & 7), (hash(n), Fact::work_out(n).1), "{n}");
+                }
+                NAMES.iter().for_each(|n| assert_eq!((Fact::of(n).hash, Fact::of(n).is & 7), Fact::work_out(n)));
+            });
+        }));
+        // The beginning of a longer one is another one.
+        let long: &'static str = "GET_ENTITY_COORDS_AND_MORE";
+        assert_eq!((Fact::of(long).hash, Fact::of(&long[..17]).hash), (hash(long), hash("GET_ENTITY_COORDS")));
+        assert_eq!(Fact::work_out("TASK_LEAVE_VEHICLE").1, Fact::TASK | Fact::CHANGES | Fact::DELETES);
+        assert_eq!([Fact::work_out("GET_ENTITY_COORDS").1, Fact::work_out("SET_PED_TO_LOAD_COVER").1], [0, Fact::DELETES]);
+    }
+
+    #[test]
+    #[ignore]
+    fn what_knowing_them_saves() {
+        const NAMES: [&str; 6] = ["GET_ENTITY_COORDS", "IS_ENTITY_DEAD", "DOES_ENTITY_EXIST", "GET_PED_IN_VEHICLE_SEAT", "IS_PED_RAGDOLL", "SET_ENTITY_VELOCITY"];
+        let time = |what: &str, f: &dyn Fn(&'static str) -> u64| {
+            let t = std::time::Instant::now();
+            let sum = (0..3_000_000).fold(0u64, |s, i| s.wrapping_add(f(std::hint::black_box(NAMES[i % 6]))));
+            println!("{what}: {:.1} ns ({sum:x})", t.elapsed().as_nanos() as f64 / 3e6);
+        };
+        let set = std::sync::Mutex::new(std::collections::BTreeSet::from_iter((0..300).map(|i| &*Box::leak(format!("GET_{i}_ENTITY").into_boxed_str()))));
+        time("each time", &|n| {
+            let new = set.lock().unwrap().insert(n);
+            Fact::work_out(n).0 + u64::from(new)
+        });
+        time("kept", &|n| Fact::of(n).hash);
+    }
 
     #[test]
     fn a_look_goes_into_two_cells_and_changes_no_other() {

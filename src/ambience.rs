@@ -27,7 +27,7 @@ fn flag(b: &mut &[u8]) -> Option<bool> {
     }
 }
 
-fn able(names: &[&str]) -> bool {
+fn able(names: &[&'static str]) -> bool {
     names.iter().all(|n| game::exists(n))
 }
 
