@@ -21,6 +21,7 @@ const fn host(name: &'static str, rule: u8, is: fn(&mut Settings) -> &mut bool) 
 
 const SWITCHES: &[Switch] = &[
     own("Friends move their whole body", |s| &mut s.poses),
+    own("And in cars and on bikes", |s| &mut s.poses_in_cars),
     host("Phone, bags and food in hands", 13, |s| &mut s.share_things),
     own("Friends on the map", |s| &mut s.map_icons),
     own("Real steering, gas and brake", |s| &mut s.pedals),

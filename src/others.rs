@@ -172,11 +172,10 @@ impl Others {
     pub fn body_of(&self, id: Id) -> Option<Entity> {
         self.players.get(&id).filter(|o| o.body.shown()).and_then(|o| o.body.entity)
     }
-    pub fn posed(&self, now: f64) -> Vec<crate::pose::Shown> {
+    pub fn posed(&self, now: f64, in_cars: bool) -> Vec<crate::pose::Shown> {
         self.players.iter().filter_map(|(id, o)| {
             let body = o.body.entity.filter(|e| o.body.shown() && game::alive(*e))?;
-            let on_foot = o.track.latest().is_some_and(|f| f.ride.is_none() && f.flags & (state::DEAD | state::IN_VEHICLE) == 0);
-            let may = on_foot && !o.track.stale(now) && !o.body.moves.untouchable() && !o.body.moves.lies() && !game::in_vehicle(body);
+            let may = o.track.latest().is_some_and(|f| crate::pose::alike(f, body, in_cars)) && !o.track.stale(now) && !o.body.moves.untouchable() && !o.body.moves.lies();
             Some(crate::pose::Shown { id: *id, body, may })
         }).collect()
     }

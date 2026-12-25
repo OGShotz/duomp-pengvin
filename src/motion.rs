@@ -12,10 +12,14 @@ const LEAD_CAR_MS: f64 = 185.0;
 const LEAD_FOOT_MS: f64 = 110.0;
 const LEAD_LEAST_MS: f64 = 35.0;
 /// How soon a changed guess of someone on foot is made good, and from how far off they are put there at once.
-const CARRY_MS: f64 = 90.0;
+const CARRY_MS: f64 = 60.0;
 const CARRIED: f32 = 1.5;
 /// A turn is made good sooner: it is seen at once when it lags.
 const TURN_MS: f64 = 25.0;
+/// How far ahead a turn is followed, and how much of it: more is seen as shaking.
+const SPIN_MS: f64 = 60.0;
+const SPIN: f32 = 0.7;
+const FALLS: f32 = 9.8;
 
 // Adapted from FasterMP puppets.rs offset_of/steady and carry (GPL-3.0-or-later).
 // See COOP-SOURCES.md. Keep milliseconds throughout and allocate nothing per packet.
@@ -103,14 +107,31 @@ impl Track {
         let wanted = (35.0 + self.late * 1.5).clamp(LEAST_DELAY_MS, DELAY_MS);
         let gone = (now_ms - self.moved_at).clamp(0.0, 100.0);
         self.shown += (wanted - self.shown).clamp(-0.06 * gone, 0.12 * gone);
-        // All of the way in a vehicle, whose path is steady, and half of it on foot.
-        let (way, most) = if s.ride.is_some() { (self.trip, LEAD_CAR_MS) } else { (self.trip * 0.5, LEAD_FOOT_MS) };
+        // All of the way in a vehicle, whose path is steady. On foot too for as long as they go on as they did, and half
+        // of it as they turn, start or stop.
+        let (way, most) = if s.ride.is_some() { (self.trip, LEAD_CAR_MS) } else { (self.trip * (0.5 + 0.5 * f64::from(self.steady(&s))), LEAD_FOOT_MS) };
+        // Taken back at once on foot: what that changes is spread by `carry`.
+        let back = if s.ride.is_some() { 0.12 } else { 1.0 };
         let lead = way.min((most - self.late * 1.5).max(LEAD_LEAST_MS));
-        self.lead += (lead - self.lead).clamp(-0.12 * gone, 0.12 * gone);
+        self.lead += (lead - self.lead).clamp(-back * gone, 0.12 * gone);
         self.moved_at = now_ms;
         self.samples.push_back(s);
         while self.samples.len() > 80 { self.samples.pop_front(); }
         true
+    }
+
+    /// 1 for someone on foot who goes as they did a moment ago, 0 for one who does otherwise.
+    fn steady(&self, s: &State) -> f32 {
+        let most = self.samples.iter().rev().take_while(|o| s.time.saturating_sub(o.time) <= 130)
+            .map(|o| (o.vel[0] - s.vel[0]).hypot(o.vel[1] - s.vel[1])).fold(0.0, f32::max);
+        (1.0 - (most - 0.3) / 1.5).clamp(0.0, 1.0)
+    }
+
+    /// How fast someone on foot turns, in a millisecond. 0 for one who faces another way at once: that doesn't go on.
+    fn spin(&self, newest: &State) -> f32 {
+        self.samples.iter().rev().map(|o| (o, newest.time.saturating_sub(o.time))).find(|o| o.1 >= 32).filter(|o| o.1 <= 120)
+            .map(|(o, gap)| wrap(newest.heading - o.heading) / gap as f32)
+            .filter(|r| r.abs() < 0.015).unwrap_or(0.0)
     }
 
     pub fn latest(&self) -> Option<&State> { self.samples.back() }
@@ -147,6 +168,16 @@ impl Track {
         s.pos = std::array::from_fn(|i| s.pos[i] + off[i] * left);
         s.vel[..2].copy_from_slice(&newest.vel[..2]);
         s.heading = newest.heading;
+        let spin = self.spin(newest);
+        if spin != 0.0 {
+            s.heading = wrap(s.heading + spin * age.min(SPIN_MS) as f32 * SPIN);
+        }
+        if newest.flags & crate::state::JUMPING != 0 {
+            // They rise and fall as everything does, but not below where they left the ground.
+            let ground = self.samples.iter().rev().find(|o| o.flags & crate::state::JUMPING == 0).map_or(newest.pos[2], |o| o.pos[2].min(newest.pos[2]));
+            s.pos[2] = (newest.pos[2] + (newest.vel[2] - 0.5 * FALLS * t) * t).max(ground) + off[2] * left;
+            s.vel[2] = newest.vel[2] - FALLS * t;
+        }
         if self.turned != 0.0 {
             s.heading = wrap(s.heading + self.turned * (-(now_ms - since).max(0.0) / TURN_MS).exp() as f32);
         }
@@ -774,6 +805,48 @@ mod tests {
         println!("changes of speed at worst, on average, and off by: {before:?}, then {after:?}");
         assert!(after.0 < before.0 * 0.6 && after.1 < before.1 * 0.6, "{before:?}, then {after:?}");
         assert!(after.2 < before.2 + 0.06, "{before:?}, then {after:?}");
+    }
+
+    /// How far off a runner is shown on average, in the place and in the height, over a line that takes 45 ms and shakes:
+    /// going straight on, turning, stopping, jumping.
+    fn runner(kind: u8) -> (f32, f32) {
+        let mut seed = 99u32;
+        let mut chance = move || { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 8) as f64 / f64::from(1u32 << 24) };
+        let (mut at, mut vel, mut way) = ([0.0f32; 3], [0.0f32; 3], Vec::new());
+        for ms in 0..20_000u32 {
+            let t = ms as f32 / 1000.0;
+            let (speed, dir) = match kind { 1 => (6.0, [0.0f32, 1.57, 0.0, -1.57][(t / 1.2) as usize % 4]), 2 if t % 2.0 > 1.2 => (0.0, 0.0), _ => (6.5, 0.0) };
+            for (v, want) in vel.iter_mut().zip([speed * dir.cos(), speed * dir.sin()]) { *v += (want - *v).clamp(-0.045, 0.045) }
+            if kind == 3 {
+                if ms % 2000 == 0 { vel[2] = 3.2 } else if at[2] > 0.0 { vel[2] -= 0.0098 } else { (vel[2], at[2]) = (0.0, 0.0) }
+            }
+            at = std::array::from_fn(|i| at[i] + vel[i] / 1000.0);
+            way.push((at, vel));
+        }
+        let mut coming: Vec<(f64, u32)> = (0..1240u32).map(|i| i * 16).filter_map(|t| { let (l, j) = (chance(), chance()); (l > 0.02).then(|| (f64::from(t) + 45.0 + j * j * 25.0, t)) }).collect();
+        coming.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut t, mut next, mut off, mut n) = (Track { trip: 45.0, ..Track::default() }, 0, (0.0, 0.0), 0.0);
+        for frame in 0..1180u32 {
+            let now = f64::from(frame) * 16.667;
+            while next < coming.len() && coming[next].0 <= now {
+                let (pos, vel) = way[coming[next].1 as usize];
+                t.add(State { time: coming[next].1, pos, vel, flags: if pos[2] > 0.0 { crate::state::JUMPING } else { 0 }, ..State::default() }, coming[next].0);
+                next += 1;
+            }
+            let Some(s) = t.now(now).filter(|_| frame > 200) else { continue };
+            let is = way[now as usize].0;
+            off = (off.0 + (s.pos[0] - is[0]).hypot(s.pos[1] - is[1]), off.1 + (s.pos[2] - is[2]).abs());
+            n += 1.0;
+        }
+        (off.0 / n, off.1 / n)
+    }
+
+    #[test]
+    fn a_runner_is_shown_where_they_are() {
+        // Before, it was 18, 18, 13, 18 cm.
+        let off = [0, 1, 2, 3].map(runner);
+        println!("straight on, turning, stopping, jumping: off by {off:?} m");
+        assert!(off[0].0 < 0.05 && off[1].0 < 0.12 && off[2].0 < 0.09 && off[3].0 < 0.06 && off[3].1 < 0.04, "{off:?}");
     }
 
     #[test]
