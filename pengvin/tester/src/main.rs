@@ -47,6 +47,18 @@ mod linux {
     static PHONE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
     static PHONES: Mutex<BTreeMap<u64, i32>> = Mutex::new(BTreeMap::new());
     static ICON_AT: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+    /// Who was deleted, and the phones the game was asked to take away, by whose they were.
+    static DELETED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    static DESTROYED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    /// Piece 14: where the player is, once they move about; until then the fixed place of each.
+    static OWN: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+    /// Piece 14: where each made person was sent to walk, and when the walkers were last moved.
+    static GOALS: Mutex<BTreeMap<u64, [f32; 3]>> = Mutex::new(BTreeMap::new());
+    static WALKED: Mutex<Option<Instant>> = Mutex::new(None);
+    /// The pace each was given (the game's move blend ratio: 1 walks, 2 runs, 3 sprints) and the rate on top.
+    static PACE: Mutex<BTreeMap<u64, (f32, f32)>> = Mutex::new(BTreeMap::new());
+    static LOGGED_ERROR: AtomicBool = AtomicBool::new(false);
+    static LOG_BYTES: AtomicUsize = AtomicUsize::new(0);
     static NATIVES: &[(u32, u64, u32)] = &include!("../../natives.in");
 
     fn joaat(name: &str) -> u32 {
@@ -67,6 +79,10 @@ mod linux {
     unsafe extern "C" fn log(_: usize, level: u8, msg: Utf8) {
         let line = unsafe { msg.text(1 << 16) }.unwrap_or("?").to_owned();
         println!("  [{}] {level} {line}", std::env::args().nth(1).unwrap_or_default());
+        LOG_BYTES.fetch_add(line.len() + 1, SeqCst);
+        if line.contains("stopped by an error") {
+            LOGGED_ERROR.store(true, SeqCst);
+        }
         LOG.lock().unwrap().push(line);
     }
     unsafe extern "C" fn toast(_: usize, msg: Utf8, _: u32) {
@@ -126,6 +142,7 @@ mod linux {
                 return r;
             }
             0x90BB_F180_2913_0F9D => {
+                DESTROYED.lock().unwrap().push(a[0]);
                 PHONES.lock().unwrap().remove(&a[0]);
                 return r;
             }
@@ -153,18 +170,37 @@ mod linux {
             ICONS.lock().unwrap().push((a[0], words));
             return r;
         }
+        // Piece 14: those sent somewhere walk there, 9 m a second at most (see `walk`).
+        if ["TASK_GO_TO_COORD_ANY_MEANS", "TASK_GO_STRAIGHT_TO_COORD"].iter().any(|n| NATIVES.binary_search_by_key(&joaat(n), |x| x.0).is_ok() && hash == id(n)) {
+            GOALS.lock().unwrap().insert(a[0], [f32::from_bits(a[2] as u32), f32::from_bits((a[2] >> 32) as u32), f32::from_bits(a[3] as u32)]);
+            return r;
+        }
+        for (n, which) in [("SET_PED_DESIRED_MOVE_BLEND_RATIO", 0), ("SET_PED_MOVE_RATE_OVERRIDE", 1)] {
+            if NATIVES.binary_search_by_key(&joaat(n), |x| x.0).is_ok() && hash == id(n) {
+                let v = f32::from_bits(a[2] as u32);
+                let mut p = PACE.lock().unwrap();
+                let e = p.entry(a[0]).or_insert((1.0, 1.0));
+                if which == 0 { e.0 = v } else { e.1 = v }
+                return r;
+            }
+        }
+        if hash == id("DELETE_PED") {
+            let who = unsafe { *(a[0] as *const u64) };
+            DELETED.lock().unwrap().push(who);
+            return r;
+        }
         match names.get(&hash).copied() {
             Some("PLAYER_PED_ID") => (r[0], r[1]) = (1, 1),
             Some("GET_FRAME_COUNT") => r[0] = FRAME.load(SeqCst).into(),
             Some("GET_ENTITY_COORDS") => {
-                let own = if std::env::args().nth(1).as_deref() == Some("host") { [100.0, 200.0, 30.0] } else { [104.0, 203.0, 30.0] };
+                let own = OWN.lock().unwrap().unwrap_or(if std::env::args().nth(1).as_deref() == Some("host") { [100.0, 200.0, 30.0] } else { [104.0, 203.0, 30.0] });
                 let p = if a[0] == 1 { own } else { PLACES.lock().unwrap().get(&a[0]).copied().unwrap_or(own) };
                 [r[0], r[1]] = bits(p);
             }
             Some("SET_ENTITY_COORDS_NO_OFFSET") => {
                 PLACES.lock().unwrap().insert(a[0], [f32::from_bits(a[2] as u32), f32::from_bits((a[2] >> 32) as u32), f32::from_bits(a[3] as u32)]);
             }
-            Some("DOES_ENTITY_EXIST") => r[0] = (a[0] != 0).into(),
+            Some("DOES_ENTITY_EXIST") => r[0] = (a[0] != 0 && !DELETED.lock().unwrap().contains(&a[0])).into(),
             Some("GET_ENTITY_MODEL") => r[0] = 0x1234_5678_9ABC,
             Some("GET_ENTITY_HEALTH" | "GET_ENTITY_MAX_HEALTH") => r[0] = 200,
             Some("GET_CLOCK_HOURS") => r[0] = 12,
@@ -173,6 +209,27 @@ mod linux {
             None => {}
         }
         r
+    }
+
+    fn walk() {
+        let now = Instant::now();
+        let dt = WALKED.lock().unwrap().replace(now).map_or(0.0, |w| now.duration_since(w).as_secs_f32());
+        let deleted = DELETED.lock().unwrap().clone();
+        let mut goals = GOALS.lock().unwrap();
+        goals.retain(|who, _| !deleted.contains(who));
+        let mut places = PLACES.lock().unwrap();
+        for (who, to) in goals.iter() {
+            if let Some(p) = places.get_mut(who) {
+                let d = [to[0] - p[0], to[1] - p[1], to[2] - p[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let (blend, rate) = PACE.lock().unwrap().get(who).copied().unwrap_or((1.0, 1.0));
+                let speed = if blend <= 1.0 { 1.5 * blend.max(0.0) } else if blend <= 2.0 { 1.5 + (blend - 1.0) * 3.5 } else { 5.0 + (blend.min(3.0) - 2.0) * 2.5 };
+                let step = (speed * rate.clamp(0.5, 1.5) * dt).min(len);
+                if len > 1e-3 {
+                    (0..3).for_each(|i| p[i] += d[i] / len * step);
+                }
+            }
+        }
     }
 
     fn checked(from: usize, to: &mut [u8]) -> bool {
@@ -399,6 +456,7 @@ mod linux {
             }
         }
         fn frame(&self) {
+            walk();
             let f = FRAME.fetch_add(1, SeqCst) + 1;
             let observer = *OBSERVER.lock().unwrap();
             unsafe {
@@ -605,10 +663,98 @@ mod linux {
         assert!(icons <= 2, "the friend is on the map {icons} times");
         let other = room.join(if who == "host" { "friend.done" } else { "host.done" });
         game.until("the other is done too", 60, || other.exists());
+        // Piece 11, scenario 6: the friend leaves with the phone out on their character here.
+        if std::env::var_os("TESTER_PHONE_LEAVE").is_some() {
+            let sees = room.join("host.sees-phone");
+            if who == "friend" {
+                PHONE.store(9, SeqCst);
+                game.until("the host shows this player's phone", 30, || sees.exists());
+                unsafe { game.0.shutdown.unwrap()(0) };
+                println!("TESTER friend: left with the phone out");
+                return;
+            }
+            let theirs = || PHONES.lock().unwrap().get(&made).copied();
+            game.until("the friend has their phone out again", 20, || theirs() == Some(9));
+            fs::write(&sees, "").unwrap();
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_secs(60) && !DELETED.lock().unwrap().contains(&made) {
+                game.frame();
+            }
+            game.frames(300);
+            let (deleted, destroyed, left) = (DELETED.lock().unwrap().contains(&made), DESTROYED.lock().unwrap().contains(&made), theirs());
+            println!("TESTER host: after the friend left: their character deleted {deleted} after {:.1} s, the phone taken away first {destroyed}, the game still has a phone for it {left:?}", began.elapsed().as_secs_f32());
+            println!("TESTER host: shown {:?}", DRAWN.lock().unwrap().iter().filter(|d| d.contains("left")).collect::<Vec<_>>());
+            unsafe { game.0.shutdown.unwrap()(0) };
+            assert!(deleted, "the friend's character stays after they left");
+            assert!(left.is_none(), "a phone is left behind for a character that was deleted");
+            println!("TESTER host: all good");
+            return;
+        }
+        if let Some(secs) = std::env::var("TESTER_LONG_SECS").ok().and_then(|s| s.parse::<u64>().ok()) {
+            long(&game, who, room, made, secs);
+        }
         game.frames(60);
         println!("TESTER {who}: {} of the game's functions used, {} people made", CALLS.lock().unwrap().len(), MADE.lock().unwrap().len());
         unsafe { game.0.shutdown.unwrap()(0) };
         println!("TESTER {who}: all good");
+    }
+
+    /// Piece 14, a long evening: both move about for `secs`, take the phone out now and then and chat, and what the
+    /// pretend game holds is written to `<who>.status` every 30 s.
+    fn long(game: &Loaded, who: &str, room: &Path, made: u64, secs: u64) {
+        let began = Instant::now();
+        let start = if who == "host" { [100.0f32, 200.0] } else { [104.0, 203.0] };
+        // Walk, run, then go fast on a wide loop, five minutes each, again and again.
+        let (mut angle, mut last) = (0.0f32, Instant::now());
+        let mut next_status = Duration::ZERO;
+        let mut next_phone = Duration::from_secs(45);
+        let mut next_chat = Duration::from_secs(150);
+        let mut phone_out = false;
+        let status = room.join(format!("{who}.status"));
+        let mut chats = 0u32;
+        LOG.lock().unwrap().clear();
+        while began.elapsed() < Duration::from_secs(secs) {
+            let t = began.elapsed();
+            let dt = last.elapsed().as_secs_f32();
+            last = Instant::now();
+            let (speed, radius) = match (t.as_secs() / 300) % 3 { 0 => (1.5f32, 30.0f32), 1 => (5.0, 40.0), _ => (7.5, 120.0) };
+            angle += speed * dt / radius;
+            let sign = if who == "host" { 1.0 } else { -1.0 };
+            *OWN.lock().unwrap() = Some([start[0] + radius * (sign * angle).cos() - radius, start[1] + radius * (sign * angle).sin(), 30.0]);
+            game.frame();
+            if t >= next_phone {
+                phone_out = !phone_out;
+                PHONE.store(if phone_out { 9 } else { -1 }, SeqCst);
+                next_phone = t + Duration::from_secs(if phone_out { 20 } else { 100 });
+            }
+            if t >= next_chat {
+                game.key(0x0D);
+                "HI".bytes().for_each(|b| { game.key(b); });
+                game.key(0x0D);
+                chats += 1;
+                next_chat = t + Duration::from_secs(180);
+            }
+            if t >= next_status {
+                next_status = t + Duration::from_secs(30);
+                let (calls, kinds) = { let c = CALLS.lock().unwrap(); (c.values().sum::<u64>(), c.len()) };
+                let newest = MADE.lock().unwrap().last().copied().unwrap_or(made);
+                let (places, other_at) = { let p = PLACES.lock().unwrap(); (p.len(), p.get(&newest).copied()) };
+                let line = format!(
+                    "{:.0} s frames {} made {} deleted {} destroyed {} icons {} places {} phones {} calls {} kinds {} log_lines {} log_bytes {} chats {} drawn {} other_at {:?}\n",
+                    t.as_secs_f32(), FRAME.load(SeqCst), MADE.lock().unwrap().len(), DELETED.lock().unwrap().len(), DESTROYED.lock().unwrap().len(), ICONS.lock().unwrap().len(),
+                    places, PHONES.lock().unwrap().len(), calls, kinds, LOG.lock().unwrap().len(),
+                    LOG_BYTES.load(SeqCst), chats, DRAWN.lock().unwrap().len(), other_at,
+                ) + &format!("    goals {:?} own {:?}\n", GOALS.lock().unwrap(), OWN.lock().unwrap());
+                use std::io::Write;
+                let _ = fs::OpenOptions::new().create(true).append(true).open(&status).and_then(|mut f| f.write_all(line.as_bytes()));
+                // The lines were printed already; only whether the mod stopped itself is kept.
+                LOG.lock().unwrap().clear();
+                assert!(!LOGGED_ERROR.load(SeqCst) && !shown("stopped because of an error"), "the mod stopped itself");
+            }
+        }
+        PHONE.store(-1, SeqCst);
+        *OWN.lock().unwrap() = None;
+        println!("TESTER {who}: the long evening is over after {:.0} s", began.elapsed().as_secs_f32());
     }
 
     pub fn main() {
@@ -620,18 +766,28 @@ mod linux {
             return play(who, Path::new(own), Path::new(room));
         }
         let own = fs::canonicalize(PathBuf::from(&args[1])).unwrap();
-        let room = std::env::temp_dir().join(format!("duomp-try-{}", std::process::id()));
+        let room = std::env::var_os("TESTER_ROOM").map_or_else(|| std::env::temp_dir().join(format!("duomp-try-{}", std::process::id())), PathBuf::from);
         fs::create_dir_all(&room).unwrap();
         save(&room, "host", HOSTS);
         save(&room, "friend", b"the friend's story");
         let start = |who: &str| {
             let home = room.join(format!("{}-home", if who == "host" { "host" } else { "friend" }));
-            Command::new("/proc/self/exe").arg(who).arg(&own).arg(&room).env("XDG_DATA_HOME", &home).env("XDG_CONFIG_HOME", &home).spawn().unwrap()
+            let mut c = Command::new("/proc/self/exe");
+            c.arg(who).arg(&own).arg(&room).env("XDG_DATA_HOME", &home).env("XDG_CONFIG_HOME", &home);
+            if std::env::var_os("TESTER_ROOM").is_some() {
+                c.stdout(fs::File::create(room.join(format!("{who}.out"))).unwrap());
+                c.stderr(fs::File::create(room.join(format!("{who}.err"))).unwrap());
+                // The friend goes through the relay, if there is one; the host is found on its own port.
+                if who == "host" { c.env_remove("DUOMP_JOIN_PORT"); }
+            }
+            c.spawn().unwrap()
         };
         let mut both = ["host", "friend"].map(start);
         let good = both.iter_mut().map(|p| p.wait().unwrap().success()).fold(true, |a, b| a && b);
         let good = good && start("again").wait().unwrap().success();
-        let _ = fs::remove_dir_all(&room);
+        if std::env::var_os("TESTER_ROOM").is_none() {
+            let _ = fs::remove_dir_all(&room);
+        }
         println!("TESTER both: {}", if good { "all good" } else { "FAILED" });
         std::process::exit((!good).into());
     }
