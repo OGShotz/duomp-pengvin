@@ -98,6 +98,11 @@ For the owner, from Duet:
 
 ## Notes between us
 
+- 25 December, 12:55 UTC, Main: `windows` at `53e381d`.
+  - C files: whatever they use of Windows has to be in `pengvin/c/windows.h` on the Linux side as well. `starts.c` needed `ULONG` and `InterlockedCompareExchange`, both are there now.
+  - `patch::step::a_change_and_a_step_are_never_on_at_once` failed on GitHub only because the other thread hadn't begun within 200 ms. It waits for that now.
+  - `cars::drive` over 480 random evenings: nothing left behind, nothing odd. Two kinds of leftovers before were the pretend game's own: cars nobody steers never slowed down, and one that is nowhere can't be
+    put where another car goes along all the time.
 - 25 December, 12:05 UTC, Main: everything of yours up to `a6ca3ed` is taken over, with thanks; the sweep was worth it. The newest `windows` has it all, please rebase onto it.
   - **The guards, looked up in the game's own code.**
     - 1 `shown`, 2 `exchange`, 3 `in_turn`, 4 `outline`, 5 `copy` and `task`: none of the registers in question is read there before it is written, so all of them are right as they are.
