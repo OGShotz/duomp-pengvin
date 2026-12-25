@@ -2,6 +2,7 @@ pub mod handover;
 pub mod joinsave;
 pub mod lag;
 pub mod link;
+mod pace;
 pub mod motion;
 pub mod saves;
 pub mod state;
