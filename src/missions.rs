@@ -2,7 +2,7 @@ use crate::world;
 
 /// The story runs in this script all the time, and starts each mission as a script of its own (FasterMP,
 /// larp-freemode).
-const STORY: u32 = 0x5B5E_EFFE;
+pub(crate) const STORY: u32 = 0x5B5E_EFFE;
 const LAUNCHER: u32 = 0x96AC_78CC;
 /// The missions' scripts by the game's numbers for their names, which TalonEye's gta6coop (GPL-3.0-or-later,
 /// script_names.rs) found in the game's files. Others, such as for shops and what happens in the street, run

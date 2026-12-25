@@ -4211,6 +4211,222 @@ mod tests {
         assert_eq!(l.look(13_500.0, car, x(-370.0), x(430.0), 30.0, false), Moved::Own);
     }
 
+    /// Piece 11: the friend's game takes them and their vehicle 900 m further on in one frame, with the player beside
+    /// them here. Played through `friend_ride` in the pretend game: what the player's own game does with them.
+    const Z11: f32 = 30.0;
+    struct Ride11 {
+        a: App,
+        me: Entity,
+        now: f64,
+        dir: PathBuf,
+        lines: Arc<Mutex<Vec<String>>>,
+    }
+    impl Ride11 {
+        fn new(name: &str) -> Ride11 {
+            let dir = std::env::temp_dir().join(format!("duomp-piece11-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let mut a = App::new(dir.clone());
+            let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+            let kept = lines.clone();
+            a.log = Arc::new(move |l: &str| kept.lock().unwrap().push(l.to_owned()));
+            a.stage = PEOPLE;
+            let me = crate::game::pretend::with(|w| { w.humans = true; w.me });
+            crate::game::pretend::with(|w| { w.scripts = vec![crate::missions::STORY]; w.all.get_mut(&me).unwrap().pos = [0.0, 0.0, Z11] });
+            // The app's own clock goes with the pretend game's.
+            let now = crate::game::pretend::time().unwrap().1;
+            a.start = Instant::now().checked_sub(std::time::Duration::from_secs_f64(now / 1000.0)).expect("a clock that far back");
+            Ride11 { a, me, now: crate::game::pretend::time().unwrap().1, dir, lines }
+        }
+        /// One frame: the friend is at `x`, in their car, in `seat`. What the player sits in afterwards.
+        fn frame(&mut self, x: f32, speed: f32, seat: i32, rides: bool) -> Option<(Entity, i32)> {
+            self.frame_in(x, speed, seat, rides, false)
+        }
+        /// `yours`: they sit in the player's own vehicle.
+        fn frame_in(&mut self, x: f32, speed: f32, seat: i32, rides: bool, yours: bool) -> Option<(Entity, i32)> {
+            crate::game::pretend::step(16.0);
+            self.now += 16.0;
+            self.a.start = Instant::now().checked_sub(std::time::Duration::from_secs_f64(self.now / 1000.0)).unwrap();
+            let ride = Ride { model: 5, pos: [x, 0.0, Z11], rot: [0.0; 3], vel: [speed, 0.0, 0.0], seat: seat as i8, yours, id: 0 };
+            let f = State { time: self.now as u32, pos: [x, 0.0, Z11], vel: [speed, 0.0, 0.0], flags: if rides { state::IN_VEHICLE } else { 0 }, ride: rides.then_some(ride), ..State::default() };
+            let mine = game::ride(self.me);
+            self.a.pause.look(self.now, Some(game::position(self.me)), false);
+            self.a.hear(State { name: "friend".into(), ..f.clone() });
+            let seat = self.a.friend_ride(self.now, self.me, mine, &f);
+            self.a.keep_seat(seat, mine);
+            self.a.travel(self.now, Some(self.me));
+            self.a.guard_seats(self.now, self.me, game::ride(self.me), true);
+            self.a.follow_in(self.now, self.me, game::ride(self.me));
+            self.a.board(self.now, self.me, game::position(self.me), game::ride(self.me));
+            game::held_calls();
+            self.a.last_car = game::ride(self.me).map(|m| m.0).or(self.a.last_car);
+            game::ride(self.me)
+        }
+    }
+    impl Drop for Ride11 {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn piece11_a_rider_whose_friend_is_moved_far_gets_out_goes_there_and_the_copy_never_takes_them_across_the_map() {
+        use crate::game::pretend;
+        let _game = pretend::start();
+        let mut t = Ride11::new("rider");
+        // The copy of their car is made, and the player sits beside them in it.
+        let mut x = 0.0f32;
+        for _ in 0..200 {
+            t.frame(x, 0.0, DRIVER, true);
+        }
+        let copy = t.a.friend_car.entity().expect("a copy of their car");
+        let me = t.me;
+        pretend::with(|w| w.all.get_mut(&copy).unwrap().seats[1] = me);
+        for _ in 0..60 {
+            x += 12.0 * 0.016;
+            assert_eq!(t.frame(x, 12.0, DRIVER, true), Some((copy, 0)));
+        }
+        let at = |e: Entity| pretend::with(|w| w.all[&e].pos);
+        let before = at(copy);
+        // Their game puts them 900 m further on within one frame.
+        x += 900.0;
+        let moved = t.now;
+        let mut out_at = None;
+        let mut trace = Vec::new();
+        for i in 0..(6000 / 16) {
+            let sits = t.frame(x, 0.0, DRIVER, true);
+            if i < 400 && (i < 45 || i % 40 == 0) { trace.push(format!("{:.0} ms: copy at {:.1}, me at {:.1}, sits {sits:?}, out {}, trip {}, off {} with {:?} own {:?} barred {} race {} boarding {} pause {} follow {:?} seat {:?} here {} car {:?}", t.now - moved, at(copy)[0], at(me)[0], t.a.leap.out.is_some(), t.a.trip.is_some(), game::teleport_off(), t.a.leap.with, t.a.leap.own, t.a.leap.barred, t.a.race.placing(), t.a.boarding.is_some(), t.a.pause.on(t.now), t.a.follow_in, t.a.their_seat, t.a.friend_here(), t.a.friend_car.entity())); }
+            if sits.is_some_and(|s| s.0 == copy) {
+                assert!(distance(at(copy), before) < 30.0, "the copy went {} m with the player in it\n{}", distance(at(copy), before), trace.join("\n"));
+            } else if out_at.is_none() {
+                out_at = Some(t.now - moved);
+            }
+        }
+        let out_at = out_at.expect("the player got out");
+        let here = at(me);
+        let now_in = game::ride(me);
+        let theirs = t.a.friend_car.entity();
+        println!("piece11: out after {out_at:.0} ms, the player is {:.0} m from the friend 6 s later, trip {}, leap out {}, sits in {now_in:?}, their car here {theirs:?} at {:?}", distance(here, [x, 0.0, Z11]), t.a.trip.is_some(), t.a.leap.out.is_some(), theirs.map(at));
+        println!("{}", trace.join("\n"));
+        println!("log: {:#?}", t.lines.lock().unwrap());
+        assert!(out_at < 3000.0, "out after {out_at} ms");
+        assert!(distance(here, [x, 0.0, Z11]) < 30.0, "the player stayed {} m behind", distance(here, [x, 0.0, Z11]));
+        assert!(t.a.leap.out.is_none());
+        assert!(now_in.is_some_and(|m| Some(m.0) == theirs && m.0 != copy), "in their car again");
+    }
+
+    /// Scenario 2, this player's side: they sit beside the friend, who drives, and this game takes them and the copy
+    /// 900 m further on. They stay where their game put them; the copy isn't driven back to the friend.
+    #[test]
+    fn piece11_whom_this_game_moves_with_the_copy_stays_there_and_the_copy_is_not_brought_back() {
+        use crate::game::pretend;
+        let _game = pretend::start();
+        let mut t = Ride11::new("moved");
+        let mut x = 0.0f32;
+        for _ in 0..200 {
+            t.frame(x, 0.0, DRIVER, true);
+        }
+        let copy = t.a.friend_car.entity().expect("a copy of their car");
+        let me = t.me;
+        pretend::with(|w| w.all.get_mut(&copy).unwrap().seats[1] = me);
+        for _ in 0..60 {
+            x += 12.0 * 0.016;
+            assert_eq!(t.frame(x, 12.0, DRIVER, true), Some((copy, 0)));
+        }
+        // A mission puts the player and the car they sit in 900 m further on.
+        let to = [x + 900.0, 0.0, Z11];
+        pretend::with(|w| { for e in [copy, me] { let t = w.all.get_mut(&e).unwrap(); (t.pos, t.vel) = (to, [0.0; 3]) } });
+        let at = |e: Entity| pretend::with(|w| w.all[&e].pos);
+        // The friend drives on for 5 s, then comes after them.
+        for i in 0..(8000 / 16) {
+            if i < 5000 / 16 { x += 12.0 * 0.016 } else if i == 5000 / 16 { x = to[0] - 4.0 }
+            let sits = t.frame(x, if i < 5000 / 16 { 12.0 } else { 0.0 }, DRIVER, true);
+            assert_eq!(sits, Some((copy, 0)), "{} ms: still in the copy", i * 16);
+            assert!(distance(at(copy), to) < 20.0 || i > 5000 / 16, "{} ms: the copy was taken {} m back with the player in it", i * 16, distance(at(copy), to));
+        }
+        println!("log: {:#?}", t.lines.lock().unwrap());
+        assert!(t.lines.lock().unwrap().iter().any(|l| l.contains("this game moved the player")));
+        assert!(t.a.leap.out.is_none() && t.a.trip.is_none());
+    }
+
+    /// Scenario 2, the other side: this player drives their own car with the friend beside, and the friend's game
+    /// takes them 900 m further on. The player gets out, their car goes there empty, the player goes after and gets in.
+    #[test]
+    fn piece11_a_driver_whose_passenger_is_moved_far_goes_after_them_and_takes_the_own_car_along() {
+        use crate::game::pretend::{self, Thing};
+        let _game = pretend::start();
+        let mut t = Ride11::new("driver");
+        let me = t.me;
+        let mut seats = [Entity::default(); 16];
+        seats[0] = me;
+        let car = pretend::add(Thing { pos: [0.0, 0.0, Z11], car: true, model: 5, seats, ..Thing::default() });
+        // As `play` has it before anything else: the car the player sits in.
+        t.a.last_car = Some(car);
+        let at = |e: Entity| pretend::with(|w| w.all[&e].pos);
+        // They drive along, the friend's place as heard a little behind.
+        pretend::with(|w| w.all.get_mut(&car).unwrap().vel = [12.0, 0.0, 0.0]);
+        for _ in 0..200 {
+            let x = at(car)[0] - 1.0;
+            assert_eq!(t.frame_in(x, 12.0, 0, true, true), Some((car, DRIVER)));
+        }
+        println!("before: friend car {:?}, own car {car:?}, mine {:?}", t.a.friend_car.entity(), game::ride(me));
+        let x = at(car)[0] + 900.0;
+        let (moved, before) = (t.now, at(car));
+        let mut out_at = None;
+        for i in 0..(8000 / 16) {
+            let sits = t.frame_in(x, 0.0, 0, true, true);
+            if i < 6 || i % 60 == 0 { println!("{} ms: car at {:.0}, me at {:.0}, sits {sits:?}, out {:?}, meant {:?}, has_mine {:?}, fetch {:?}, trip {} seat {:?} follow {:?} their {:?}", i * 16, at(car)[0], at(me)[0], t.a.leap.out.map(|o| o.own), t.a.track.latest().and_then(|f| f.ride.clone()).map(|r| t.a.meant(&r)), t.a.has_mine, t.a.leap.fetch, t.a.trip.is_some(), t.a.their_seat, t.a.follow_in, t.a.their_car()); }
+            if sits.is_some_and(|s| s.0 == car) && out_at.is_none() {
+                assert!(distance(at(car), before) < 30.0, "the car went {} m with the player in it", distance(at(car), before));
+            } else if out_at.is_none() {
+                out_at = Some(t.now - moved);
+            }
+        }
+        let out_at = out_at.expect("the player got out");
+        println!("piece11: out after {out_at:.0} ms; 8 s later the player is {:.0} m from the friend, the car {:.0} m, sits in {:?}", distance(at(me), [x, 0.0, Z11]), distance(at(car), [x, 0.0, Z11]), game::ride(me));
+        println!("log: {:#?}", t.lines.lock().unwrap());
+        assert!(out_at < 3000.0);
+        assert!(distance(at(me), [x, 0.0, Z11]) < 30.0 && distance(at(car), [x, 0.0, Z11]) < 30.0);
+        assert_eq!(game::ride(me), Some((car, DRIVER)), "at the wheel of the own car again");
+        assert!(t.a.leap.out.is_none());
+    }
+
+    /// Scenario 3: the friend gets out right after their game moved them. The player still goes there, nothing stays
+    /// open, and they don't climb back into the copy that stayed behind.
+    #[test]
+    fn piece11_a_friend_who_gets_out_right_after_being_moved_is_still_gone_after_and_nothing_stays_open() {
+        use crate::game::pretend;
+        for rides_on in [1u32, 3, 20] {
+            let _game = pretend::start();
+            let mut t = Ride11::new("gets-out");
+            let mut x = 0.0f32;
+            for _ in 0..200 {
+                t.frame(x, 0.0, DRIVER, true);
+            }
+            let copy = t.a.friend_car.entity().expect("a copy of their car");
+            let me = t.me;
+            pretend::with(|w| w.all.get_mut(&copy).unwrap().seats[1] = me);
+            for _ in 0..60 {
+                x += 12.0 * 0.016;
+                t.frame(x, 12.0, DRIVER, true);
+            }
+            x += 900.0;
+            let at = |e: Entity| pretend::with(|w| w.all[&e].pos);
+            let before = at(copy);
+            for i in 0..(8000 / 16) {
+                let sits = t.frame(x, 0.0, DRIVER, i < rides_on);
+                if sits.is_some_and(|s| s.0 == copy) {
+                    assert!(distance(at(copy), before) < 30.0, "{rides_on}: the copy went {} m with the player in it", distance(at(copy), before));
+                }
+            }
+            println!("piece11 {rides_on}: the player is {:.0} m from the friend, sits in {:?}, out {} trip {} boarding {} follow {:?}", distance(at(me), [x, 0.0, Z11]), game::ride(me), t.a.leap.out.is_some(), t.a.trip.is_some(), t.a.boarding.is_some(), t.a.follow_in);
+            println!("log: {:#?}", t.lines.lock().unwrap());
+            assert!(distance(at(me), [x, 0.0, Z11]) < 30.0, "{rides_on}: the player stayed behind");
+            assert!(game::ride(me).is_none_or(|m| m.0 != copy), "{rides_on}: back in the copy that stayed behind");
+            assert!(t.a.leap.out.is_none() && t.a.trip.is_none() && t.a.boarding.is_none(), "{rides_on}: something stays open");
+        }
+    }
+
     #[test]
     fn a_moving_car_is_met_ahead_and_a_parked_one_beside() {
         assert_eq!(meeting([10.0, 0.0, 5.0], [0.0; 3], 9.0), ([12.5, 0.0, 5.6], 8.0, 800.0));
