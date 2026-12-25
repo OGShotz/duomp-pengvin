@@ -3,6 +3,10 @@
 //! already, there is none, and the sweep read at 8 and ended the game: it did as the player was taken to a friend
 //! (title+1C4C0E, 24 December 2026). Who left that pointer isn't known. Such a thing is passed over now, as one that
 //! is marked already is. There are seven ways of going through a thing, by what is in it, in each of two sweeps.
+//! A kind of 0x10000, and a thing that was no address at all, still ended the game, once inside the guard itself as it
+//! read the kind. So a thing is passed over unless both it and its kind lie where the system gives memory to a program:
+//! from 0x20000 (nothing is ever there below; that 0x10000 was empty, its read failed) up to 0x7FFF_FFFE_FFFF on
+//! Windows x64. That takes four compares that are never taken for a good thing, no call: the sweep looks at every thing.
 use super::{Code, Site, jump};
 
 const FIRST: usize = 134;
@@ -44,25 +48,56 @@ const MARKED: [Place; 7] = [
     Place { at: 0x1C_9F86, holds: R13, is: &[0x48, 0x89, 0x54, 0xC5, 0x30, 0x49, 0x8B, 0x45, 0, 0x48, 0x8B, 0x78, 8, 0x89, 0xF8], next: 0x1C_A051, next_is: &[0x49, 0x8D, 0x44, 0x24, 1, 0x4D, 0x39, 0xFC] },
 ];
 
-/// cmp qword [thing], 0; je: a thing without a kind.
-fn none(c: &mut Code, holds: u8) -> usize {
-    c.put(match holds {
-        R12 => &[0x49, 0x83, 0x3C, 0x24, 0],
-        R13 => &[0x49, 0x83, 0x7D, 0, 0],
-        R14 => &[0x49, 0x83, 0x3E, 0],
-        _ => &[0x49, 0x83, 0x3F, 0],
-    });
-    c.hop(0x74)
+/// Below this nothing is ever given to a program: a thing or a kind there is no address.
+const LOW: u32 = 0x1_FFFF;
+/// The highest address a program on Windows x64 can have.
+const TOP: u64 = 0x7FFF_FFFE_FFFF;
+
+/// ModRM (and SIB) for [thing + at], with `reg` in the middle field.
+fn on(reg: u8, holds: u8, at: u8) -> Vec<u8> {
+    let r = holds & 7;
+    let mut b = vec![0x40 | reg << 3 | r];
+    if r == 4 {
+        b.push(0x24);
+    }
+    b.push(at);
+    b
 }
-fn over(c: &mut Code, none: usize, data: usize, n: usize, next: usize) {
-    c.land(none);
+
+/// The jumps taken for a thing to pass over, and where the address of TOP goes.
+struct Broken {
+    hops: Vec<usize>,
+    top: usize,
+}
+
+/// A thing is passed over when it, or its kind, is no address: below LOW, above TOP, or a kind of 0.
+/// Nothing is written, so a thing that is passed over leaves every register as it was.
+fn broken(c: &mut Code, holds: u8) -> Broken {
+    let (r, low) = (holds & 7, LOW.to_le_bytes());
+    let mut hops = Vec::new();
+    c.put(&[0x49, 0x81, 0xF8 | r]).put(&low); // cmp thing, LOW
+    hops.push(c.hop(0x76)); // jbe
+    c.put(&[0x4C, 0x3B, 0x05 | r << 3, 0, 0, 0, 0]); // cmp thing, [rip + TOP]
+    let top = c.0.len() - 4;
+    hops.push(c.hop(0x77)); // ja
+    c.put(&[0x49, 0x81]).put(&on(7, holds, 0)).put(&low); // cmp qword [thing], LOW
+    hops.push(c.hop(0x76)); // jbe
+    c.put(&[0x41, 0xF7]).put(&on(0, holds, 4)).put(&0xFFFF_8000_u32.to_le_bytes()); // test dword [thing+4], ...: kind above 2^47
+    hops.push(c.hop(0x75)); // jne
+    Broken { hops, top }
+}
+fn over(c: &mut Code, b: Broken, data: usize, n: usize, next: usize) {
+    b.hops.iter().for_each(|h| c.land(*h));
     c.count(data, n);
     c.put(&jump(next));
+    let far = (c.0.len() - (b.top + 4)) as u32;
+    c.0[b.top..b.top + 4].copy_from_slice(&far.to_le_bytes());
+    c.put(&TOP.to_le_bytes());
 }
 
 fn looked(data: usize, n: usize, p: &Place, back: usize, moved: usize, next: usize) -> Vec<u8> {
     let mut c = Code(Vec::new());
-    let gone = none(&mut c, p.holds);
+    let gone = broken(&mut c, p.holds);
     let (load, mov) = (p.is.len() - 11, p.is.len() - 3);
     c.put(&p.is[..load + 2]); // mov rax, [thing]; test al, 1
     let stays = c.hop(0x74);
@@ -74,7 +109,7 @@ fn looked(data: usize, n: usize, p: &Place, back: usize, moved: usize, next: usi
 }
 fn marked(data: usize, n: usize, p: &Place, back: usize, next: usize) -> Vec<u8> {
     let mut c = Code(Vec::new());
-    let gone = none(&mut c, p.holds);
+    let gone = broken(&mut c, p.holds);
     c.put(p.is).put(&jump(back));
     over(&mut c, gone, data, n, next);
     c.0
@@ -135,6 +170,35 @@ mod tests {
             let ours = rig.run(code.0, &regs(&good));
             assert_eq!((ours[WAY], mark(), ours[RAX], ours[7], counted(code.1, n)), (1, 0xABC, 0x55, 0x55, 1), "{i}");
             alike(&ours, &rig.run(rig.games(p.is), &regs(&good)), &[FLAGS]);
+        }
+    }
+
+    #[test]
+    fn a_thing_or_kind_that_is_no_address_is_passed_over_without_reading_it() {
+        let rig = Rig::new();
+        // None of these may be read: each would end the test as it ended the game.
+        let nowhere = [0, 0x10, 0x1_0000, 0x1_FFFF, TOP + 1, 0x8000_0000_0000, 0xFFFF_8000_0000_1000, 0xDEAD_BEEF_DEAD_BEEF];
+        let kinds = [0, 0x10, 0x1_0000, 0x1_FFFF, 0x8000_0000_0000, 0x1234_5678_9ABC_DEF0, u64::MAX];
+        let all = LOOKED.iter().map(|p| (p, true)).chain(MARKED.iter().map(|p| (p, false)));
+        for (i, (p, first)) in all.enumerate() {
+            let code = made(|d| if first { looked(d, FIRST + i, p, rig.way(1), rig.way(2), rig.way(3)) } else { marked(d, FIRST + i, p, rig.way(1), rig.way(3)) });
+            let holds = usize::from(p.holds);
+            let things: Vec<Vec<u64>> = kinds.iter().map(|k| thing(&[(0, *k)])).collect();
+            let all = nowhere.iter().copied().chain(things.iter().map(|t| at(t)));
+            for (n, w) in all.enumerate() {
+                let (ours, plain) = (rig.run(code.0, &[(holds, w)]), rig.run(rig.way(3), &[(holds, w)]));
+                alike(&ours, &plain, &[FLAGS]);
+                assert_eq!((ours[WAY], ours[RSP], counted(code.1, FIRST + i)), (3, plain[RSP], n as u32 + 1), "{i} {w:#x}");
+            }
+        }
+        // The lowest and highest kinds that are kept still go on: the first sweep doesn't read through them here.
+        for (i, p) in LOOKED.iter().enumerate() {
+            let code = made(|d| looked(d, FIRST + i, p, rig.way(1), rig.way(2), rig.way(3)));
+            for (k, way) in [(0x2_0000, 1), (0x2_0001, 2), (0x7FFF_FFFF_FFF0, 1)] {
+                let t = thing(&[(0, k)]);
+                let ours = rig.run(code.0, &[(usize::from(p.holds), at(&t))]);
+                assert_eq!((ours[WAY], ours[RAX], counted(code.1, FIRST + i)), (way, k, 0), "{i} {k:#x}");
+            }
         }
     }
 
