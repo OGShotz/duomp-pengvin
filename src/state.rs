@@ -154,7 +154,9 @@ impl Message {
 
 impl State {
     fn encode(&self) -> Vec<u8> {
-        let mut b = vec![1];
+        // Sent each frame: room for all of it at once (at most about 120 bytes), not grown on the way.
+        let mut b = Vec::with_capacity(128);
+        b.push(1);
         b.extend(self.time.to_le_bytes());
         b.push(self.flags);
         floats(&mut b, &self.pos);
@@ -172,7 +174,7 @@ impl State {
             b.extend([c.seat as u8, c.yours.into()]);
             b.extend(c.id.to_le_bytes());
         }
-        b.extend(clean_name(&self.name).bytes());
+        put_name(&mut b, &self.name);
         b
     }
 
@@ -238,6 +240,16 @@ impl Traffic {
     }
 }
 
+/// What `clean_name` gives, written straight in: no String of its own each frame.
+fn put_name(b: &mut Vec<u8>, name: &str) {
+    let start = b.len();
+    // Only ASCII is kept, so each char is one byte.
+    b.extend(name.trim().chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(20).map(|c| c as u8));
+    if b.len() == start {
+        b.extend(b"Player");
+    }
+}
+
 pub fn clean_name(name: &str) -> String {
     let name: String = name.trim().chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(20).collect();
     if name.is_empty() { "Player".into() } else { name }
@@ -288,6 +300,17 @@ pub(crate) fn shaken(valid: &[Vec<u8>], mut each: impl FnMut(&[u8])) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_written_straight_in_is_the_same_as_its_clean_name() {
+        let names = ["", "   ", "Jo", "  Jo  ", "\u{e9}\u{e9}\u{e9}", "a \u{e9}", "A name that is much longer than twenty letters",
+            "tab\there", "\u{3000}wide space\u{3000}", "Zo\u{eb} K", "!@#$%^&*()_+-=[]{}|;:,.<>?"];
+        for n in names {
+            let mut b = Vec::new();
+            put_name(&mut b, n);
+            assert_eq!(b, clean_name(n).into_bytes(), "{n:?}");
+        }
+    }
 
     fn trip(m: Message) -> Option<Message> {
         Message::decode(&m.encode())
