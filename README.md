@@ -67,6 +67,8 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Talk** | Hold N. Whoever is near you hears it from where you stand, and everyone in your car always does. **Voice chat** under **Experimental** in the menu: hold the key, open, or off. The microphone is only open while you talk and about 20 seconds after. The key and how loud voices are can be changed there too |
 | **Names and health bars** | In the menu: always, only when someone is over 100 m away, or off. It counts on your PC only |
 | **Friends are where you see them** | New: the time messages take between you is made up for, so a friend's car isn't shown a metre or more behind any more. It counts on your PC only. `make_up_ping=0` in `online.ini` turns it off |
+| **Street cars and people closer** | New: the traffic and the people around you are shown closer to where the host has them, also over a long way (200 to 300 ms), and people are no longer made anew when they fall behind |
+| **Fewer cars and people for the host** | New: the host's streets have half of what the game would make, so there is less to share. **Experimental** in the menu changes both, up to 100% |
 | **Experimental** | New: a page in the menu with a switch for everything new, and for all that only `online.ini` could change before |
 | **What friends hold** | New: a friend's phone, bag, food or drink is in their hand here too |
 | **Friends on the map** | New: an icon with their name on the minimap and the map, however far off they are |
