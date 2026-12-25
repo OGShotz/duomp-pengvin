@@ -108,6 +108,10 @@ mod wine;
 use linux::wine;
 #[cfg(any(windows, target_os = "linux"))]
 mod world;
+#[cfg(windows)]
+mod orders;
+#[cfg(windows)]
+mod room;
 #[cfg(any(windows, target_os = "linux"))]
 mod seats;
 #[cfg(any(windows, target_os = "linux"))]

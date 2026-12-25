@@ -2675,14 +2675,16 @@ mod tests {
         }] };
         f.hear(packet(1, 0.0, 10.0), 0.0);
         f.hear(packet(301, 3.0, 10.0), 300.0);
-        assert_eq!(f.cars[&1].due(300.0)[0], 2.5);
-        assert!((f.cars[&1].due(350.0)[0] - 3.15).abs() < 0.001);
-        assert!((f.cars[&1].due(400.0)[0] - 3.8).abs() < 0.001);
-        assert!((f.cars[&1].due(470.0)[0] - 4.7).abs() < 0.001);
-        f.hear(packet(401, 40.0, 10.0), 400.0);
-        assert_eq!(f.cars[&1].due(400.0)[0], 40.0);
-        f.hear(packet(451, 41.0, 0.0), 450.0);
-        assert_eq!(f.cars[&1].due(450.0)[0], 41.0);
+        assert_eq!(f.cars[&1].due(300.0)[0], 3.0, "two police messages missed, and it is where it should be");
+        f.hear(packet(801, 8.0, 10.0), 800.0);
+        assert_eq!(f.cars[&1].due(800.0)[0], 7.0);
+        assert!((f.cars[&1].due(850.0)[0] - 7.8).abs() < 0.001);
+        assert!((f.cars[&1].due(900.0)[0] - 8.6).abs() < 0.001);
+        assert!((f.cars[&1].due(970.0)[0] - 9.7).abs() < 0.001);
+        f.hear(packet(901, 40.0, 10.0), 900.0);
+        assert_eq!(f.cars[&1].due(900.0)[0], 40.0);
+        f.hear(packet(951, 41.0, 0.0), 950.0);
+        assert_eq!(f.cars[&1].due(950.0)[0], 41.0);
     }
 
     #[test]

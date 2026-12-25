@@ -34,9 +34,9 @@ const COMES_MS: f64 = 10_000.0;
 const TAKES_MS: f64 = 1000.0;
 const TRIES: u8 = 3;
 const GOES_MS: f64 = 120_000.0;
-const ID_BOX: u64 = 0x8000_0004;
 
 const MAKE: &str = "VI_CREATE_OBJECT_ASYNC";
+#[cfg(feature = "dev")]
 const FIND: &str = "GET_CLOSEST_OBJECT_OF_TYPE";
 const DELETE: &str = "DELETE_OBJECT";
 const HANG: &str = "ATTACH_ENTITY_TO_ENTITY";
@@ -254,7 +254,7 @@ impl Mine {
 struct Shown {
     is: Thing,
     slot: usize,
-    asked: Option<([f32; 3], f64)>,
+    asked: Option<(game::Creating, f64)>,
     e: Option<Entity>,
     on: Option<Entity>,
     at: f64,
@@ -288,20 +288,16 @@ impl Shown {
                 (None, None) => true,
             };
         }
-        let Some((spot, since)) = self.asked else {
+        let Some((order, since)) = &self.asked else {
             if let (None, Some(b), true, true) = (self.over, body, owns, self.tries < TRIES) {
                 self.make(now, b);
             }
             return self.over.is_none();
         };
-        if owns {
-            let r = call(FIND, &[xy(spot), f(spot[2]), f(2.0), self.is.model, 0, 0, 0]);
-            let e = Entity { lo: r[0], hi: r[1] }.some();
-            self.e = e.filter(|e| game::alive(*e) && game::model(*e) == self.is.model && game::belongs_here(*e) && !game::hangs(*e) && arms::claim(*e));
-            if let Some(e) = self.e {
-                call("SET_ENTITY_COLLISION", &[e.lo, e.hi, 0, 0, 0]);
-                return true;
-            }
+        if owns && let Some(e) = arms::made(order) {
+            (self.e, self.asked) = (Some(e), None);
+            call("SET_ENTITY_COLLISION", &[e.lo, e.hi, 0, 0, 0]);
+            return true;
         }
         if now - since > COMES_MS {
             self.asked = None;
@@ -322,8 +318,7 @@ impl Shown {
         }
         let p = game::position(body);
         let spot = [p[0] + self.slot as f32 * APART, p[1], p[2] + ABOVE];
-        call(MAKE, &[self.is.model, xy(spot), f(spot[2]), 0, 0, 0, 0, 0, 0, 0, ID_BOX]);
-        self.asked = Some((spot, now));
+        self.asked = game::create_object(self.is.model, spot).map(|o| (o, now));
     }
 
     fn hang(&mut self, now: f64, e: Entity, body: Entity) {
@@ -375,7 +370,7 @@ fn has_bone(e: Entity, bone: i16) -> bool {
 }
 
 fn works() -> bool {
-    [MAKE, FIND, DELETE, HANG, LET_GO, BONE_AT, "SET_ENTITY_COLLISION", "GET_ENTITY_ATTACHED_TO"].iter().all(|n| exists(n) && !game::is_broken(n))
+    [MAKE, DELETE, HANG, LET_GO, BONE_AT, "SET_ENTITY_COLLISION", "GET_ENTITY_ATTACHED_TO"].iter().all(|n| exists(n) && !game::is_broken(n))
 }
 
 #[derive(Default)]

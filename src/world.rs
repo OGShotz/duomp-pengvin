@@ -61,7 +61,7 @@ pub fn base() -> Option<usize> {
     *BASE.get_or_init(|| crate::boot::game().filter(|g| g.1 == SIZE as _).map(|g| g.0 as usize))
 }
 
-fn pointer(at: usize) -> Option<usize> {
+pub(crate) fn pointer(at: usize) -> Option<usize> {
     let [lo, hi] = read::<2>(at)?;
     Some((lo as usize) | (hi as usize) << 32).filter(|p| *p != 0)
 }

@@ -362,6 +362,10 @@ unsafe extern "C" fn world_get_all(kind: u32, out: *mut Entity, most: i32) -> i3
 const PERSON: u32 = 0x18247;
 const MAKE_PERSON: u64 = 0x84FA_C91E_D5FE_7B56;
 const MAKE_VEHICLE: u64 = 0xE964_9529_58DE_F7B3;
+/// `VI_CREATE_OBJECT_ASYNC` and `VI_GIVE_ITEM_TO_PED_ASYNC`: as many cells as they read, then what kind of task it is.
+const MAKE_OBJECT: (&str, usize) = ("VI_CREATE_OBJECT_ASYNC", 10);
+const GIVE: (&str, usize) = ("VI_GIVE_ITEM_TO_PED_ASYNC", 9);
+const OBJECT_TASK: u64 = 0x5A67_CA80_1EB4_3EC7;
 const PERSON_TASK: u64 = 0x50C4_00F3_3D4A_0D55;
 const VEHICLE_TASK: u64 = 0xB160_382E_3F59_FF92;
 const PIN: usize = 0x381_A110;
@@ -403,7 +407,12 @@ fn task_kind(program: usize, kind: u64) -> Option<u32> {
 
 fn task_for(wrapper: u32) -> Option<u32> {
     static KNOWN: Mutex<Option<HashMap<(usize, u64), Option<u32>>>> = Mutex::new(None);
-    let kind = if wrapper == PERSON { PERSON_TASK } else { VEHICLE_TASK };
+    let kind = match wrapper {
+        PERSON => PERSON_TASK,
+        game::MAKES_OBJECTS => OBJECT_TASK,
+        // What is given is a thing of the game too, and ends its task the way a vehicle does (VISE, item_give.cpp).
+        _ => VEHICLE_TASK,
+    };
     let program = program()?;
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_default();
@@ -429,10 +438,16 @@ pub fn make(wrapper: u32, with: &[u64; 13]) -> Option<(u64, u64)> {
     if !*SAME.get_or_init(|| is(PIN, &PIN_IS) && is(UNPIN, &UNPIN_IS)) {
         return None;
     }
+    let (what, n) = match wrapper {
+        PERSON => (MAKE_PERSON, 13),
+        game::MAKES_OBJECTS => (game::hash(MAKE_OBJECT.0), MAKE_OBJECT.1),
+        game::GIVES => (game::hash(GIVE.0), GIVE.1),
+        _ => (MAKE_VEHICLE, 13),
+    };
     let mut cells = [0u64; 14];
-    cells[..13].copy_from_slice(with);
-    cells[13] = task_for(wrapper)?.into();
-    let task = ask(if wrapper == PERSON { MAKE_PERSON } else { MAKE_VEHICLE }, &cells)?[0];
+    cells[..n].copy_from_slice(&with[..n]);
+    cells[n] = task_for(wrapper)?.into();
+    let task = ask(what, &cells[..=n])?[0];
     crate::world::bytes(task as usize, 0x40)?;
     let holder = Box::into_raw(Box::new(Holder([0; 8])));
     // SAFETY: the game's own function, its bytes checked, with a holder of ours that stays where it is.

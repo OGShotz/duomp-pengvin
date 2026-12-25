@@ -207,7 +207,11 @@ fn a_car_driven_far_from_its_game_stays_where_it_is_left() {
     go(&mut f, &mut bin, 10_000.0, false, Some(car));
     assert!(f.has(car) && !f.has(other) && !game::alive(other), "the one nobody drove goes with its game");
     game::get_out(me, car);
-    go(&mut f, &mut bin, 15_000.0, false, None);
+    go(&mut f, &mut bin, 3000.0, false, None);
+    assert!(f.has(car), "not while they may still be climbing out");
+    // That goes by the real clock.
+    *IN_USE.lock().unwrap() = None;
+    go(&mut f, &mut bin, 3000.0, false, None);
     assert!(!f.has(car) && game::alive(car) && bin.is_empty());
     assert_eq!(game::position(car)[0], 600.0);
 }
