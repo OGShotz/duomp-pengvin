@@ -4491,6 +4491,68 @@ mod tests {
         }
     }
 
+    /// A street with 150 people and 80 cars around a host and a friend. What the mod asks of the game in each picture is
+    /// counted: none may stand out, and all of it stays little. ODD=1 prints which questions those are.
+    #[test]
+    fn a_host_in_a_busy_street_asks_the_game_little_and_evenly() {
+        use crate::game::pretend::{self, Thing};
+        use std::collections::BTreeMap;
+        let _game = pretend::start();
+        let mut t = Ride11::new("busy");
+        (t.a.hosting, t.a.set.riders, t.a.partner) = (true, true, Some(1));
+        let me = t.me;
+        let n = |i: u32, m: u32| (i * 7919 % m) as f32;
+        let person = |pos: [f32; 3], model: u32, armed: bool| pretend::add(Thing { pos, model: model.into(), hp: 200, most: 200, weapon: if armed { 0x5DD5_E66D } else { 0 }, ..Thing::default() });
+        for i in 0..150u32 {
+            let e = person([n(i, 160) - 80.0, n(i + 31, 170) - 85.0, Z11], 200 + i % 40, i % 10 == 0);
+            pretend::with(|w| w.all.get_mut(&e).unwrap().vel[0] = if i % 3 == 0 { 0.0 } else { 1.3 });
+        }
+        for i in 0..80u32 {
+            let pos = [n(i, 400) - 200.0, n(i + 17, 390) - 195.0, Z11];
+            let mut seats = [Entity::default(); 16];
+            if i % 2 == 0 {
+                seats[0] = person(pos, 300 + i, false);
+            }
+            if i % 4 == 0 {
+                seats[1] = person(pos, 300 + i, true);
+            }
+            pretend::add(Thing { pos, car: true, model: 20 + u64::from(i % 9), seats, vel: [if i % 2 == 0 { 9.0 } else { 0.0 }, 0.0, 0.0], ..Thing::default() });
+        }
+        let seat = |id: Id| Seat { id, ..Default::default() };
+        let status = Status { connected: true, me: HOST_ID, players: vec![seat(HOST_ID), seat(1)], able: [true; crate::link::MOST_PLAYERS], ..Default::default() };
+        let mut frames: Vec<(u32, BTreeMap<&'static str, u32>)> = Vec::new();
+        for i in 0..500 {
+            pretend::step(33.0);
+            game::new_frame();
+            game::FRAME.fetch_add(1, Relaxed);
+            t.now += 33.0;
+            t.a.start = Instant::now().checked_sub(std::time::Duration::from_secs_f64(t.now / 1000.0)).unwrap();
+            t.a.hear(State { time: t.now as u32, pos: [8.0, 0.0, Z11], name: "friend".into(), ..State::default() });
+            t.a.pause.look(t.now, Some(game::position(me)), false);
+            let was = pretend::with(|w| w.calls.clone());
+            t.a.play(me, &status);
+            if i >= 200 {
+                let mut new = pretend::with(|w| w.calls.clone());
+                new.retain(|k, v| {
+                    *v -= was.get(k).copied().unwrap_or(0);
+                    *v > 0
+                });
+                frames.push((new.values().sum(), new));
+            }
+        }
+        assert!(t.a.crowd.sent > 50 && t.a.sender.shown().count() > 20, "the street is told of");
+        frames.sort_by_key(|f| f.0);
+        let (half, most) = (frames[frames.len() / 2].0, frames[frames.len() - 1].0);
+        println!("{half} questions in half of the pictures, {most} at most");
+        if std::env::var_os("ODD").is_some() {
+            let mut all: Vec<_> = frames[frames.len() - 1].1.iter().collect();
+            all.sort_by_key(|a| std::cmp::Reverse(*a.1));
+            println!("{:?}", &all[..all.len().min(30)]);
+        }
+        assert!(most < 1600 && most < half * 3, "{half}, at most {most}");
+        assert_eq!(pretend::with(|w| w.odd.clone()), BTreeMap::new());
+    }
+
     #[test]
     fn a_moving_car_is_met_ahead_and_a_parked_one_beside() {
         assert_eq!(meeting([10.0, 0.0, 5.0], [0.0; 3], 9.0), ([12.5, 0.0, 5.6], 8.0, 800.0));
