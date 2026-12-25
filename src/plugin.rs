@@ -128,9 +128,11 @@ fn next_amount(now: u8) -> u8 {
 
 impl Settings {
     fn load(dir: &Path) -> Self {
-        let text = fs::read_to_string(dir.join("online.ini")).unwrap_or_default();
+        // Written by hand it may be of any kind: one letter that isn't UTF-8 isn't to put all of it back to how it came.
+        let text = String::from_utf8_lossy(&fs::read(dir.join("online.ini")).unwrap_or_default()).into_owned();
+        let text = text.trim_start_matches('\u{FEFF}');
         let get = |k: &str| text.lines().find_map(|l| l.split_once('=').filter(|(n, _)| n.trim() == k).map(|(_, v)| v.trim()));
-        let on = |k, d| get(k).map_or(d, |v| v == "1");
+        let on = |k, d| get(k).map_or(d, |v| ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w)));
         let always = |_: &str, _: bool| true;
         crate::menu::use_key(get("menu_key"));
         Settings {
@@ -302,7 +304,7 @@ impl Leap {
         let off = distance(here, there);
         let near = off <= 30f32.max(speed);
         if let Some((_, was, at)) = self.at.replace((car, here, now)).filter(|a| a.0 == car) {
-            self.jumped |= distance(was, here) > 40f32.max(speed * 2.0 * (now - at) as f32 / 1000.0);
+            self.jumped |= distance(was, here) > 40f32.max(speed * 2.0 * ((now - at) as f32 / 1000.0).min(1.0));
         } else {
             (self.jumped, self.own, self.fast) = (false, None, 0.0);
         }
@@ -3969,7 +3971,10 @@ mod tests {
         let mut l = Leap::default();
         assert_eq!(l.look(0.0, car, x(0.0), x(5.0), 40.0, true), Moved::No);
         assert_eq!(l.look(3000.0, car, x(120.0), x(5.0), 40.0, true), Moved::No);
+        assert_eq!(l.look(3500.0, car, x(130.0), x(125.0), 40.0, true), Moved::No);
         assert!(!l.jumped);
+        // Ten seconds of loading, then it stands 500 m further on while the friend drives on at 30 m/s: this game did that.
+        assert_eq!(l.look(13_500.0, car, x(-370.0), x(430.0), 30.0, false), Moved::Own);
     }
 
     #[test]

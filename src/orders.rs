@@ -101,19 +101,24 @@ fn place(script: usize, piece: &[u8; 35]) -> Result<u32, &'static str> {
     if bytes(code + MAKES_PEOPLE, PIECE.len()).as_deref() != Some(&PIECE) {
         return Err("the function to copy is another");
     }
+    let kind_of = |at: usize| {
+        // SAFETY: all numbers; it only says what kind of memory that is.
+        let (mut m, size) = (unsafe { std::mem::zeroed::<MEMORY_BASIC_INFORMATION>() }, size_of::<MEMORY_BASIC_INFORMATION>());
+        // SAFETY: as above.
+        (unsafe { VirtualQuery(at as _, &mut m, size) } != 0).then_some(m)
+    };
+    let scripts = kind_of(code).ok_or("no memory for the scripts")?.AllocationBase;
+    let theirs = |m: &MEMORY_BASIC_INFORMATION| m.AllocationBase == scripts && m.State == MEM_COMMIT && m.Protect == PAGE_READWRITE;
     let mut last = code + LONG as usize;
+    // The list of the scripts it knows may lie behind it in the same memory, or somewhere else altogether.
     if let (Some(known), Some(n)) = (pointer(script + 0x148), word(0x144))
         && known > last
         && n < 4096
+        && kind_of(known).is_some_and(|m| m.AllocationBase == scripts)
     {
         last = known + n as usize * 24;
     }
-    // SAFETY: all numbers; it only says what kind of memory that is.
-    let (mut m, size) = (unsafe { std::mem::zeroed::<MEMORY_BASIC_INFORMATION>() }, size_of::<MEMORY_BASIC_INFORMATION>());
-    // SAFETY: as above.
-    if unsafe { VirtualQuery(last as _, &mut m, size) } == 0 || m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE {
-        return Err("no memory behind the scripts");
-    }
+    let m = kind_of(last).filter(theirs).ok_or("no memory behind the scripts")?;
     let at = (m.BaseAddress as usize + m.RegionSize).saturating_sub(FROM_END);
     if at < last + ROOM * 17 {
         return Err("no room behind the scripts");

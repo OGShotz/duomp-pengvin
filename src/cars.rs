@@ -1701,7 +1701,7 @@ pub struct Fleet {
     dead_there: HashMap<u16, f64>,
 }
 
-const DEALT_MS: f64 = 60_000.0;
+const DEALT_MS: f64 = 600_000.0;
 
 impl Fleet {
     pub fn hear_dead(&mut self, from: Id, all: &[u16], now: f64) {
