@@ -566,6 +566,9 @@ mod linux {
         assert!(std::env::var_os("TESTER_NO_LOG").is_some() || logged("the way out of framed code is found"), "guards with a frame can be put in");
         assert!(!game.key(0x75), "F6 itself goes to the game too: the menu was shut");
         game.until("the menu is there", 5, || shown("DUOMP") && shown("Create game"));
+        // Past Autohost and Auto join last.
+        game.key(0x28);
+        game.key(0x28);
         if who == "host" {
             assert!(game.key(0x0D), "with the menu open the game gets no keys");
             game.until("there is a code to copy", 60, || shown("Copy join code"));
@@ -606,8 +609,8 @@ mod linux {
         }
         let other_name = if who == "host" { "friend" } else { "host" };
         game.until("the friend is on the map with their name", 20, || ICONS.lock().unwrap().iter().any(|i| i.0 == 77 && i.1 == other_name));
-        // Chat: Enter, a word, Enter.
-        game.key(0x0D);
+        // Chat: T, a word, Enter.
+        game.key(0x54);
         "HELLO".bytes().chain(who.to_uppercase().bytes()).for_each(|b| { game.key(b); });
         game.key(0x0D);
         let theirs = if who == "host" { "hellöfriend" } else { "hellöhöst" };

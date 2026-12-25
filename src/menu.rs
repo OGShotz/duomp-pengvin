@@ -36,6 +36,8 @@ const DOWN: u32 = 0x28;
 #[allow(dead_code)]
 pub enum Act {
     Create,
+    HostAtStart,
+    JoinAtStart,
     Join,
     Rejoin,
     CopyCode,
@@ -153,6 +155,10 @@ pub struct Facts {
     pub save_choice: bool,
     pub look: u8,
     pub auto_update: Option<bool>,
+    /// Whether a game is created by itself when this game starts.
+    pub host_at_start: bool,
+    /// Or the last one joined again.
+    pub join_at_start: bool,
     pub others: Vec<(crate::link::Seat, String)>,
     pub asked: Option<Act>,
 }
@@ -213,7 +219,7 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
         return more(s);
     }
     let on = |b| if b { "On" } else { "Off" };
-    let mut v = Vec::new();
+    let mut v = vec![(Act::HostAtStart, format!("Autohost: {}", on(s.host_at_start))), (Act::JoinAtStart, format!("Auto join last: {}", on(s.join_at_start)))];
     if s.online {
         if s.has_code {
             v.push((Act::CopyCode, "Copy join code".to_string()));
@@ -558,7 +564,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rejoining_comes_first_and_only_while_alone() {
-        assert_eq!(acts(&Facts { can_rejoin: true, ..Facts::default() })[0], Act::Rejoin);
+        assert_eq!(acts(&Facts { can_rejoin: true, ..Facts::default() })[2], Act::Rejoin);
         assert!(!acts(&Facts { can_rejoin: true, online: true, ..Facts::default() }).contains(&Act::Rejoin));
         assert!(!acts(&Facts::default()).contains(&Act::Rejoin));
     }
@@ -566,10 +572,10 @@ pub(crate) mod tests {
     #[test]
     fn the_menu_offers_only_what_makes_sense() {
         let alone = acts(&Facts::default());
-        assert!(alone.starts_with(&[Act::Create, Act::Join]));
+        assert!(alone.starts_with(&[Act::HostAtStart, Act::JoinAtStart, Act::Create, Act::Join]));
         assert!(!alone.contains(&Act::Teleport) && !alone.contains(&Act::Leave));
         let hosting = acts(&Facts { online: true, has_code: true, friend: true, ..Facts::default() });
-        assert!(hosting.starts_with(&[Act::CopyCode, Act::Leave, Act::Teleport, Act::Bring]));
+        assert!(hosting.starts_with(&[Act::HostAtStart, Act::JoinAtStart, Act::CopyCode, Act::Leave, Act::Teleport, Act::Bring]));
         assert!(!hosting.contains(&Act::Create) && !hosting.contains(&Act::Test));
         let driving = acts(&Facts { online: true, friend: true, friend_car: true, ..Facts::default() });
         assert!(driving.contains(&Act::GetIn) && !hosting.contains(&Act::GetIn));
@@ -583,10 +589,10 @@ pub(crate) mod tests {
         let mut m = Menu::default();
         assert_eq!(m.key(ENTER, &list), None);
         m.key(F6, &list);
-        assert_eq!(m.key(ENTER, &list), Some(Act::Create));
+        assert_eq!(m.key(ENTER, &list), Some(Act::HostAtStart));
         m.key(UP, &list);
         assert_eq!(m.key(ENTER, &list), Some(if cfg!(feature = "dev") { Act::Debug } else { Act::Paint }));
-        assert_eq!(m.key(ENTER, &list[..2]), Some(Act::Join));
+        assert_eq!(m.key(ENTER, &list[..2]), Some(Act::JoinAtStart));
         m.key(F6, &list);
         assert!(!m.open);
         // An empty list is no crash: keys do nothing then.
