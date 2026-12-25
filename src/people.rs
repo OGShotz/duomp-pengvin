@@ -35,6 +35,9 @@ const KILLS: u8 = 5;
 const BODY: f32 = 2.0;
 const SLOW_MS: f64 = 10_000.0;
 const MOST_SLOW: usize = 3;
+/// So many people are told of with their whole body, for each friend, when they are this near.
+const BODIES: usize = 6;
+const BODIES_NEAR: f32 = 25.0;
 const REPEATS: u8 = 4;
 const ASK_AROUND: f32 = 100.0;
 /// Those a friend stands beside are looked at this much more often.
@@ -232,6 +235,7 @@ pub struct Sender {
     owed_pace: crate::cars::Every,
     pub left_out: [usize; 3],
     pub bodies: usize,
+    close: HashSet<Entity>,
 }
 
 #[derive(Default)]
@@ -382,6 +386,27 @@ impl Sender {
     pub fn looks(&mut self, now: f64, whose: u8) -> Option<looks::Keys> {
         self.read_looks(now);
         looks::tell(now, whose, self.ids.values_mut().filter(|k| k.sent != 0).map(|k| (k.id, k.model, &mut k.look)))
+    }
+
+    /// Whose bodies are told in full: those nearest to each friend, and for whom it is.
+    pub fn closest(&mut self, friends: &[Listener]) -> Vec<(u16, Entity, u8)> {
+        let mut out: Vec<(u16, Entity, u8)> = Vec::new();
+        for f in friends {
+            let bit = Hearers::mask(f.id);
+            let near = self.ids.iter().filter(|(_, k)| k.sent & bit != 0 && !k.dead && !k.limp && k.fell.is_none() && !k.act.lying())
+                // One of them already stays so for a little longer, or two would take turns.
+                .map(|(e, k)| (distance(k.pos, f.at) * if self.close.contains(e) { 0.8 } else { 1.0 }, k.id, *e));
+            let mut near: Vec<(f32, u16, Entity)> = near.filter(|n| n.0 < BODIES_NEAR).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, id, e) in near.into_iter().take(BODIES).filter(|n| game::alive(n.2)) {
+                match out.iter_mut().find(|o| o.1 == e) {
+                    Some(o) => o.2 |= bit,
+                    None => out.push((id, e, bit)),
+                }
+            }
+        }
+        self.close = out.iter().map(|o| o.1).collect();
+        out
     }
 
     pub fn id_of(&self, e: Entity) -> Option<u16> {
@@ -662,6 +687,8 @@ struct Shown {
     stamp: u32,
     change: Change,
     nudged: f64,
+    /// The game draws them as the host's does, by [`crate::pose`].
+    posed_whole: bool,
     feedback: crate::exact::Feedback,
     since: f64,
     look: Option<u32>,
@@ -899,6 +926,18 @@ impl Walkers {
         self.people.get(&id)?.entity
     }
 
+    /// Who may be shown as the host's game draws them, of those it tells that of.
+    pub fn posed(&self, now: f64, told: impl Fn(crate::pose::Who) -> bool) -> Vec<crate::pose::Shown> {
+        self.people.iter().filter(|(id, _)| told(crate::pose::person(**id))).filter_map(|(id, s)| {
+            let body = s.entity.filter(|e| game::alive(*e))?;
+            let may = !s.who.act.lying() && !s.lying.0 && s.doing != Doing::Lying && !s.unseen && now - s.made_at > 500.0 && !self.held.contains(&body) && !game::limp(body);
+            Some(crate::pose::Shown { id: crate::pose::person(*id), body, may })
+        }).collect()
+    }
+    pub fn set_posed(&mut self, whole: &[crate::pose::Who]) {
+        self.people.iter_mut().for_each(|(id, s)| s.posed_whole = whole.contains(&crate::pose::person(*id)));
+    }
+
     pub fn made(&self) -> Vec<Entity> {
         self.people.values().filter_map(|s| s.entity).chain(self.on.iter().map(|o| o.entity)).collect()
     }
@@ -1065,13 +1104,15 @@ fn exact() -> Option<crate::exact::Exact> {
 
 /// Where to put one who is `here` and should be at `to`, `gone` seconds after the last time. None: close enough. A
 /// step up or down is left to the feet.
-fn nudged(here: [f32; 3], to: [f32; 3], gone: f32) -> Option<[f32; 3]> {
+fn nudged(here: [f32; 3], to: [f32; 3], gone: f32, exactly: bool) -> Option<[f32; 3]> {
     let flat = (to[0] - here[0]).hypot(to[1] - here[1]);
     let up = if (to[2] - here[2]).abs() > 0.5 { to[2] } else { here[2] };
     if flat > LOST { return Some(to) }
-    if flat < NUDGE_FROM && up == here[2] { return None }
+    // With the host's own steps their feet slide unless they are right where the host has them.
+    let (from, pace) = if exactly { (0.01, 22.0) } else { (NUDGE_FROM, 9.0) };
+    if flat < from && up == here[2] { return None }
     // Most of it within a quarter of a second, and never faster than one can run up.
-    let share = (1.0 - (-gone.clamp(0.0, 0.2) * 9.0).exp()).min(5.0 * gone.clamp(0.0, 0.2) / flat.max(0.01));
+    let share = (1.0 - (-gone.clamp(0.0, 0.2) * pace).exp()).min(5.0 * gone.clamp(0.0, 0.2) / flat.max(0.01));
     Some([here[0] + (to[0] - here[0]) * share, here[1] + (to[1] - here[1]) * share, here[2] + (up - here[2]) * share])
 }
 
@@ -1081,9 +1122,9 @@ impl Shown {
         let (far, off) = (distance(here, me), distance(here, to));
         if far < 1.2 { return true }
         let gone = now - self.nudged;
-        if far > NUDGED_NEAR && off <= LOST || off <= LOST && far > 15.0 && gone < NUDGE_FAR_MS { return true }
+        if far > NUDGED_NEAR && off <= LOST || off <= LOST && far > 15.0 && !self.posed_whole && gone < NUDGE_FAR_MS { return true }
         let Some(x) = exact().filter(|_| off < crate::motion::CATCH_UP && !game::limp(e)) else { return off <= LOST };
-        let Some(at) = nudged(here, to, (gone / 1000.0) as f32) else {
+        let Some(at) = nudged(here, to, (gone / 1000.0) as f32, self.posed_whole) else {
             self.nudged = now;
             return true;
         };
@@ -1129,6 +1170,7 @@ impl Shown {
             stamp: 0,
             change: Change::default(),
             nudged: now,
+            posed_whole: false,
             feedback: Default::default(),
             since: now,
             look: None,
@@ -1392,10 +1434,13 @@ impl Shown {
                     game::stand(e);
                     self.doing = Doing::Standing;
                 }
-                if self.looked_at == now && wrap(game::heading(e) - heading).abs() > 0.35 {
+                if !self.posed_whole && self.looked_at == now && wrap(game::heading(e) - heading).abs() > 0.35 {
                     game::face(e, heading);
                 }
             }
+        }
+        if self.posed_whole && wrap(game::heading(e) - goal.heading).abs() > 0.03 && distance(here, me) > 1.2 {
+            game::face_at_once(e, goal.heading);
         }
         self.lost |= !self.nudge(now, e, here, pos, vel, me);
     }
@@ -1492,14 +1537,14 @@ mod tests {
             for i in 0..(4.0 * fps) as u32 {
                 to[0] += 1.4 / fps;
                 here[0] += 1.1 / fps;
-                let at = nudged(here, to, 1.0 / fps).unwrap_or(here);
+                let at = nudged(here, to, 1.0 / fps, false).unwrap_or(here);
                 most = most.max((at[0] - here[0]) * fps);
                 here = at;
                 assert!(here[2] == 5.02 && here[0] <= to[0] + 0.01, "{i}");
             }
             assert!(to[0] - here[0] < 0.1 && most <= 5.01, "{fps}: {} off, {most} m/s", to[0] - here[0]);
         }
-        assert_eq!((nudged([0.0; 3], [0.03, 0.0, 0.1], 0.016), nudged([0.0; 3], [9.0, 0.0, 1.0], 0.016)), (None, Some([9.0, 0.0, 1.0])));
+        assert_eq!((nudged([0.0; 3], [0.03, 0.0, 0.1], 0.016, false), nudged([0.0; 3], [9.0, 0.0, 1.0], 0.016, true)), (None, Some([9.0, 0.0, 1.0])));
     }
 
     #[test]

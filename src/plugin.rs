@@ -95,6 +95,7 @@ struct Settings {
     pedals: bool,
     poses: bool,
     poses_in_cars: bool,
+    poses_of_people: bool,
     map_icons: bool,
     /// How many cars and people the streets have while this player hosts, in hundredths of what the game would make.
     host_cars: u8,
@@ -164,6 +165,7 @@ impl Settings {
             pedals: on("share_pedals", true),
             poses: on("share_poses", true),
             poses_in_cars: on("poses_in_cars", true),
+            poses_of_people: on("poses_of_people", true),
             map_icons: on("map_icons", true),
             host_cars: amount(get("host_cars")),
             host_people: amount(get("host_people")),
@@ -190,7 +192,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = fs::write(dir.join("online.ini"), text);
@@ -2678,7 +2680,22 @@ impl App {
             Some(_) => self.set.poses_in_cars && game::in_vehicle(*e),
             None => !game::in_vehicle(*e),
         });
-        if let Some(p) = self.poses.run(now, now as u32, own, &all) {
+        let (mut street, mut near) = (Vec::new(), Vec::new());
+        if self.set.poses && self.set.poses_of_people && self.set.share_people && status.connected {
+            if self.hosting {
+                near = self.sides.for_people();
+                street = self.crowd.closest(&near);
+            } else {
+                all.extend(self.walkers.posed(now, |who| self.poses.told_of(who)));
+            }
+        }
+        let bodies: Vec<(u16, Entity)> = street.iter().map(|s| (s.0, s.1)).collect();
+        let told = self.poses.run(now, now as u32, own, &all, &bodies);
+        for (id, p) in told.street {
+            let whom = street.iter().find(|s| s.0 == id).map_or(0, |s| s.2);
+            near.iter().filter(|l| whom & cars::sides::Hearers::mask(l.id) != 0).for_each(|l| self.tell(l.id, p.clone()));
+        }
+        if let Some(p) = told.own {
             if self.test {
                 self.poses.hear(self.partner.unwrap_or(HOST_ID), &p);
             }
@@ -2686,8 +2703,9 @@ impl App {
                 self.tell_all(p);
             }
         }
-        let whole: Vec<Id> = all.iter().map(|s| s.id).filter(|id| self.poses.whole(now, *id)).collect();
-        self.body.posed = whole.contains(&self.partner.unwrap_or(HOST_ID));
+        let whole: Vec<crate::pose::Who> = all.iter().map(|s| s.id).filter(|id| self.poses.whole(now, *id)).collect();
+        self.body.posed = whole.contains(&self.partner.unwrap_or(HOST_ID).into());
+        self.walkers.set_posed(&whole);
         self.mates_posed(&whole);
         self.others.set_posed(&whole);
         self.poses_tried.watch(now, self.poses.since());
