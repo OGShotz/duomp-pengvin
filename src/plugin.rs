@@ -2394,7 +2394,8 @@ impl App {
                 self.loading_hidden = true;
                 continue;
             }
-            let may_open = !self.menu.open && (self.link.is_some() || self.test);
+            // On the phone, T may be a letter.
+            let may_open = !self.menu.open && (self.link.is_some() || self.test) && !self.my.phone.out(now);
             if self.chat.press(&p, may_open, now) {
                 continue;
             }
