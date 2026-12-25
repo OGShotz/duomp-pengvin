@@ -62,8 +62,8 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Host** | Create game, then Copy join code. Send the code to your friend privately: anyone with it can join |
 | **Join** | Copy the whole code, then Join with copied code |
 | **Chat** | T (Enter sends, Esc cancels). Not while your phone is out |
-| **Your car or your friend's**, when both are close | Tap the enter button for your own, hold it for your friend's |
-| **Host by itself when the game starts** | F6, *Experimental*. Off at first, and the join code stays the same |
+| **Your car or your friend's**, when both are close | Tap F (Y or Triangle on a controller) for your own, hold it for your friend's |
+| **Autohost**: your game is created by itself when GTA starts | At the top of F6. Off at first, and the join code stays the same |
 | **Go to your friend** | F3 twice, or Teleport to friend in the menu |
 | **Mark a spot** | F2 |
 | **Talk** | Hold N. Whoever is near you hears it from where you stand, and everyone in your car always does. **Voice chat** under **Experimental** in the menu: hold the key, open, or off. The microphone is only open while you talk and about 20 seconds after. The key and how loud voices are can be changed there too |
