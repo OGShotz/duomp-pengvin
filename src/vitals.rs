@@ -676,7 +676,7 @@ fn hands(me: Entity, car: Option<Entity>, e: Entity) -> Vec<usize> {
 }
 
 fn close(e: Entity) -> bool {
-    game::player().is_some_and(|me| distance(game::position(e), game::position(me)) < CLOSE)
+    game::once("player", Entity::default(), game::player).is_some_and(|me| distance(game::position(e), game::position(me)) < CLOSE)
 }
 
 fn forget_damage(e: Entity) {

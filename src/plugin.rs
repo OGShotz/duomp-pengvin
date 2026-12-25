@@ -2265,7 +2265,8 @@ impl App {
             self.forget_friend();
             self.say(&status.text);
         }
-        let me = game::player().filter(|p| game::alive(*p) && game::screen_ready());
+        // Who the player is can't change within a frame: the later asks in it take this answer (`game::once`).
+        let me = game::once("player", Entity::default(), game::player).filter(|p| game::alive(*p) && game::screen_ready());
         if me.is_some() && self.was_me.is_some() && me != self.was_me {
             self.race.world_gone();
         }
@@ -2424,13 +2425,15 @@ impl App {
         let streets = self.hosts_streets(&status);
         game::limits(now, streets, streets && self.set.share_people && self.stars.0 == 0);
         if let Some(link) = self.link.as_ref().filter(|_| status.connected) {
+            // The words are only put together when they are said, not each frame after.
             let cant = [
-                (self.set.share_paint, paint::why_off().map(|w| format!("Car paint and tuning can't be shared on this PC: {w}"))),
-                (self.set.share_doors, self.doors.why_off().map(|w| format!("Doors can't be shared on this PC: {w}"))),
-                (self.set.share_doors, self.doors.in_mission().then(|| "Doors aren't shared while a mission runs on this PC".into())),
+                (self.set.share_paint, paint::why_off().map(|w| ("Car paint and tuning can't be shared on this PC: ", w))),
+                (self.set.share_doors, self.doors.why_off().map(|w| ("Doors can't be shared on this PC: ", w))),
+                (self.set.share_doors, self.doors.in_mission().then_some(("Doors aren't shared while a mission runs on this PC", ""))),
             ];
-            for (i, text) in cant.into_iter().enumerate().filter_map(|(i, (on, text))| Some((i, text.filter(|_| on)?))) {
+            for (i, (head, why)) in cant.into_iter().enumerate().filter_map(|(i, (on, text))| Some((i, text.filter(|_| on)?))) {
                 if !std::mem::replace(&mut self.cant_told[i], true) {
+                    let text = format!("{head}{why}");
                     (self.log)(&format!("told: {text}"));
                     self.chat.say(&text, now);
                 }
@@ -3345,7 +3348,7 @@ impl App {
         }
         self.joined = name;
         let theirs = self.track.latest().filter(|_| self.friend_here()).is_some_and(|f| f.flags & state::DEAD != 0);
-        let mine = self.joined.is_some() && game::player().is_some_and(|p| game::alive(p) && game::dead(p));
+        let mine = self.joined.is_some() && game::once("player", Entity::default(), game::player).is_some_and(|p| game::alive(p) && game::dead(p));
         let who = self.set.name.clone();
         // Theirs is told with who did it, see `Vitals::died`.
         if mine && !self.dead[0] && !who.is_empty() {
