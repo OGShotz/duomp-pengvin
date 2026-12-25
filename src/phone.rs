@@ -51,6 +51,11 @@ pub struct Own {
 }
 
 impl Own {
+    /// Whether the player has theirs out now, as far as it was looked at lately.
+    pub fn out(&self, now: f64) -> bool {
+        self.is.is_some() && now - self.looked < 1000.0
+    }
+
     /// `hung`: the models of what hangs on the player, where the phone they really have is among.
     pub fn look(&mut self, now: f64, me: Entity, hung: &dyn Fn() -> Vec<u64>) -> Option<Vec<u8>> {
         if now - self.looked < LOOK_MS && now >= self.looked || !works() {

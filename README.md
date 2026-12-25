@@ -69,7 +69,7 @@ Only keep one copy of the mod in there. If you've got an older one with a differ
 - **New join code** makes a new one while you play, and the old one stops working. Everyone who's in stays in.
 - **Kick** (when you're hosting) throws someone out and changes the code too, so they can't come back with the old one. Both need Enter twice.
 - Joining: copy the whole code, then **Join with copied code**.
-- **Enter** opens the chat.
+- **T** opens the chat, unless your phone is out. Enter sends, Esc cancels.
 - **F2** marks a spot you both can see.
 - **F3** twice takes you to your friend. It loads the place first, then puts you there. If they're driving it puts you in their car.
 - Hold **N** to talk. Whoever is near you hears it from where you stand, and everyone in your car always does. **Experimental** in F6 has it as **Voice chat**: hold the key, open, or off. The microphone is only open while you talk and about 20 seconds after

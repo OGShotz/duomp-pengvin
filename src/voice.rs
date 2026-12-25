@@ -50,8 +50,8 @@ impl Mode {
 }
 
 const N: u32 = 0x4E;
-/// Already used: F for a friend's way, F2 and F3 the quick keys. They come first, so a voice key on them never talks.
-const TAKEN: [u32; 3] = [0x46, 0x71, 0x72];
+/// Already used: F for a friend's way, F2 and F3 the quick keys, T the chat. They come first, so a voice key on them never talks.
+const TAKEN: [u32; 4] = [0x46, 0x71, 0x72, crate::chat::OPENS];
 /// Whether holding `vk` to talk takes nothing from the menu's key or those above.
 fn free(vk: u32, menu: u32) -> bool {
     vk != menu && !TAKEN.contains(&vk)
@@ -81,7 +81,7 @@ pub fn key_name(vk: u32) -> String {
 }
 
 /// The keys the menu goes through. The camera's (I, J, K, L in some games) and those of walking aren't among them.
-const KEYS: [u32; 9] = [N, 0x42, 0x48, 0x54, 0x55, 0x59, 0x76, 0x77, 0x78];
+const KEYS: [u32; 8] = [N, 0x42, 0x48, 0x55, 0x59, 0x76, 0x77, 0x78];
 /// The next of them, past the menu's key.
 pub fn next_key(vk: u32) -> u32 {
     next_key_beside(vk, crate::menu::key())
@@ -327,7 +327,7 @@ mod tests {
             [N, N, 0x42, 0x37, 0x74, 0x87, N, 0x46, N]);
         assert!([0x42, 0x37, 0x74, 0x87, N].iter().all(|k| read_key(Some(&key_name(*k))) == *k));
         let round = (0..KEYS.len()).fold(N, |k, _| next_key_beside(k, crate::menu::F6));
-        assert_eq!((round, next_key_beside(0x39, crate::menu::F6), KEYS.map(key_name).join(" ").as_str()), (N, N, "N B H T U Y F7 F8 F9"));
+        assert_eq!((round, next_key_beside(0x39, crate::menu::F6), KEYS.map(key_name).join(" ").as_str()), (N, N, "N B H U Y F7 F8 F9"));
         assert_eq!([0, 50, 100, 170, 200].map(next_volume), [50, 100, 150, 200, 50]);
         // Kept as it was when nothing else has the key.
         assert!([0x42, 0x37, 0x74, 0x87, N].iter().all(|k| free(*k, crate::menu::F6)));
