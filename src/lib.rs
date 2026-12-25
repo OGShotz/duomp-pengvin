@@ -120,6 +120,8 @@ mod voice;
 #[cfg(any(windows, target_os = "linux"))]
 mod pose;
 #[cfg(any(windows, target_os = "linux"))]
+mod phone;
+#[cfg(any(windows, target_os = "linux"))]
 mod icons;
 #[cfg(any(windows, target_os = "linux"))]
 mod spent;

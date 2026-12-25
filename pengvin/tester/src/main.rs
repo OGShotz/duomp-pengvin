@@ -44,6 +44,8 @@ mod linux {
     static PLACES: Mutex<BTreeMap<u64, [f32; 3]>> = Mutex::new(BTreeMap::new());
     const LABEL: u64 = 0x6D50_6409_F43F_5177;
     static ICONS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+    static PHONE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+    static PHONES: Mutex<BTreeMap<u64, i32>> = Mutex::new(BTreeMap::new());
     static ICON_AT: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
     static NATIVES: &[(u32, u64, u32)] = &include!("../../natives.in");
 
@@ -106,6 +108,28 @@ mod linux {
             let task = Box::leak(Box::new([0u64, 0, 5 << 16, 0, 0, who, 1, 0]));
             r[0] = task.as_ptr() as u64;
             return r;
+        }
+        // The phone: the player's own is out when PHONE says so, the others have what they were given.
+        match hash {
+            0xA056_7FFC_02A3_0D36 => {
+                let state = if a[0] == 1 { PHONE.load(SeqCst) } else { PHONES.lock().unwrap().get(&a[0]).copied().unwrap_or(-1) };
+                r[0] = state as u32 as u64;
+                return r;
+            }
+            0x2EFD_EBB5_CEDC_5AA1 => {
+                assert_eq!((a.len(), a[6] != 0), (8, true), "a phone of a kind the game has");
+                PHONES.lock().unwrap().insert(a[0], a[3] as i32);
+                return r;
+            }
+            0xC0E4_642E_6547_8112 => {
+                PHONES.lock().unwrap().entry(a[0]).and_modify(|s| *s = a[2] as i32);
+                return r;
+            }
+            0x90BB_F180_2913_0F9D => {
+                PHONES.lock().unwrap().remove(&a[0]);
+                return r;
+            }
+            _ => {}
         }
         // An icon on the map is there for the script that made it only, and the rounds are inside another each time.
         if hash == id("DOES_BLIP_EXIST") {
@@ -522,6 +546,16 @@ mod linux {
         game.key(0x0D);
         let theirs = if who == "host" { "hellöfriend" } else { "hellöhöst" };
         game.until("the friend's words are there", 20, || shown(theirs));
+        // Each takes the phone out, looks into the camera, and puts it away.
+        let theirs = || PHONES.lock().unwrap().get(&made).copied();
+        PHONE.store(9, SeqCst);
+        game.until("the friend has their phone in the hand", 20, || theirs() == Some(9));
+        game.frames(60);
+        PHONE.store(13, SeqCst);
+        game.until("and takes a picture with it", 20, || theirs() == Some(13));
+        game.frames(60);
+        PHONE.store(-1, SeqCst);
+        game.until("and puts it away", 20, || theirs().is_none());
         // The voice: only where there is sound (`pengvin/voice/sound.sh`), which is recorded in the file of that name.
         if let Some(heard) = std::env::var_os("DUOMP_SOUND") {
             // One after the other, so that it is known whom one hears.

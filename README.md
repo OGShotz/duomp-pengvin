@@ -64,14 +64,16 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Chat** | Enter |
 | **Go to your friend** | F3 twice, or Teleport to friend in the menu |
 | **Mark a spot** | F2 |
-| **Talk** | Hold N. Whoever is near you hears it from where you stand, and everyone in your car always does. **Voice chat** in the menu: hold the key, open, or off. The microphone is only open while you talk and about 20 seconds after. In `online.ini`: `voice_key=N`, `voice_volume=100`, `voice_far=1` (heard everywhere) |
+| **Talk** | Hold N. Whoever is near you hears it from where you stand, and everyone in your car always does. **Voice chat** under **Experimental** in the menu: hold the key, open, or off. The microphone is only open while you talk and about 20 seconds after. The key and how loud voices are can be changed there too |
 | **Names and health bars** | In the menu: always, only when someone is over 100 m away, or off. It counts on your PC only |
 | **Friends are where you see them** | New: the time messages take between you is made up for, so a friend's car isn't shown a metre or more behind any more. It counts on your PC only. `make_up_ping=0` in `online.ini` turns it off |
-| **Friends on the map** | New: an icon with their name on the minimap and the map, however far off they are. The menu or `map_icons=0` turns it off |
-| **Friends move their whole body** | New: a friend's body moves the way it does on their screen, not only the closest animation here. The menu or `share_poses=0` turns it off. If the game ends twice soon after it was first used, it turns itself off |
+| **Experimental** | New: a page in the menu with a switch for everything new, and for all that only `online.ini` could change before |
+| **What friends hold** | New: a friend's phone, bag, food or drink is in their hand here too |
+| **Friends on the map** | New: an icon with their name on the minimap and the map, however far off they are |
+| **Friends move their whole body** | New: a friend's body moves the way it does on their screen, not only the closest animation here. If the game ends twice soon after it was first used, it turns itself off |
 | **Same car paint and tuning** | Off at first. The host turns it on in the menu, and it counts for everyone |
 
-New too: a friend's car gets the real steering, gas and brake (`share_pedals=0` turns it off), walking and name tags are smoother, names within 60 m are hidden behind walls, and the chat says who killed you. Both of you need this version for the bodies, the pedals and the voices. **The body movements were played live in the real game by two people, Linux and Windows, and worked really well: each saw what the other did on their own screen.** The rest has passed the mod's own tests but hasn't been confirmed in the real game yet.
+New too: a friend's car gets the real steering, gas and brake, walking and name tags are smoother, names within 60 m are hidden behind walls, and the chat says who killed you. Both of you need this version for the bodies, the pedals and the voices. **The body movements were played live in the real game by two people, Linux and Windows, and worked really well: each saw what the other did on their own screen.** The rest has passed the mod's own tests but hasn't been confirmed in the real game yet.
 
 **No voice?** Your system needs ALSA's library (`libasound2` or `alsa-lib`) and, with PipeWire, its ALSA part (`pipewire-alsa`). Most have both.
 

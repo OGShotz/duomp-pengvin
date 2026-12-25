@@ -57,6 +57,7 @@ kept! {
     damage: Damage = Damage::default(),
     swings: Swings = Swings::default(),
     things: crate::things::Things = Default::default(),
+    phone: crate::phone::Theirs = Default::default(),
     load: crate::carry::Carry = Default::default(),
     ambience: Ambience = Ambience::default(),
     paint: Paint = Paint::default(),
@@ -76,6 +77,7 @@ pub(super) struct Cars {
 pub(super) struct My {
     pub arms: crate::arms::Arms,
     pub things: crate::things::Things,
+    pub phone: crate::phone::Own,
     pub load: crate::carry::Carry,
     pub swings: Swings,
     pub signals: Signals,

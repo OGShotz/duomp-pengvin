@@ -49,6 +49,7 @@ use mate::{Meant, line};
 
 mod mate;
 mod rules;
+mod extra;
 const SEND_MS: f64 = 16.0;
 const SEEN_WELL: f32 = 150.0;
 const CLIMB_MS: f64 = 400.0;
@@ -66,6 +67,7 @@ static FRAMES: AtomicU32 = AtomicU32::new(0);
 static OVERLAPS: AtomicU32 = AtomicU32::new(0);
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
+#[derive(Clone)]
 struct Settings {
     name: String,
     names: crate::menu::Names,
@@ -143,7 +145,8 @@ impl Settings {
             share_weather: always("share_weather", true),
             share_paint: on("share_paint", false),
             share_load: on("share_load", false),
-            share_things: on("share_things", false),
+            // Another word than before, when it was off for everybody and that was kept in the file.
+            share_things: on("held_things", true),
             share_songs: on("share_songs", false),
             outfits: always("share_outfits", true),
             cars_proven: on("cars_proven", true),
@@ -170,7 +173,7 @@ impl Settings {
             text += &format!("menu_key={key}\n");
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = fs::write(dir.join("online.ini"), text);
@@ -322,6 +325,7 @@ struct App {
     race: crate::race::Race,
     load: crate::carry::Carry,
     things: crate::things::Things,
+    phone: crate::phone::Theirs,
     #[cfg(feature = "dev")]
     held_for_test: Option<Option<crate::things::Thing>>,
     #[cfg(feature = "dev")]
@@ -430,6 +434,7 @@ impl App {
             ambience: Ambience::default(), arms: Default::default(), signals: Signals::default(), doors: Default::default(), chosen: Chosen::default(), driving: false, reader, emotes: Emotes::default(), feed: Feed::default(), paint: Paint::default(), cant_told: Default::default(), outfits: Default::default(), share_outfits, gaps: Default::default(), gaps_at: 0.0, vitals: Vitals::default(), damage: Damage::default(), weather: Weather::default(), map: Map::default(), race: Default::default(), was_me: None, called: false, called_by: None, maybe_another: None, joined: None,
             load: Default::default(),
             things: Default::default(),
+            phone: Default::default(),
             #[cfg(feature = "dev")]
             held_for_test: None,
             #[cfg(feature = "dev")]
@@ -499,8 +504,10 @@ impl App {
             names: self.set.names,
             voice: self.set.voice.mode.label(self.set.voice.key),
             voice_far: self.set.voice.far,
-            poses: self.set.poses,
-            map_icons: self.set.map_icons,
+            voice_key: crate::voice::key_name(self.set.voice.key),
+            voice_volume: self.set.voice.volume,
+            extra: self.switches(),
+            page: self.menu.page,
             emote: self.emotes.label(),
             share_time: self.set.share_time,
             share_traffic: self.set.share_traffic,
@@ -768,8 +775,10 @@ impl App {
             Act::Names => self.set.names = self.set.names.next(),
             Act::Voice => self.set.voice.mode = self.set.voice.mode.next(),
             Act::VoiceFar => self.set.voice.far ^= true,
-            Act::MapIcons => self.set.map_icons ^= true,
-            Act::Poses => self.set.poses ^= true,
+            Act::VoiceKey => self.set.voice.key = crate::voice::next_key(self.set.voice.key),
+            Act::VoiceVolume => self.set.voice.volume = crate::voice::next_volume(self.set.voice.volume),
+            Act::Switch(i) => self.switch(i),
+            Act::More | Act::Back => {}
             Act::ShareTime => self.set.share_time ^= true,
             Act::ShareTraffic => {
                 self.set.share_traffic ^= true;
@@ -1824,7 +1833,7 @@ impl App {
             self.chat.hear(p, now);
             return;
         }
-        if self.voice.hear(now, from, p, &self.set.voice) || self.poses.hear(from, p) {
+        if self.voice.hear(now, from, p, &self.set.voice) || self.poses.hear(from, p) || self.phone.hear(now, p) {
             return;
         }
         if let Some(r) = seats::hear_way_in(p) {
@@ -2671,6 +2680,7 @@ impl App {
         let mut all: Vec<Vec<u8>> = self.my.arms.outgoing(now, me, self.set.extras);
         if self.set.share_things {
             all.extend(self.my.things.look(now, me));
+            all.extend(self.my.phone.look(now, me, &|| crate::things::models_on(me)));
         }
         if let Some(car) = driving {
             self.my.signals.dress(car, self.chosen);
@@ -2768,6 +2778,9 @@ impl App {
         let (crowd, walkers, hosting) = (&self.crowd, &self.walkers, self.hosting);
         self.load.run(now, shoulder, hosting, |id| if hosting { crowd.with_id(id) } else { walkers.with_id(id) });
         self.things.run(now, self.body.entity.filter(|_| self.body.shown()));
+        let there = self.body.entity.filter(|e| game::alive(*e) && !game::dead(*e));
+        let holds = there.filter(|e| self.set.share_things && self.body.shown() && !self.body.moves.untouchable() && !self.body.moves.lies() && !self.vitals.is_down() && !game::in_vehicle(*e));
+        self.phone.run(now, holds, there);
     }
 
     fn swings_here(&mut self, now: f64, friend: Option<&State>) -> bool {
@@ -3125,6 +3138,7 @@ impl App {
         v.push(format!("police: my stars {}, theirs {}  sent on foot {} cars {}  theirs shown on foot {cw} of {ch}, cars {}  accomplice/together {}  shared {}", self.stars.0, self.their_stars, self.cops.0.sent, self.cops.1.sent, self.cop_fleet.here().len(), self.wanted.made, self.set.share_stars && !self.set.no_police));
         v.extend(self.ambience.status(now));
         v.push(self.poses.line());
+        v.push(self.phone.line());
         v.push(self.icons.line());
         v.extend([self.arms.line(), self.paint.line(), self.signals.status(), self.doors.status(), self.damage.status(now), self.vitals.status(), self.weather.status(), self.map.status()]);
         let g = |i: usize| self.gaps[i].line();

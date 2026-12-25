@@ -174,6 +174,11 @@ fn hung_on(on: Entity) -> Option<Vec<Thing>> {
     Some(all)
 }
 
+/// The models of all that.
+pub fn models_on(on: Entity) -> Vec<u64> {
+    hung_on(on).unwrap_or_default().iter().map(|t| t.model).collect()
+}
+
 fn angles([x, y, z, w]: [f32; 4]) -> [f32; 3] {
     [
         (2.0 * (y * z + w * x)).clamp(-1.0, 1.0).asin(),
@@ -203,7 +208,9 @@ struct Mine {
 impl Mine {
     fn look(&mut self, now: f64, me: Entity) -> Option<Vec<u8>> {
         if self.pace.may(now, LOOK_MS) {
-            let is = if game::dead(me) || game::in_vehicle(me) { Some(Vec::new()) } else { hung_on(me) };
+            let mut is = if game::dead(me) || game::in_vehicle(me) { Some(Vec::new()) } else { hung_on(me) };
+            // The phone goes its own way (phone.rs): the game gives the friend's character one.
+            is.iter_mut().for_each(|all| all.retain(|t| !crate::phone::MODELS.contains(&t.model)));
             if let Some(is) = is {
                 self.note(&is);
                 let twice = alike(&self.seen, &is);
