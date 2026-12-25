@@ -213,18 +213,36 @@ fn light(car: Entity, lamp: u64, on: bool, or: impl FnOnce()) {
 struct Horn {
     heard: Option<u8>,
     at: Option<f64>,
+    /// When it was last asked, and the longest time between two asks of late: in a long frame a horn that is held is
+    /// sounded again only so much later, so each time it sounds that much longer.
+    asked: Option<f64>,
+    longest: f64,
 }
 
 impl Horn {
     const AGAIN_MS: f64 = 350.0;
+    /// How long it sounds each time: till it is sounded again, at 30 frames a second and quicker.
+    const SOUNDS_MS: f64 = Self::AGAIN_MS + 50.0;
+    /// A frame longer than at 30 a second makes it sound longer by so much more. What is longer than the last is no
+    /// frame: then it wasn't asked for a while.
+    const FRAME_MS: f64 = 34.0;
+    const LONGEST_FRAME_MS: f64 = 300.0;
 
-    fn sounds(&mut self, now: f64, presses: u8, held: bool) -> bool {
+    /// How long it sounds now (ms), if it does.
+    fn sounds(&mut self, now: f64, presses: u8, held: bool) -> Option<u64> {
+        if let Some(was) = self.asked.replace(now) {
+            let gap = now - was;
+            if (0.0..=Self::LONGEST_FRAME_MS).contains(&gap) {
+                // Forgotten bit by bit: some second after a long frame alone it is as before.
+                self.longest = gap.max(self.longest - gap * 0.25);
+            }
+        }
         let new = self.heard.replace(presses).is_some_and(|n| n != presses);
         let go = (new || held) && self.at.is_none_or(|t| now - t >= Self::AGAIN_MS);
-        if go {
-            self.at = Some(now);
-        }
-        go
+        if !go { return None }
+        self.at = Some(now);
+        let longer = if held { (self.longest - Self::FRAME_MS).max(0.0) } else { 0.0 };
+        Some((Self::SOUNDS_MS + longer) as u64)
     }
 }
 
@@ -805,8 +823,8 @@ impl Signals {
     pub fn apply(&mut self, now: f64, car: Entity) {
         let Some((p, heard)) = self.theirs else { return };
         let Some(want) = p.lamps else { return };
-        if self.horn.sounds(now, p.presses, want.horn && now - heard < 3000.0) {
-            tell(PLAY_HORN, car, &[Horn::AGAIN_MS as u64 + 50]);
+        if let Some(ms) = self.horn.sounds(now, p.presses, want.horn && now - heard < 3000.0) {
+            tell(PLAY_HORN, car, &[ms]);
         }
         self.theirs_at = now;
         if self.copy.is_some_and(|c| c.0 != car) {
@@ -1741,11 +1759,42 @@ mod tests {
         }
         assert_eq!((s.presses, s.mine), (1, l(false)));
         let mut h = Horn::default();
-        assert!(!h.sounds(0.0, 4, false));
-        assert!(h.sounds(16.0, 5, false));
-        assert!(!h.sounds(500.0, 5, false));
-        let long = (0..120).filter(|i| h.sounds(1000.0 + f64::from(*i) * 16.0, 6, true)).count();
-        assert_eq!(long, 6);
+        assert!(h.sounds(0.0, 4, false).is_none());
+        assert_eq!(h.sounds(16.0, 5, false), Some(400));
+        assert!(h.sounds(500.0, 5, false).is_none());
+        let long: Vec<u64> = (0..120).filter_map(|i| h.sounds(1000.0 + f64::from(i) * 16.0, 6, true)).collect();
+        assert_eq!(long, [400; 6]);
+    }
+
+    #[test]
+    fn a_held_horn_goes_on_without_a_break_however_long_the_frames() {
+        // Frame after frame of `ms`, some a little longer: from when it first sounds, it sounds till each next time.
+        let breaks = |ms: f64, jitter: f64| {
+            let (mut h, mut until, mut now, mut longest) = (Horn::default(), None::<f64>, 0.0, 0u64);
+            for i in 0..200 {
+                now += ms + if i % 3 == 0 { jitter } else { 0.0 };
+                // It is asked each frame, before the horn is held as well.
+                if let Some(long) = h.sounds(now, 0, i >= 5) {
+                    if until.is_some_and(|u| u < now) { return Err(now) }
+                    until = Some(now + long as f64);
+                    longest = longest.max(long);
+                }
+            }
+            Ok(longest)
+        };
+        for ms in [8.0, 16.0, 1000.0 / 30.0] {
+            assert_eq!(breaks(ms, 0.0), Ok(400), "{ms} ms");
+        }
+        for (ms, jitter) in [(50.0, 10.0), (100.0, 0.0), (210.0, 0.0), (180.0, 40.0), (240.0, 20.0)] {
+            assert!(breaks(ms, jitter).is_ok_and(|l| l as f64 <= 400.0 + ms + jitter), "{ms} ms: {:?}", breaks(ms, jitter));
+        }
+        // A short tap sounds as long as ever, and after one long frame alone it is soon as before.
+        let mut h = Horn::default();
+        h.sounds(0.0, 0, false);
+        assert_eq!(h.sounds(250.0, 1, false), Some(400));
+        assert!(h.sounds(270.0, 1, true).is_none());
+        let after: Vec<u64> = (1..100).filter_map(|i| h.sounds(270.0 + f64::from(i) * 16.0, 1, true)).collect();
+        assert!(after[0] > 400 && after[2..].iter().all(|l| *l == 400), "{after:?}");
     }
 
     #[test]

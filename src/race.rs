@@ -141,7 +141,7 @@ impl Race {
             self.talk.drop_out(&why, Some(say));
         }
         if self.placing() && game::race_off() {
-            self.talk.drop_out("the game failed in what takes the player there", Some("You're out of the race: the game failed in what takes you there. Restart it to race again"));
+            self.talk.drop_out("the game failed in what takes the player there", Some("You're out of the race: the game couldn't get you there. Restart the game to race again"));
         }
         self.keep_up();
         if self.placing() && now - self.mission.0 > MISSION_MS {

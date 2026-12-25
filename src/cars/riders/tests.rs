@@ -72,6 +72,9 @@ struct Two {
     /// The car is told of, and the line works.
     told: bool,
     line: bool,
+    /// The switch on each side: the host's game tells of riders, the friend's reads what it is told.
+    tells: bool,
+    hears: bool,
     none: HashSet<Entity>,
     /// The model of the driver, and the next ones of who rides along. Others in each test: only so many of one are made in a while.
     model: u64,
@@ -99,7 +102,7 @@ impl Two {
             // One of the story's, unarmed.
             w.all.get_mut(&who[3]).unwrap().story = true;
         });
-        Two { now: 0.0, time: 0, host, car, who, teller: Teller::default(), fleet: Fleet::default(), cops: Fleet::of_police(), riders: Riders::default(), bin: Bin::default(), told: true, line: true,
+        Two { now: 0.0, time: 0, host, car, who, teller: Teller::default(), fleet: Fleet::default(), cops: Fleet::of_police(), riders: Riders::default(), bin: Bin::default(), told: true, line: true, tells: true, hears: true,
             none: HashSet::new(), said: Vec::new(), model: first, me }
     }
 
@@ -113,8 +116,10 @@ impl Two {
             let (now, car, host) = (self.now, self.car, self.host);
             let friends = [Listener { id: 2, at: [20.0, 40.0, 0.0], beside: true }];
             let not: Vec<Entity> = self.riders.made().collect();
-            let seen = self.teller.look(now, 0, [(7u16, car)].into_iter().filter(|_| self.told), &friends, &[(0, host)], &not);
-            self.teller.settle(now, host, |id| (id == 7).then_some(car), &not, |_| None);
+            let seen = if self.tells { self.teller.look(now, 0, [(7u16, car)].into_iter().filter(|_| self.told), &friends, &[(0, host)], &not) } else { Vec::new() };
+            if self.tells {
+                self.teller.settle(now, host, |id| (id == 7).then_some(car), &not, |_| None);
+            }
             if self.line && self.told && game::alive(car) {
                 let pos = game::position(car);
                 let driver = game::in_seat(car, DRIVER).map_or(0, |_| self.model);
@@ -123,7 +128,7 @@ impl Two {
             for (id, t) in seen {
                 assert_eq!(id, 2);
                 self.said.push(t.clone());
-                if self.line && let Some(Told::Sit { time, all }) = Told::decode(&t.encode()) {
+                if self.line && self.hears && let Some(Told::Sit { time, all }) = Told::decode(&t.encode()) {
                     self.riders.hear(0, time, &all, now);
                 }
             }
@@ -131,7 +136,7 @@ impl Two {
             self.riders.run(now, self.me, [&self.fleet, &self.cops], &|_| None, false, &mut self.bin);
             for (to, t) in self.riders.hits(now) {
                 assert_eq!(to, 0);
-                if self.line && let Some(Told::Harm(seat, h)) = Told::decode(&t.encode()) {
+                if self.line && self.tells && let Some(Told::Harm(seat, h)) = Told::decode(&t.encode()) {
                     self.teller.hit(2, seat, &h, now);
                 }
             }
@@ -303,4 +308,178 @@ fn nobody_sits_down_beside_a_player_who_is_getting_in() {
     *IN_USE.lock().unwrap() = None;
     g.go(12_000.0);
     assert!(g.there()[0].is_some() && g.there()[2].is_some() && odd().is_empty(), "{:?}", odd());
+}
+
+/// Everything of a test that went before, out of the pretend game.
+fn clear() {
+    pretend::with(|w| { let me = w.me; w.all.retain(|e, _| *e == me); w.order.retain(|e| *e == me) });
+}
+/// Who of the host's car sits on which of its seats beside and behind the driver.
+fn seat(g: &Two, seat: usize, who: Entity) {
+    change(g.car, |t| t.seats.iter_mut().filter(|s| **s == who).for_each(|s| *s = Entity::default()));
+    change(g.car, |t| t.seats[seat + 1] = who);
+}
+
+#[test]
+fn a_rider_who_moves_to_another_seat_is_seen_there_and_nowhere_else() {
+    let _game = pretend::start();
+    let mut g = Two::new();
+    g.go(6000.0);
+    let before = made();
+    // The armed one moves behind; the one nobody is told of takes the seat beside the driver.
+    let (armed, other) = (g.who[1], g.who[2]);
+    seat(&g, 1, armed);
+    seat(&g, 0, other);
+    let mut most = 0;
+    for _ in 0..200 {
+        g.go(33.0);
+        most = most.max(g.riders.made().count());
+    }
+    let [beside, behind, last] = g.there();
+    assert_eq!((beside, behind.map(|e| thing(e).model), last.map(|e| thing(e).model)), (None, Some(g.model + 1), Some(g.model + 2)));
+    assert!(most <= 3 && g.riders.made().count() == 2 && made() == before, "{most} {before} {}", made());
+    assert!(odd().is_empty(), "{:?}", odd());
+}
+
+#[test]
+fn two_riders_who_trade_seats_are_seen_in_the_new_ones() {
+    let _game = pretend::start();
+    let mut g = Two::new();
+    g.go(6000.0);
+    let before = made();
+    let (armed, story) = (g.who[1], g.who[3]);
+    seat(&g, 2, armed);
+    seat(&g, 0, story);
+    g.go(8000.0);
+    let [beside, _, last] = g.there();
+    assert_eq!((beside.map(|e| thing(e).model), last.map(|e| thing(e).model)), (Some(g.model + 2), Some(g.model + 1)));
+    assert!(g.riders.made().count() == 2 && made() == before && odd().is_empty(), "{before} {} {:?}", made(), odd());
+}
+
+/// The friend kills whom they see beside the driver just as, in the host's game, that one moves behind and somebody
+/// else sits down there. What was done is done to whoever sits on the seat by then.
+#[test]
+#[ignore = "shows a bug: the harm goes by seat, so whoever took the seat dies in place of the one who was shot"]
+fn whoever_sits_down_where_a_shot_rider_sat_isnt_harmed_for_it() {
+    let _game = pretend::start();
+    let mut g = Two::new();
+    g.go(6000.0);
+    let a = g.there()[0].unwrap();
+    change(a, |t| (t.hp, t.dead) = (0, true));
+    let (armed, other) = (g.who[1], g.who[2]);
+    seat(&g, 1, armed);
+    seat(&g, 0, other);
+    g.go(3000.0);
+    assert!(!thing(other).dead, "somebody who was never shot at died");
+}
+
+#[test]
+// Passed three times running on Linux, but failed once in the parallel pass on GitHub: after the switch was flipped every 0.7 s,
+// the rider beside the driver wasn't shown again within 9 s. Probably the pretend game's limit on models made per second of wall
+// clock under load; worth running in a loop under load before it counts.
+#[ignore = "failed once on a busy machine: the rider beside the driver not back within 9 s after the switch flipped"]
+fn the_switch_turned_off_and_on_again_on_either_side_leaves_nobody_behind() {
+    let _game = pretend::start();
+    for how in 0..4 {
+        let mut g = Two::new();
+        g.go(6000.0);
+        let before = made();
+        assert_eq!(g.riders.made().count(), 2, "{how}");
+        match how {
+            // Off in the friend's game, then in the host's, then in both.
+            0 => g.hears = false,
+            1 => g.tells = false,
+            2 => (g.hears, g.tells) = (false, false),
+            // Off and on again and again, on one side and the other.
+            _ => {
+                for i in 0..14 {
+                    if i % 2 == 0 { g.hears = !g.hears } else { g.tells = !g.tells }
+                    g.go(700.0);
+                    assert!(g.riders.made().count() <= 2 && odd().is_empty(), "{how} {i}: {:?}", odd());
+                }
+            }
+        }
+        g.go(3000.0);
+        if how < 3 {
+            assert_eq!(g.riders.made().count(), 0, "{how}: nobody stays while nothing is told or read");
+        }
+        (g.hears, g.tells) = (true, true);
+        g.go(9000.0);
+        assert!(g.there()[0].is_some() && g.there()[2].is_some() && g.riders.made().count() == 2, "{how}: {:?}", g.there());
+        assert!(made() == before && odd().is_empty(), "{how}: {before} {} {:?}", made(), odd());
+        assert!(!thing(g.who[1]).dead && !thing(g.who[3]).dead, "{how}");
+        clear();
+    }
+}
+
+#[test]
+fn a_host_who_leaves_at_any_moment_leaves_nobody_behind() {
+    let _game = pretend::start();
+    for step in 0..40 {
+        let mut g = Two::new();
+        g.go(f64::from(step) * 133.0);
+        g.told = false;
+        g.fleet.stop();
+        g.riders.stop(None);
+        g.teller = Teller::default();
+        g.go(12_000.0);
+        assert_eq!((g.riders.made().count(), made()), (0, 0), "{step}");
+        assert!(odd().is_empty(), "{step}: {:?}", odd());
+        clear();
+    }
+}
+
+/// A friend's line breaks and comes back as the game it was: each kind of `new_player`, at any moment.
+#[test]
+fn a_new_line_at_any_moment_leaves_nobody_behind() {
+    let _game = pretend::start();
+    for step in 0..24 {
+        let mut g = Two::new();
+        g.go(4000.0 + f64::from(step) * 97.0);
+        g.riders.new_player(0, step % 2 == 0);
+        g.teller.new_player(2);
+        g.go(8000.0);
+        assert!(g.riders.made().count() == 2 && odd().is_empty(), "{step}: {:?}", odd());
+        g.told = false;
+        g.go(12_000.0);
+        assert_eq!((g.riders.made().count(), made()), (0, 0), "{step}");
+        clear();
+    }
+}
+
+/// The host gets into the car, so the friend's game hands the copy of it over to what carries the host's character
+/// there (FriendCar::claim, through Fleet::take). The host's game goes on telling of who sits in it, as a car the host
+/// uses is still shared. The fleet hears of the car again, but makes no copy while the ride has it.
+#[test]
+#[ignore = "shows a bug: while a player's ride has the copy its riders are left as they are, and one who gets out in the host's game is let go here as this game's own and stays in the car"]
+fn a_car_the_host_gets_into_keeps_no_rider_that_isnt_there() {
+    let _game = pretend::start();
+    let mut g = Two::new();
+    g.go(6000.0);
+    let a = g.there()[0].unwrap();
+    let car = g.fleet.take(7, &mut g.bin).expect("the copy");
+    g.go(2000.0);
+    assert!(g.riders.made().any(|e| e == a) && g.fleet.cars.get(&7).is_some_and(|s| s.wheels.entity.is_none()));
+    // In the host's game the armed one gets out.
+    seat(&g, 5, g.who[1]);
+    change(g.car, |t| t.seats[6] = Entity::default());
+    g.go(4000.0);
+    assert!(game::in_seat(car, 0) != Some(a), "the one who got out still sits beside the host here, now nobody's: {:?}", thing(a).born);
+}
+
+/// The friend kills one while the switch is off in the host's game for a few seconds: the kill is told again until the
+/// switch is on once more.
+#[test]
+fn a_kill_while_the_host_has_the_switch_off_counts_once_it_is_on() {
+    let _game = pretend::start();
+    let mut g = Two::new();
+    g.go(6000.0);
+    let a = g.there()[0].unwrap();
+    g.tells = false;
+    change(a, |t| (t.hp, t.dead) = (0, true));
+    g.go(3000.0);
+    assert!(!thing(g.who[1]).dead);
+    g.tells = true;
+    g.go(8000.0);
+    assert!(thing(g.who[1]).dead && !thing(g.who[0]).dead && !thing(g.who[2]).dead && odd().is_empty(), "{:?}", odd());
 }

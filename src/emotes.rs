@@ -73,11 +73,11 @@ impl Emotes {
 
     pub fn next(&mut self, now: f64, me: Entity, extras: bool) -> Option<&'static str> {
         if !can() {
-            return Some("Emotes don't work in this game version");
+            return Some("Emotes don't work on this game version");
         }
         let seen = see(me);
         if !seen.free || seen.moving || seen.active && self.0.is_none() {
-            return Some("Stand still on your own feet first");
+            return Some("Stand still on foot first");
         }
         match after(self.0.as_ref().map(|p| p.at), extras) {
             Some(at) => {
