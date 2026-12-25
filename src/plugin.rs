@@ -1121,7 +1121,7 @@ impl App {
             Act::Log => self.set.log ^= true,
             Act::HostAtStart => {
                 self.set.host_at_start ^= true;
-                self.say(if self.set.host_at_start { "From the next start on you host by yourself" } else { "You only host when you create a game" });
+                self.say(if self.set.host_at_start { "Autohost is on: from the next start on your game is created by itself" } else { "Autohost is off" });
             }
             Act::Look => {
                 self.set.look = (self.set.look + 1) % crate::menu::LOOKS.len() as u8;
