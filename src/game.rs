@@ -1505,6 +1505,10 @@ pub fn fill_hands(on: bool) {
 
 pub fn make_asked() {
     release_models();
+    let_go_of(&mut UNDONE.lock().unwrap_or_else(|e| e.into_inner()), |task| look(task).is_none_or(|t| t.0), |pin| {
+        // SAFETY: the pin came from the hook and is released once.
+        unsafe { (api().script_object_unpin)(pin) };
+    });
     let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     asked.retain(|a| a.strong_count() > 0);
     if asked.is_empty() || !owns_things() {
@@ -1782,11 +1786,23 @@ impl Creating {
     }
 }
 
+/// Orders nobody waits for any more that the game isn't done with. It writes the outcome into them whenever that is,
+/// also after a minute in a menu, so each stays held until then. That it wasn't is how games ended before version 12.
+static UNDONE: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn let_go_of(undone: &mut Vec<(u64, u64)>, over: impl Fn(u64) -> bool, mut unpin: impl FnMut(u64)) {
+    undone.retain(|(task, pin)| {
+        let done = over(*task);
+        if done { unpin(*pin) }
+        !done
+    });
+}
+
 impl Drop for Asked {
     fn drop(&mut self) {
-        if let Asked::Running { pin, .. } = self {
-            // SAFETY: the pin came from the hook and is released once.
-            unsafe { (api().script_object_unpin)(*pin) };
+        if let Asked::Running { task, pin } = *self {
+            let mut undone = UNDONE.lock().unwrap_or_else(|e| e.into_inner());
+            undone.push((task, pin));
         }
     }
 }
@@ -2001,6 +2017,18 @@ pub fn visible(e: Entity, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_order_nobody_waits_for_is_held_until_the_game_is_done_with_it() {
+        let mut undone = vec![(1, 11), (2, 22), (3, 33)];
+        let mut let_go = Vec::new();
+        let_go_of(&mut undone, |task| task == 2, |pin| let_go.push(pin));
+        assert_eq!((&undone[..], &let_go[..]), (&[(1, 11), (3, 33)][..], &[22][..]));
+        let_go_of(&mut undone, |_| false, |pin| let_go.push(pin));
+        assert_eq!(let_go.len(), 1);
+        let_go_of(&mut undone, |_| true, |pin| let_go.push(pin));
+        assert!(undone.is_empty() && let_go == [22, 11, 33]);
+    }
 
     #[test]
     fn what_a_function_is_is_the_same_the_first_time_and_ever_after() {

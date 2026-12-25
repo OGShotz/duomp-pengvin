@@ -11,9 +11,10 @@ const DONE: usize = 132;
 const PLACES: usize = 0x500;
 const _: () = assert!(super::COUNTS + super::NAMES.len() * 4 <= PLACES && PLACES + 32 * 16 <= super::KEEP);
 
-/// Time in parts of a million ticks. One held for a thousand of them, some 0.3 s, is never given back.
+/// Time in parts of a million ticks. One held for 8000 of them, some 2.5 s, is never given back. A thread can stand
+/// still for a third of a second when memory runs short, and what it had half made was read then.
 const SINCE: u8 = 20;
-const LOST: u32 = 1024;
+const LOST: u32 = if cfg!(test) { 1024 } else { 8192 };
 
 /// r10 is the outline; leaves its place in rcx, and rdx changed.
 fn place(c: &mut Code, data: usize) {
@@ -34,6 +35,10 @@ fn works(data: usize, back: usize, made: usize) -> Vec<u8> {
     c.put(&[0x31, 0xC0, 0xF0, 0x4C, 0x0F, 0xB1, 0x11]); // xor eax, eax; lock cmpxchg [rcx], r10
     let mine = c.0.len() + 2;
     c.put(&[0x0F, 0x84, 0, 0, 0, 0]); // je mine
+    // This very thread holds it, for the outline it was asked for in the middle of another: it would wait for itself.
+    c.put(&[0x65, 0x8B, 0x14, 0x25, 0x48, 0, 0, 0, 0x39, 0x51, 8]); // mov edx, gs:[48h]; cmp [rcx+8], edx
+    let own = c.0.len() + 2;
+    c.put(&[0x0F, 0x84, 0, 0, 0, 0]); // je own
     c.put(&[0x49, 0x89, 0xC1, 0x4D, 0x85, 0xDB]); // mov r9, rax; test r11, r11
     let waited = c.hop(0x75);
     c.count(data, WORKS);
@@ -49,13 +54,16 @@ fn works(data: usize, back: usize, made: usize) -> Vec<u8> {
         c.put(&[0x0F, how]).put(&by.to_le_bytes());
     };
     back_to(&mut c, 0x82, still);
-    c.put(&[0x83, 0x79, 8, 0]); // cmp dword [rcx+8], 0: somebody just took it, and hasn't said since when
+    c.put(&[0x48, 0x8B, 0x51, 8, 0x85, 0xD2]); // mov rdx, [rcx+8]; test edx, edx: somebody just took it, and hasn't said since when
     back_to(&mut c, 0x84, still);
     c.put(&[0x48, 0xC1, 0xE8, SINCE, 0x2B, 0x41, 12, 0x3D]).put(&LOST.to_le_bytes()); // shr rax, SINCE; sub eax, [rcx+12]; cmp eax, LOST
     // Its thread only stands still, with the lists half made: nothing to be read. A hitch is better than that. The
     // comparison knows less than none (jl): the next one may have taken it a moment after this one looked at the time.
     back_to(&mut c, 0x8C, still);
-    c.put(&[0xC7, 0x41, 8, 0, 0, 0, 0, 0x48, 0xC7, 0x01, 0, 0, 0, 0]); // mov dword [rcx+8], 0; mov qword [rcx], 0
+    // All who wait come here together: one of them frees it, or the last would free it under whoever took it since.
+    c.put(&[0x48, 0x89, 0xD0, 0x31, 0xD2, 0xF0, 0x48, 0x0F, 0xB1, 0x51, 8]); // mov rax, rdx; xor edx, edx; lock cmpxchg [rcx+8], rdx
+    back_to(&mut c, 0x85, still);
+    c.put(&[0x48, 0xC7, 0x01, 0, 0, 0, 0]); // mov qword [rcx], 0
     c.land(free);
     c.put(&[0x4D, 0x39, 0xD1]); // cmp r9, r10
     back_to(&mut c, 0x85, again); // jne again: another outline that has the same place
@@ -64,6 +72,8 @@ fn works(data: usize, back: usize, made: usize) -> Vec<u8> {
     c.0[mine..mine + 4].copy_from_slice(&far.to_le_bytes());
     c.put(&NOW).put(&[0x48, 0xC1, 0xE8, SINCE, 0x89, 0x41, 12]); // shr rax, SINCE; mov [rcx+12], eax
     c.put(&[0x65, 0x8B, 0x04, 0x25, 0x48, 0, 0, 0, 0x89, 0x41, 8]); // mov eax, gs:[48h]; mov [rcx+8], eax
+    let far = (c.0.len() - (own + 4)) as u32;
+    c.0[own..own + 4].copy_from_slice(&far.to_le_bytes());
     c.put(&[0x58]); // pop rax
     c.put(&WORKS_IS).put(&jump(back));
     c.0
@@ -204,6 +214,66 @@ mod tests {
             assert!(all.into_iter().all(|t| t.join().unwrap() == (0, false)));
             assert_eq!(first.join().unwrap(), 1);
         });
+    }
+
+    #[test]
+    fn one_asked_for_in_the_middle_of_another_doesnt_wait_for_itself() {
+        type Asks = extern "win64" fn(u64, u64) -> u32;
+        static ASK: std::sync::OnceLock<(Asks, u64, u64, u64)> = std::sync::OnceLock::new();
+        static INNER: AtomicU32 = AtomicU32::new(0);
+        extern "win64" fn job(outline: u64) {
+            let (ask, outer, inner, shape) = *ASK.get().unwrap();
+            if outline == outer + 0x70 { INNER.store(ask(inner, shape) + 1, SeqCst) }
+        }
+        let (ask, data) = asks(job);
+        let cars: Vec<Vec<u64>> = (0..400).map(|_| thing(&[])).collect();
+        let place = |car: u64| (car as u32).wrapping_add(0x70).wrapping_mul(0x9E37_79B1) >> 27;
+        let outer = at(&cars[0]);
+        let inner = cars[1..].iter().map(|c| at(c)).find(|c| place(*c) == place(outer)).expect("one with the same place");
+        let shape = thing(&[]);
+        assert!(ASK.set((ask, outer, inner, at(&shape))).is_ok());
+        let began = Instant::now();
+        assert_eq!(ask(outer, at(&shape)), 1);
+        assert_eq!(INNER.load(SeqCst), 2, "worked out as well");
+        assert!(began.elapsed() < Duration::from_millis(100), "{:?}", began.elapsed());
+        assert!(free(data));
+    }
+
+    #[test]
+    fn of_all_who_wait_for_one_that_never_ends_one_frees_its_place() {
+        static GO_ON: AtomicBool = AtomicBool::new(false);
+        static BEGUN: AtomicBool = AtomicBool::new(false);
+        static LOST_ONE: AtomicU64 = AtomicU64::new(0);
+        static AT_IT: AtomicU32 = AtomicU32::new(0);
+        static TWO: AtomicBool = AtomicBool::new(false);
+        extern "win64" fn job(outline: u64) {
+            if outline == LOST_ONE.load(SeqCst) {
+                BEGUN.store(true, SeqCst);
+                while !GO_ON.load(SeqCst) { std::thread::yield_now() }
+            } else {
+                TWO.fetch_or(AT_IT.fetch_add(1, SeqCst) != 0, SeqCst);
+                std::thread::sleep(Duration::from_micros(300));
+                AT_IT.fetch_sub(1, SeqCst);
+            }
+        }
+        let (ask, data) = asks(job);
+        let cars: Vec<Vec<u64>> = (0..400).map(|_| thing(&[])).collect();
+        let place = |car: u64| (car as u32).wrapping_add(0x70).wrapping_mul(0x9E37_79B1) >> 27;
+        let lost = at(&cars[0]);
+        let other = cars[1..].iter().map(|c| at(c)).find(|c| place(*c) == place(lost)).expect("one with the same place");
+        let shape = thing(&[]);
+        let shape = at(&shape);
+        LOST_ONE.store(lost + 0x70, SeqCst);
+        std::thread::scope(|s| {
+            let first = s.spawn(move || ask(lost, shape));
+            while !BEGUN.load(SeqCst) { std::thread::yield_now() }
+            let all: Vec<_> = (0..6).map(|_| s.spawn(move || (0..40).map(|_| ask(other, shape)).sum::<u32>())).collect();
+            assert!(all.into_iter().map(|t| t.join().unwrap()).sum::<u32>() > 0);
+            GO_ON.store(true, SeqCst);
+            first.join().unwrap();
+        });
+        assert!(!TWO.load(SeqCst), "two at once");
+        assert!(free(data));
     }
 
     #[test]

@@ -119,7 +119,9 @@ fn turn_with(steps: bool) -> Turn {
     // SAFETY: a plain question.
     let me = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     let (turn, waited) = take(word, me, left, at_it, || steps && crate::world::physics_at_work());
-    if stuck(&STUCK, frame, turn.clear, waited.is_some_and(|w| w >= BUDGET / 2) && super::events::at_work(true)) {
+    // A turn for events doesn't look at everyone, so that it went well says nothing of those it left out.
+    let clear = turn.clear && (steps || !super::events::at_work(true));
+    if stuck(&STUCK, frame, clear, waited.is_some_and(|w| w >= BUDGET / 2) && super::events::at_work(true)) {
         super::events::forget();
     }
     if let Some(waited) = waited {
