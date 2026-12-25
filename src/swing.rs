@@ -250,7 +250,7 @@ impl Swings {
             let there = game::alive(g.who);
             let over = body != Some(g.who) || now - g.since > MOST_MS || now - g.since > BEGIN_MS && !swings(g.who);
             if !there || over && !fights(g.who) {
-                self.stop();
+                self.over();
                 return false;
             }
             if over && g.ended.is_none_or(|e| now - e.1 > 500.0) {
@@ -291,7 +291,14 @@ impl Swings {
         self.going.as_ref().filter(|g| g.ended.is_some_and(|e| now - e.0 > STUCK_MS)).map(|g| g.who)
     }
 
+    /// The friend is gone. One who comes back counts from 1 again: what was heard last mustn't hide their first swing.
     pub fn stop(&mut self) {
+        self.over();
+        (self.heard, self.heard_fall) = (None, None);
+    }
+
+    /// Each is told twice, so what was heard last stays known here, or the second would show it again.
+    fn over(&mut self) {
         (self.next, self.fallen) = (None, None);
         if let Some(g) = self.going.take() {
             quit(g.who);
@@ -398,6 +405,20 @@ mod tests {
         let (n, harmless) = seen(&mut s, 1, 3000.0, e, me);
         assert!(n == 0 && harmless < 1000.0 && fists() == 1.0 && s.going.is_none(), "{harmless}");
         assert_eq!(pretend::often(HARM), 1);
+    }
+
+    #[test]
+    fn a_swing_told_twice_is_shown_once_and_one_who_comes_back_counts_from_the_start() {
+        let _game = pretend::start();
+        let (e, me) = (pretend::add(at(0.0)), pretend::add(at(1.0)));
+        let mut s = Swings::default();
+        assert_eq!(seen(&mut s, 1, 48.0, e, me).0, 1);
+        // Their body goes while it swings, and the second telling comes after that.
+        s.run(pretend::time().unwrap().1, None, |_| Some(me));
+        s.run(pretend::time().unwrap().1, None, |_| Some(me));
+        assert_eq!(seen(&mut s, 1, 5000.0, e, me).0, 0);
+        s.stop();
+        assert_eq!(seen(&mut s, 1, 48.0, e, me).0, 1);
     }
 
     #[test]

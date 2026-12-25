@@ -367,14 +367,14 @@ fn in_the_way(here: [f32; 3], ahead: [f32; 3], spot: [f32; 3]) -> bool {
 
 /// Where one that belongs at `due` can be made. A new one stands still at first and would be driven into just ahead of
 /// a player who goes fast, so one that moves on is made where it will be in a moment. None: it has to wait.
-fn born_at(here: [f32; 3], ahead: [f32; 3], due: [f32; 3], vel: [f32; 3]) -> Option<[f32; 3]> {
+fn born_at(here: [f32; 3], ahead: [f32; 3], due: [f32; 3], vel: [f32; 3], look: impl FnOnce()) -> Option<[f32; 3]> {
     if !in_the_way(here, ahead, due) {
         return Some(due);
     }
     if distance(vel, [0.0; 3]) < 5.0 {
         return None;
     }
-    places::look();
+    look();
     [0.6, 1.0].into_iter().map(|s| std::array::from_fn(|i| due[i] + vel[i] * s))
         .find(|on| distance(*on, here) > distance(due, here) && !in_the_way(here, ahead, *on) && places::near(&[*on], CONTACT).is_empty())
 }
@@ -854,7 +854,7 @@ impl FriendCar {
                 if !self.wheels.busy() && !self.presets.friend_ready(r.model, *self.since.get_or_insert(now), now) {
                     return None;
                 }
-                let at = if self.wheels.busy() { Some(r.pos) } else { born_at(game::position(me), ahead_of(me, mine), r.pos, r.vel) };
+                let at = if self.wheels.busy() { Some(r.pos) } else { born_at(game::position(me), ahead_of(me, mine), r.pos, r.vel, places::look) };
                 if at.is_none() && now - *self.blocked.get_or_insert(now) < 1500.0 {
                     return None;
                 }
@@ -2046,10 +2046,12 @@ impl Fleet {
             self.next_at = now + 100.0;
         }
         if !paced && !wait && !self.busy() && now >= self.next_at {
+            // Once for all that wait, not for each.
+            let looked = std::cell::LazyCell::new(places::look);
             let wanting: Vec<&Shown> = self.cars.values().filter(|s| !held.contains(&s.car.id) && !s.making() && s.wants(now) && (s.wheels.entity.is_some() || made() < most)
-                && now - s.heard < FORGET_MS && (s.wheels.entity.is_some() || distance(s.car.pos, ahead) < MAKE_FAR && born_at(here, ahead, s.due(now), s.velocity(now)).is_some() && self.presets.ready(s.car.id, s.car.model, s.since, now))).collect();
+                && now - s.heard < FORGET_MS && (s.wheels.entity.is_some() || distance(s.car.pos, ahead) < MAKE_FAR && born_at(here, ahead, s.due(now), s.velocity(now), || *std::cell::LazyCell::force(&looked)).is_some() && self.presets.ready(s.car.id, s.car.model, s.since, now))).collect();
             let used = std::cell::LazyCell::new(|| {
-                places::look();
+                std::cell::LazyCell::force(&looked);
                 mine.into_iter().chain(self.not.iter().copied()).chain(self.cars.values().filter_map(|s| s.wheels.entity.or(s.twin.map(|t| t.0)))).collect::<HashSet<Entity>>()
             });
             let own = |at: [f32; 3]| -> Vec<Nearby> {
@@ -2275,7 +2277,7 @@ impl Shown {
         }
         let Some(e) = self.wheels.entity else {
             if start || self.wheels.busy() {
-                let at = if self.wheels.busy() { None } else { born_at(player_pos, ahead, pos, self.velocity(now)) };
+                let at = if self.wheels.busy() { None } else { born_at(player_pos, ahead, pos, self.velocity(now), places::look) };
                 self.wheels.make(now, c.model, at.unwrap_or(pos), c.rot[2]);
             }
             return;

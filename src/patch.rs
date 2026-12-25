@@ -278,7 +278,7 @@ fn entering(data: usize, n: usize, look: usize, back: usize, none: usize) -> Vec
     c.put(&ENTERING[7..12]).call_for(&[0xFF, 0x25, 8, 0, 0, 0], back).put(&look.to_le_bytes()); // mov edx, 9Dh; jmp [look]
     c.land(a);
     c.land(b);
-    c.count(data, n).put(&jump(none));
+    c.count(data, n).put(&[0x31, 0xC0]).put(&jump(none)); // xor eax, eax: the game leaves there with nothing found
     c.0
 }
 
@@ -562,7 +562,8 @@ fn sites(b: usize, data: usize) -> Vec<Site> {
             0x225_92D5,
             &[0xC7, 0x05, 0x19, 0xF6, 0xB7, 0x04, 0xCD, 0xCC, 0xCC, 0x3D, 0x83, 0x3D, 0xCA, 0xE5, 0x91, 0x08, 0],
             &|back| opens(data, 4, b + SPEEDS + 8, b + FLAG, back, b + 0x225_94AC),
-        ),
+        )
+        .out(b + 0x225_94AC, &[0x83, 0x7E, 8, 0, 0x74, 7]),
         site(0x1F6_8F75, &EASES, &|back| stores(data, 5, 1, &EASES[..14], b + SPEEDS + 8, None, back)),
         site(0x3E9_57C2, &[0xC5, 0xFA, 0x11, 0x05, 0x2A, 0x31, 0xF4, 0x02, 0x83, 0x3D, 0xDF, 0x20, 0xCE, 0x06, 0], &|back| stores(data, SCRIPTS, 0, &[], b + SPEEDS + 4, flag, back)),
         site(0x0C4_A8DC, &[0xC5, 0xFA, 0x11, 0x05, 0x18, 0xE0, 0x18, 0x06, 0x83, 0x3D, 0xC5, 0xCF, 0xF2, 0x09, 0], &|back| stores(data, 7, 0, &[], b + SPEEDS + 12, flag, back)),
@@ -581,7 +582,9 @@ fn sites(b: usize, data: usize) -> Vec<Site> {
         site(0xF9_7642, &COMPONENT, &|back| component(data, 20, back, b + 0xF9_771F)).out(b + 0xF9_771F, &[0x31, 0xDB, 0xEB, 0xD6]),
         site(0x4E6_EA20, &SEATING, &|back| seating(data, 21, back, b + 0x4E6_EA36, b + 0x4E6_EA39)).out(b + 0x4E6_EA36, &[0x31, 0xC0, 0xC3, 0xE9]),
         site(0x506_97FF, &CRASH_CAMERA, &|_| crash_camera(data, 22, b + 0x506_9831, b + 0x506_98B9, b + 0x506_9817))
-            .out(b + 0x506_9817, &[0x49, 0x83, 0xC5, 8, 0x4D, 0x39, 0xEE]),
+            .out(b + 0x506_9817, &[0x49, 0x83, 0xC5, 8, 0x4D, 0x39, 0xEE])
+            .out(b + 0x506_9831, &[0x48, 0x8B, 0x86, 0x98, 2, 0, 0])
+            .out(b + 0x506_98B9, &[0x48, 0xC7, 0x86, 0x98, 2, 0, 0]),
         site(0xAF_EFD1, &RIM, &|back| rim(data, 23, back, b + 0xAF_F02C)).out(b + 0xAF_F02C, &[0x48, 0x83, 0xC4, 0x38, 0x5B, 0x5D, 0x5F, 0x5E]),
         site(0x443_32A8, &OWNER, &|back| owner(data, 24, b + 0x117_74D0, back, b + 0x443_3367)).out(b + 0x443_3367, &[0x31, 0xED, 0x41, 0x80, 0xBE, 0x56, 1, 0, 0, 1]),
         site(0x255_FD10, &SHOWN, &|back| shown(data, SHOW_GUNS, back)),
@@ -657,10 +660,10 @@ fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
-    fn NtGetNextThread(process: HANDLE, last: HANDLE, access: u32, attributes: u32, flags: u32, next: *mut HANDLE) -> i32;
+    pub(crate) fn NtGetNextThread(process: HANDLE, last: HANDLE, access: u32, attributes: u32, flags: u32, next: *mut HANDLE) -> i32;
 }
 
-const NO_MORE: i32 = 0x8000_001A_u32 as i32;
+pub(crate) const NO_MORE: i32 = 0x8000_001A_u32 as i32;
 
 #[repr(C, align(16))]
 struct Registers(CONTEXT);
@@ -1305,9 +1308,10 @@ mod tests {
     #[test]
     fn questions_about_what_is_gone_are_answered_with_none() {
         let look = made(|_| vec![0x89, 0xD0, 0xC3]).0; // mov eax, edx; ret
-        let (f, data) = go(RAX_IS_FIRST, |d| entering(d, 10, look, end(&[]), way(2)));
+        // What the game does there hands on what is in rax: nothing, or what was asked about would pass for an answer.
+        let (f, data) = go(RAX_IS_FIRST, |d| entering(d, 10, look, end(&[]), end(&[])));
         let (a, bare) = (thing(&[(0x650, 1)]), thing(&[]));
-        assert_eq!((f(a.as_ptr(), NONE), f(bare.as_ptr(), NONE), f(NONE, NONE), counted(data, 10)), (0x9D, 2, 2, 2));
+        assert_eq!((f(a.as_ptr(), NONE), f(bare.as_ptr(), NONE), f(NONE, NONE), counted(data, 10)), (0x9D, 0, 0, 2));
 
         let (f, data) = go(RAX_IS_FIRST, |d| health(d, 11, way(1), way(2)));
         let whole = thing(&[(0x68, 1)]);

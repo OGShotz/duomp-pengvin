@@ -34,7 +34,7 @@ fn on(running: &[u32]) -> Option<String> {
 }
 
 pub fn why() -> Option<String> {
-    on(&world::threads().iter().map(|t| t.hash).collect::<Vec<_>>())
+    on(&world::running())
 }
 
 #[cfg(test)]

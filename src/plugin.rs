@@ -327,6 +327,12 @@ impl Leap {
         self.kept_in.is_some_and(|k| k.0 == car && k.1 >= OUTS)
     }
 
+    /// Whether the player, who couldn't be got out of it, still sits in `car` far from the friend, who is `there`: it isn't
+    /// the friend's vehicle meanwhile, also not by its number, or it would be put to them with the player in it.
+    fn keeps(&self, car: Entity, mine: Option<(Entity, i32)>, there: [f32; 3]) -> bool {
+        self.holds(car) && mine.is_some_and(|m| m.0 == car) && distance(game::position(car), there) > LEAPT
+    }
+
     /// Whether one of them went where nobody could have driven, or the vehicle stays behind although it was put after
     /// them. `here`: the vehicle, `there`: where the friend has it, `drives`: whether the player here does.
     fn look(&mut self, now: f64, car: Entity, here: [f32; 3], there: [f32; 3], speed: f32, drives: bool) -> Moved {
@@ -3319,7 +3325,7 @@ impl App {
             Moved::Theirs => {}
         }
         // Nobody can go after them: the friend's copy is made anew where they are, and this one stays with the player.
-        if (game::teleport_off() || self.leap.holds(car)) && self.friend_car.entity() == Some(car) {
+        if off > LEAPT && (game::teleport_off() || self.leap.holds(car)) && self.friend_car.entity() == Some(car) {
             (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player can't go after them and keeps this vehicle"));
             self.friend_car.part();
             return true;
@@ -3415,7 +3421,7 @@ impl App {
         }
         let near = if cars::sides::owner_of(r.id).is_some() { 6.0 } else if self.fleet.has_number(r.id) || self.cop_fleet.has_number(r.id) { 0.0 } else { (2.2 + distance(r.vel, [0.0; 3]) * 0.1).min(3.5) };
         let sat_in = |e: &Entity| mine.is_some_and(|m| m.1 != i32::from(r.seat)) && game::model(*e) == r.model && distance(game::position(*e), r.pos) < near && !self.knows_car(*e);
-        let mine_by_number = self.my_numbered(r.id).or_else(|| mine.map(|m| m.0).filter(sat_in));
+        let mine_by_number = self.my_numbered(r.id).or_else(|| mine.map(|m| m.0).filter(sat_in)).filter(|e| !self.leap.keeps(*e, mine, r.pos));
         let real = mine_by_number;
         let who = self.whose.or(self.partner).unwrap_or(HOST_ID);
         let mut own = std::mem::take(&mut self.friend_car);
@@ -4006,6 +4012,22 @@ mod tests {
             l.gave_up(now + 6000.0, car, false);
             assert!(l.out.is_none() && !l.holds(car) && l.barred > now + 15_000.0);
         }
+    }
+
+    #[test]
+    fn a_vehicle_the_player_cant_leave_isnt_the_friends_until_they_are_out_or_together_again() {
+        use crate::game::pretend;
+        let _game = pretend::start();
+        let car = pretend::add(pretend::Thing { car: true, ..Default::default() });
+        let (near, gone) = ([20.0, 0.0, 0.0], [905.0, 0.0, 0.0]);
+        let mut l = Leap::default();
+        l.gave_up(0.0, car, true);
+        assert!(!l.keeps(car, Some((car, 0)), gone), "the first try");
+        l.gave_up(3000.0, car, true);
+        for seat in [DRIVER, 0] {
+            assert!(l.keeps(car, Some((car, seat)), gone) && !l.keeps(car, Some((car, seat)), near));
+        }
+        assert!(!l.keeps(car, None, gone) && !l.keeps(Entity { lo: 99, hi: 0 }, Some((car, 0)), gone));
     }
 
     #[test]

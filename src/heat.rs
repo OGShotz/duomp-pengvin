@@ -89,18 +89,34 @@ fn find(from: usize, to: usize, found: &mut Vec<usize>) {
     }
 }
 
+/// What was read is our own copy in the same memory that is searched: it is passed over, and wiped before it is given
+/// back, or a later search finds it, takes it for one of the game's and looks no further than there.
 fn look(at: usize, n: usize, found: &mut Vec<usize>) {
-    let Some(b) = world::bytes(at, n) else { return };
+    let Some(mut b) = world::bytes(at, n) else { return };
+    let ours = b.as_ptr() as usize..b.as_ptr() as usize + b.len();
     for o in levels_in(&b) {
         let Some(r) = (at + o).checked_sub(LEVEL_AT) else { continue };
-        if found.len() < MOST && !found.contains(&r) && world::bytes(r, RECORD).is_some_and(|b| level(&b).is_some()) {
+        if found.len() < MOST && !found.contains(&r) && !(r < ours.end && r + RECORD > ours.start) && level_at(r).is_some() {
             found.push(r);
         }
     }
+    wipe(&mut b);
+}
+
+fn wipe(b: &mut [u8]) {
+    b.fill(0);
+    std::hint::black_box(b); // or it is left out: nobody reads it any more
+}
+
+fn level_at(r: usize) -> Option<usize> {
+    let mut b = world::bytes(r, RECORD)?;
+    let l = level(&b);
+    wipe(&mut b);
+    l
 }
 
 fn end(r: usize) -> Option<usize> {
-    let was = level(&world::bytes(r, RECORD)?)?;
+    let was = level_at(r)?;
     if crate::wine::on() {
         return crate::wine::write(r + LEVEL_AT, &[0; 4]).then_some(was);
     }
@@ -141,6 +157,13 @@ impl Heat {
         if stars > 0 {
             (self.due, self.left) = (None, 0);
         }
+        // The records found before are ended at once, also while a new search still runs: that one can take seconds.
+        if stars == 0 && self.began > 0.0 && now - self.began < WATCH_MS {
+            self.known.iter().filter_map(|r| end(*r)).for_each(|l| {
+                self.ended += 1;
+                game::note(&format!("heat: a known record ended, level {l}, {:.1} s after the stars", (now - self.began) / 1000.0));
+            });
+        }
         let got = match self.looking.as_ref().map(Receiver::try_recv) {
             Some(Ok(all)) => Some(all),
             Some(Err(TryRecvError::Empty)) => return,
@@ -150,12 +173,6 @@ impl Heat {
             }
             None => None,
         };
-        if stars == 0 && self.began > 0.0 && now - self.began < WATCH_MS {
-            self.known.iter().filter_map(|r| end(*r)).for_each(|l| {
-                self.ended += 1;
-                game::note(&format!("heat: a known record ended, level {l}, {:.1} s after the stars", (now - self.began) / 1000.0));
-            });
-        }
         if let Some(all) = got {
             let levels: Vec<usize> = if stars == 0 { all.iter().filter_map(|r| end(*r)).collect() } else { Vec::new() };
             game::note(&format!("heat: {} record(s) found, ended levels {levels:?}, {} ended so far, {:.1} s after the stars", all.len(), self.ended, (now - self.began) / 1000.0));
@@ -238,6 +255,26 @@ mod tests {
         let changed: Vec<usize> = (0..m.len()).filter(|i| m[*i] != before[*i]).collect();
         assert_eq!(changed, [64 + LEVEL_AT / 8]);
         assert!(end(8).is_none());
+    }
+
+    #[test]
+    fn a_search_never_takes_its_own_copies_for_records() {
+        // The copy is made in memory that was read before, and looked through as part of what comes after it.
+        let mut m = vec![0u64; 1 << 17];
+        for (i, c) in record(LEVELS[3]).chunks_exact(8).enumerate() {
+            m[4096 + i] = u64::from_le_bytes(c.try_into().unwrap());
+        }
+        let m = std::hint::black_box(m);
+        let r = &raw const m[4096] as usize;
+        for _ in 0..20 {
+            let mut found = Vec::new();
+            look(m.as_ptr() as usize, m.len() * 8, &mut found);
+            assert_eq!(found, [r]);
+            assert_eq!(level_at(r), Some(4));
+        }
+        let mut b = record(LEVELS[3]);
+        wipe(&mut b);
+        assert!(b.iter().all(|b| *b == 0));
     }
 
     #[test]

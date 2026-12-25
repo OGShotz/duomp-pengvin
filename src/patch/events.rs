@@ -89,11 +89,14 @@ pub(super) fn ends(data: usize, turns: Turns, is: &[u8], back: usize) -> Vec<u8>
         c.land(other);
         c.put(&[0x5A, 0x58]); // pop rdx, rax
     }
-    c.put(&[0x48, 0xB9]).put(&(data + turns.at).to_le_bytes()).put(&[0x83, 0x39, 0]); // mov rcx, at them; cmp dword [rcx], 0
+    c.put(&[0x50, 0x52, 0x48, 0xB9]).put(&(data + turns.at).to_le_bytes()).put(&[0x8B, 0x01]); // push rax, rdx; mov rcx, at them; mov eax, [rcx]
+    let again = c.0.len();
+    c.put(&[0x85, 0xC0]); // test eax, eax
     let none = c.hop(0x7E);
-    c.put(&[0xF0, 0xFF, 0x09]); // lock dec dword [rcx]
+    c.put(&[0x8D, 0x50, 0xFF, 0xF0, 0x0F, 0xB1, 0x11]); // lea edx, [rax-1]; lock cmpxchg [rcx], edx: never below none, whoever sets it to none meanwhile
+    c.put(&[0x75, (again as i64 - (c.0.len() as i64 + 2)) as i8 as u8]); // jne again
     c.land(none);
-    c.put(is).put(&jump(back));
+    c.put(&[0x5A, 0x58]).put(is).put(&jump(back)); // pop rdx, rax
     c.0
 }
 
