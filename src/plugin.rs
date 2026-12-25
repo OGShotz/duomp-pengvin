@@ -81,6 +81,12 @@ struct Settings {
     auto_update: bool,
     /// Whether a game is created by itself when this game starts.
     host_at_start: bool,
+    /// What is said at the top of the screen: of the line, of a friend whose game waits, of the stars.
+    tell_line: bool,
+    tell_paused: bool,
+    tell_wanted: bool,
+    /// Or the last game joined again. Never both.
+    join_at_start: bool,
     free_roam: bool,
     guards: bool,
     share_doors: bool,
@@ -157,6 +163,10 @@ impl Settings {
             share_scenes: on("share_scenes", false),
             auto_update: on("auto_update", true),
             host_at_start: on("host_at_start", false),
+            tell_line: on("tell_connection", true),
+            tell_paused: on("tell_paused", true),
+            tell_wanted: on("tell_wanted", true),
+            join_at_start: on("join_at_start", false) && !on("host_at_start", false),
             free_roam: on("free_roam", true),
             guards: on("crash_guards", true),
             share_doors: on("doors_shared", true),
@@ -204,7 +214,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("host_at_start", self.host_at_start), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("host_at_start", self.host_at_start), ("join_at_start", self.join_at_start), ("tell_connection", self.tell_line), ("tell_paused", self.tell_paused), ("tell_wanted", self.tell_wanted), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
@@ -748,6 +758,7 @@ impl App {
             look: self.set.look,
             auto_update: self.can_update.then_some(self.set.auto_update),
             host_at_start: self.set.host_at_start,
+            join_at_start: self.set.join_at_start,
             others: if self.hosting { status.players.iter().filter(|s| s.id != HOST_ID).map(|s| (*s, self.name_at(*s))).collect() } else { Vec::new() },
             asked: self.asked.filter(|a| self.now() - a.1 < 5000.0).map(|a| a.0),
             pvp_on: self.vitals.pvp_on(),
@@ -1104,8 +1115,18 @@ impl App {
             Act::ShareWeather => self.set.share_weather ^= true,
             Act::Pvp => self.set.pvp ^= true,
             Act::AutoUpdate => self.set.auto_update ^= true,
+            Act::JoinAtStart => {
+                self.set.join_at_start ^= true;
+                self.set.host_at_start &= !self.set.join_at_start;
+                self.say(match (self.set.join_at_start, self.last_code.is_some()) {
+                    (false, _) => "Auto join is off",
+                    (true, true) => "Auto join is on: from the next start on you join your last game by yourself",
+                    (true, false) => "Auto join is on: join a game once, and the next start joins it again",
+                });
+            }
             Act::HostAtStart => {
                 self.set.host_at_start ^= true;
+                self.set.join_at_start &= !self.set.host_at_start;
                 self.say(if self.set.host_at_start { "Autohost is on: from the next start on your game is created by itself" } else { "Autohost is off" });
             }
             Act::Look => {
@@ -1377,7 +1398,7 @@ impl App {
         let Some(theirs) = self.track.latest().filter(|_| self.stage > 0 && now - self.heard_at < 2000.0).map(|f| f.wanted) else { return };
         if theirs != self.their_stars {
             let name = self.track.latest().map(|f| f.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Your friend".into());
-            self.say(&match theirs { 0 => format!("{name} lost the police"), n => format!("{name} is wanted: {n} star{}", if n == 1 { "" } else { "s" }) });
+            if self.set.tell_wanted { self.say(&match theirs { 0 => format!("{name} lost the police"), n => format!("{name} is wanted: {n} star{}", if n == 1 { "" } else { "s" }) }) }
             self.their_stars = theirs;
         }
         if !self.shares_streets() {
@@ -1416,7 +1437,7 @@ impl App {
         if let Some(n) = self.wanted.together(now, self.stars.0, theirs, near).filter(|_| !self.set.no_police) {
             (self.log)(&format!("crime together: friend at {n} stars, from {}", self.stars.0));
             game::raise_wanted(me, n);
-            self.say("Wanted together: the police want you both");
+            if self.set.tell_wanted { self.say("Wanted together: the police want you both") }
         }
         let same_car = mine.is_some_and(|m| self.their_seat.is_some_and(|s| s.0 == m.0));
         if let Some(n) = self.wanted.accomplice(now, self.stars.0, theirs, same_car && !self.set.no_police) {
@@ -2468,8 +2489,8 @@ impl App {
             self.say_for(15_000.0, &said);
         }
         self.loading_news(now, loading.as_ref());
-        if self.slow.due(now, status.ping_ms.filter(|_| status.connected)) {
-            self.chat.say(&format!("The connection is slow right now ({} ms): your friend may jump about", status.ping_ms.unwrap_or(0)), now);
+        if self.slow.due(now, status.ping_ms.filter(|_| status.connected)) && self.set.tell_line {
+            self.say(&format!("Slow connection: {} ms", status.ping_ms.unwrap_or(0)));
         }
         self.host_at_start(now, me, &status);
         self.rejoin_host(now, me.is_some());
@@ -3416,7 +3437,12 @@ impl App {
     /// Before `rejoin_host`, which forgets that the friend's story is loaded.
     fn host_at_start(&mut self, now: f64, me: Option<Entity>, status: &Status) {
         let taken = self.link.is_some() || self.test || self.rejoin.is_some();
-        if self.first_host.now(now, me.is_some() && !self.menu.open && !self.pause.on(now), taken) && self.set.host_at_start {
+        if self.first_host.now(now, me.is_some() && !self.menu.open && !self.pause.on(now), taken) {
+            if self.set.join_at_start && self.last_code.is_some() {
+                self.act(Act::Rejoin, me, status);
+                return self.chat.say("Joining your last game. F6 has the switch for this", now);
+            }
+            if !self.set.host_at_start { return }
             self.act(Act::Create, me, status);
             self.chat.say("You're hosting: friends can join with your code. F6 has it, and the switch for this", now);
         }
@@ -3742,14 +3768,18 @@ impl App {
             };
             self.menu.draw(&items(&self.facts(status)), &line, note);
         } else if !note.is_empty() {
-            game::text(note, 0.5, 0.06, 0.36, 0xFFFF_FFFF, Align::Centre);
+            notice(note, 0.064, WHITE);
         } else if let Some(hint) = self.ambience.hint(self.now()) {
-            game::text(&hint, 0.5, 0.06, 0.36, 0xFFFF_FFFF, Align::Centre);
+            notice(&hint, 0.064, WHITE);
         }
         let silent = self.now() - self.heard_at;
         if let Some(n) = self.joined.as_ref().filter(|_| silent > 1500.0 && !self.test) {
-            let why = if self.friend_waits() { "is loading or in a menu" } else { "isn't answering" };
-            game::text(&format!("{n}'s game {why} ({:.0} s)", silent / 1000.0), 0.5, 0.03, 0.34, 0xE8B8_48FF, Align::Centre);
+            let secs = silent / 1000.0;
+            match self.friend_waits() {
+                true if self.set.tell_paused => notice(&format!("{n} is paused  {secs:.0} s"), 0.024, 0x8FB8_FFFF),
+                false if self.set.tell_line => notice(&format!("{n}: no connection  {secs:.0} s"), 0.024, 0xE8B8_48FF),
+                _ => {}
+            }
         }
         self.race.draw(self.now(), self.menu.open);
         if self.set.debug {
@@ -3760,6 +3790,18 @@ impl App {
             }
         }
     }
+}
+
+const WHITE: u32 = 0xFFFF_FFFF;
+
+/// One line at the top of the screen, on a dark strip as wide as it is, with the colour of its kind along the left edge.
+fn notice(text: &str, y: f32, colour: u32) {
+    const SCALE: f32 = 0.3;
+    let wide = crate::chat::wide(text, SCALE, crate::chat::aspect()) + 0.02;
+    let left = 0.5 - wide / 2.0;
+    game::rect(left, y, wide, 0.032, 0x1210_18C8);
+    game::rect(left, y, 0.002, 0.032, colour);
+    game::text(text, 0.5, y + 0.005, SCALE, WHITE, Align::Centre);
 }
 
 const ENTER: u32 = 0x0D;
@@ -4370,10 +4412,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let mut set = Settings::load(&dir);
-        assert!(!set.host_at_start);
+        assert!(!set.host_at_start && !set.join_at_start);
+        set.join_at_start = true;
+        set.save(&dir);
+        assert!(Settings::load(&dir).join_at_start && !Settings::load(&dir).host_at_start);
         set.host_at_start = true;
         set.save(&dir);
-        assert!(Settings::load(&dir).host_at_start);
+        assert!(Settings::load(&dir).host_at_start && !Settings::load(&dir).join_at_start, "never both");
         let _ = fs::remove_dir_all(dir);
     }
 

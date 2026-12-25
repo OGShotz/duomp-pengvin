@@ -484,7 +484,7 @@ fn faded(rgba: u32, seen: f32) -> u32 {
     rgba & !0xFF | ((rgba & 0xFF) as f32 * seen) as u32
 }
 
-fn aspect() -> f32 {
+pub(crate) fn aspect() -> f32 {
     let told = if game::exists("_GET_ASPECT_RATIO") { game::unf(game::call("_GET_ASPECT_RATIO", &[])[0]) } else { 0.0 };
     if (1.2..4.0).contains(&told) { told } else { 1.6 }
 }
@@ -500,8 +500,7 @@ const WIDTHS: [u8; 95] = [
     21, 39, 45, 35, 45, 40, 24, 45, 43, 19, 19, 38, 19, 65, 43, 45, 45, 45, 27, 32, 26, 43, 36, 55, 35, 37, 34, 23, 18, 23, 52,
 ];
 
-/// How much of the screen's width `text` takes at `scale`, measured as the rows above are: for tests of other panels.
-#[cfg(test)]
+/// How much of the screen's width `text` takes at `scale`, measured as the rows above are.
 pub(crate) fn wide(text: &str, scale: f32, aspect: f32) -> f32 {
     text.chars().map(width).sum::<f32>() * scale * 0.06 / aspect / 0.95
 }
