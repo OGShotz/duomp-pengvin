@@ -1,5 +1,5 @@
 //! The menu's page for what is new or not tried much, and for all that only online.ini could change before.
-use super::rules::{self, RULES};
+use super::rules::RULES;
 use super::{App, Settings};
 use crate::menu::Act;
 
@@ -34,6 +34,7 @@ const SWITCHES: &[Switch] = &[
     host("Same clothes on street people", 7, |s| &mut s.same_clothes),
     host("Police cars and taxis look the same", 9, |s| &mut s.same_cars),
     host("World goes on behind the map", 8, |s| &mut s.run_in_menus),
+    own("Story missions stay off", |s| &mut s.free_roam),
     own("Friends can knock me over", |s| &mut s.flinch),
     own("F2 and F3 keys", |s| &mut s.keys),
     Switch { later: true, ..own("Crash guards", |s| &mut s.guards) },
@@ -56,11 +57,15 @@ impl App {
 
     pub(super) fn switch(&mut self, i: u8) {
         let Some(s) = SWITCHES.get(usize::from(i)) else { return };
+        let roams = self.set.free_roam;
         let is = (s.is)(&mut self.set);
         *is ^= true;
         let on = *is;
         if let Some(r) = RULES.iter().find(|r| Some(r.id()) == s.rule) {
             (r.after)(self);
+        }
+        if self.set.free_roam != roams {
+            self.free_roam();
         }
         if s.later {
             self.say(&format!("{} {} from the next start of the game", s.name, if on { "on" } else { "off" }));
@@ -91,6 +96,6 @@ mod tests {
         // No rule is without a switch: three have theirs on the first page.
         let here: Vec<u8> = SWITCHES.iter().filter_map(|s| s.rule).collect();
         assert!(RULES.iter().all(|r| here.contains(&r.id()) || ["no_police", "pvp", "share_paint"].contains(&r.key)));
-        assert!(!rules::HOSTS.is_empty() && SWITCHES.iter().all(|s| s.name.len() <= 36));
+        assert!(!super::super::rules::HOSTS.is_empty() && SWITCHES.iter().all(|s| s.name.len() <= 36));
     }
 }

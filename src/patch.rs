@@ -282,7 +282,8 @@ fn entering(data: usize, n: usize, look: usize, back: usize, none: usize) -> Vec
     let a = c.hop(0x74);
     c.put(&ENTERING[..7]).put(&[0x48, 0x85, 0xC9]); // mov rcx, [rax+650h]; test rcx, rcx
     let b = c.hop(0x74);
-    c.put(&ENTERING[7..12]).call(look).put(&jump(back)); // mov edx, 9Dh; call
+    // It goes back to the game's own code by itself, which the system knows how to leave when something fails in there.
+    c.put(&ENTERING[7..12]).call_for(&[0xFF, 0x25, 8, 0, 0, 0], back).put(&look.to_le_bytes()); // mov edx, 9Dh; jmp [look]
     c.land(a);
     c.land(b);
     c.count(data, n).put(&jump(none));
@@ -427,7 +428,7 @@ fn owner(data: usize, n: usize, look: usize, back: usize, none: usize) -> Vec<u8
     let mut c = Code(Vec::new());
     c.put(&[0x48, 0x85, 0xC0]); // test rax, rax
     let gone = c.hop(0x74);
-    c.put(&OWNER[..9]).call(look).put(&jump(back)); // movzx edx, word [rax+4]; mov ecx, [rax]; mov r14, rax; call look
+    c.put(&OWNER[..9]).call_for(&[0xFF, 0x25, 8, 0, 0, 0], back).put(&look.to_le_bytes()); // movzx edx, word [rax+4]; mov ecx, [rax]; mov r14, rax; jmp [look], as in `entering`
     c.land(gone);
     c.count(data, n).put(&[0x4C, 0x89, 0xEA, 0xB0, 1]).put(&jump(none));
     c.0
@@ -889,8 +890,13 @@ impl Drop for Stopped {
     }
 }
 
+/// Two that stop all other threads at once would stop each other, for good.
+#[cfg(windows)]
+static PUBLISHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(windows)]
 fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>) -> Result<Vec<bool>, &'static str> {
+    let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
     let over: Vec<Vec<u8>> = places
         .iter()
         .map(|(_, was, to)| {

@@ -151,7 +151,7 @@ impl Settings {
             flinch: on("flinch", true),
             share_scenes: on("share_scenes", false),
             auto_update: on("auto_update", true),
-            free_roam: always("free_roam", false),
+            free_roam: on("free_roam", true),
             guards: on("crash_guards", true),
             share_doors: on("doors_shared", true),
             same_clothes: on("same_clothes", true),
@@ -196,7 +196,7 @@ impl Settings {
             ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("map_icons", self.map_icons), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
-        let _ = fs::write(dir.join("online.ini"), text);
+        let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
     }
 }
 
@@ -584,7 +584,7 @@ impl App {
             link.desk.cancel();
             return self.say("Your save is not offered any more");
         }
-        let (desk, log) = (link.desk.clone(), self.log.clone());
+        let (desk, log, name, kept, offered) = (link.desk.clone(), self.log.clone(), self.set.name.clone(), self.dir.join(SHARED_SAVE), self.offered.clone());
         std::thread::spawn(move || {
             let packed = saves::title_dir().and_then(|t| saves::newest(&t)).and_then(|(s, made)| Ok((s.pack()?, s.slot, made)));
             match packed {
@@ -593,6 +593,10 @@ impl App {
                     let age = if mins < 120 { format!("{mins} min") } else { format!("{} hours", mins / 60) };
                     log(&format!("save: offering {slot}, {} bytes, {age} old", bytes.len()));
                     desk.tell(format!("Offered your newest save, {age} old. Your friend must say yes in their menu"));
+                    // From now on it is what everyone who joins gets, or the older one would come over it again.
+                    let _ = saves::write_whole(&kept, &bytes);
+                    *offered.lock().unwrap() = Some(crate::joinsave::hash(&bytes));
+                    desk.share(Some(bytes.clone()), &name);
                     desk.give(bytes, format!("{slot}, {age} old"));
                 }
                 Err(e) => {
@@ -610,7 +614,7 @@ impl App {
             let old = std::fs::read(&kept).ok().filter(|_| !fresh).and_then(|b| saves::Save::unpack(&b).ok().map(|s| (b, s.slot)));
             let got = old.map(Ok).unwrap_or_else(|| {
                 let (bytes, slot) = saves::title_dir().and_then(|t| saves::newest(&t)).and_then(|(s, _)| Ok((s.pack()?, s.slot)))?;
-                let _ = std::fs::write(&kept, &bytes);
+                let _ = saves::write_whole(&kept, &bytes);
                 Ok::<_, anyhow::Error>((bytes, slot))
             });
             match got {
@@ -630,7 +634,10 @@ impl App {
     fn plan_saves(&mut self, act: Act) {
         match act {
             Act::OwnSaves => match saves::plan_own(&self.dir) {
-                Ok(()) => self.say_for(20_000.0, "Close the game and start it again: then your own saves are back"),
+                Ok(()) => {
+                    let from = saves::title_dir().ok().and_then(|t| saves::own_from(&t)).map_or(String::new(), |day| format!(" as they were on {day}. What you saved since is kept in a folder"));
+                    self.say_for(20_000.0, &format!("Close the game and start it again: then your own saves are back{from}"));
+                }
                 Err(e) => self.say(&format!("Can't do that: {e:#}")),
             },
             _ => {
@@ -695,6 +702,8 @@ impl App {
 
     fn go_online(&mut self, role: Role) {
         self.race.leave();
+        // Whoever goes online by hand needs no joining by itself any more, now or after leaving.
+        self.rejoin = None;
         self.drop_mates();
         self.forget_friend();
         self.chat.start_over();
@@ -1202,7 +1211,7 @@ impl App {
         let near = self.sides.for_police();
         if sharing && now - self.cops_at >= 150.0 && !near.is_empty() && self.link.is_some() {
             self.cops_at = now;
-            let not: Vec<Entity> = self.figures().into_iter().chain(self.walkers.made()).chain(self.cop_walkers.made()).collect();
+            let not: Vec<Entity> = self.figures().into_iter().chain(self.walkers.made()).chain(self.cop_walkers.made()).chain(self.bin.people()).collect();
             for (id, crowd) in self.cops.0.look(now, me, &near, &not, self.set.extras || self.set.people_acts) {
                 crowd.parts().into_iter().filter(|c| !c.people.is_empty()).for_each(|c| self.tell(id, Police::OnFoot(c).encode()));
             }
@@ -1235,7 +1244,8 @@ impl App {
         self.fleet.trade(now, &mut self.cop_fleet);
         let none = std::collections::HashSet::new();
         spent::on(Part::Cars);
-        self.cop_fleet.run(now, me, ahead, mine.map(|m| m.0), &[], wait, most, &none, &mut self.bin, None);
+        let held: Vec<u16> = self.all_numbers().into_iter().filter(|n| cars::sides::of_police(*n)).collect();
+        self.cop_fleet.run(now, me, ahead, mine.map(|m| m.0), &held, wait, most, &none, &mut self.bin, None);
         spent::on(Part::People);
         let not: Vec<Entity> = self.cop_fleet.drivers().into_iter().chain(self.fleet.drivers()).chain(self.figures()).collect();
         let figures = self.cars_of.figures.clone();
@@ -1361,7 +1371,7 @@ impl App {
             same_model: game::model(car) == r.model,
             apart: distance(game::position(car), r.pos),
             named: [self.meant(r) == Meant::Mine && self.my_car_of(r) == Some(car), !r.yours && held == Some(car) || self.meant(r) == Meant::Another(car)],
-            ids: [r.id, if self.hosting || self.my_numbered(r.id) == Some(car) { self.sender.id_of(car) } else { self.fleet.id_of(car) }],
+            ids: [r.id, if self.my_numbered(r.id) == Some(car) { r.id } else if self.hosting { self.own_number(car) } else { self.copy_number(car) }],
             elsewhere: r.yours || held.is_some_and(|e| e != car && game::model(e) == r.model && distance(game::position(e), r.pos) < 6.0),
             known,
         })
@@ -1407,9 +1417,9 @@ impl App {
             && let Some((car, _)) = both
             && game::steady(me)
         {
-            let ours = self.fleet.has(car);
-            if ours {
-                self.fleet.take(self.fleet.id_of(car), &mut self.bin);
+            let mut ours = false;
+            for fleet in [&mut self.fleet, &mut self.cop_fleet] {
+                ours |= fleet.has(car) && fleet.take(fleet.id_of(car), &mut self.bin).is_some();
             }
             if !self.others_cars().iter().any(|c| c.1.knows(car)) {
                 self.friend_car.adopt(car, r.model, ours);
@@ -1451,7 +1461,7 @@ impl App {
             _ if let Meant::Another(e) = self.meant(r) => Some(e),
             0 => None,
             id if self.hosting || self.my_numbered(id).is_some() => self.my_numbered(id),
-            id => self.fleet.here().into_iter().find(|t| t.0 == id).map(|t| t.1),
+            id => self.fleet.here().into_iter().chain(self.cop_fleet.here()).find(|t| t.0 == id).map(|t| t.1),
         };
         let fits = |e: &Entity| game::alive(*e) && game::model(*e) == r.model;
         known.filter(fits).or_else(|| game::vehicles().into_iter().find(|e| fits(e) && distance(game::position(*e), r.pos) < 2.5)).map(|e| (e, r.seat.into()))
@@ -1468,7 +1478,7 @@ impl App {
     }
 
     fn stows(&self, me: Entity) -> bool {
-        let car = self.their_seat.map(|t| t.0).filter(|c| self.things.holds() && game::alive(*c));
+        let car = self.their_seat.map(|t| t.0).filter(|c| self.my.things.holds() && game::alive(*c));
         let yes = car.is_some_and(|c| crate::things::at_trunk(game::position(me), game::position(c), game::heading(c)));
         if yes {
             crate::arms::told("the enter key at a friend's trunk", "something is in the hand, so no seat");
@@ -1511,7 +1521,7 @@ impl App {
             self.nearest = (!game::vehicles().into_iter().any(|e| e != car && !away.contains(&e) && distance(game::position(e), here) < far), now);
         }
         if self.nearest.0 && !barred && !crate::things::at_trunk(here, game::position(car), game::heading(car)) {
-            if self.things.holds() {
+            if self.my.things.holds() {
                 crate::arms::told("the enter key is off with something in the hand", &format!("{far:.1} m from the friend's car"));
             }
             travel::bar_cars();
@@ -1785,6 +1795,8 @@ impl App {
             let count = seats.len();
             for s in seats.iter().filter(|s| s.id != status.me && !self.seats.iter().any(|o| o.id == s.id && o.serial == s.serial)) {
                 (self.log)(&format!("lobby: player {} came (serial {}), {count} in the game", s.id, s.serial));
+                self.crowd.new_player(s.id);
+                self.cops.0.new_player(s.id);
             }
             for s in self.seats.iter().filter(|s| s.id != status.me && !seats.iter().any(|n| n.id == s.id && n.serial == s.serial)) {
                 let name = if Some(s.id) == partner { self.joined.clone() } else { self.mate_name(s.id).or_else(|| self.others.name_of(s.id)) };
@@ -2206,7 +2218,8 @@ impl App {
         }
         if now > self.report_at && (self.link.is_some() || self.test) {
             self.report_at = now + if cfg!(feature = "dev") { 2000.0 } else { 5000.0 };
-            (self.log)(&self.debug_lines(&status).join(" | "));
+            // There is no log in the version for players, and it is long to put together.
+            if cfg!(feature = "dev") { (self.log)(&self.debug_lines(&status).join(" | ")) }
             spent::told();
             #[cfg(feature = "dev")]
             if let Some(me) = me {
@@ -2442,6 +2455,7 @@ impl App {
         if friend.as_ref().is_some_and(|f| f.ride.is_none()) {
             self.friend_car.alone();
             self.friend_car.hand_back(now, &mut self.fleet);
+            self.friend_car.hand_back(now, &mut self.cop_fleet);
         }
         self.own_ways(status);
         if self.hosting && self.set.share_people && status.connected && now - self.crowd_at >= CROWD_MS && now - self.traffic_at > 20.0 {
@@ -2607,6 +2621,7 @@ impl App {
         if friend.is_some_and(|f| f.ride.is_none()) {
             self.friend_car.alone();
             self.friend_car.hand_back(now, &mut self.fleet);
+            self.friend_car.hand_back(now, &mut self.cop_fleet);
         }
         self.tell_doings(now, me, friend, status);
         if self.set.extras {
@@ -2639,7 +2654,8 @@ impl App {
         if let Some(link) = line(&self.link, self.whose, status.connected) {
             shoved.into_iter().for_each(|p| link.send(p));
         }
-        if self.set.flinch && game::ride(me).is_none() && !self.deck.holds() && crate::missions::why().is_none() {
+        // Whether a mission runs is asked last: it looks at every script there is.
+        if self.set.flinch && self.swings.to_fall(now) && game::ride(me).is_none() && !self.deck.holds() && crate::missions::why().is_none() {
             self.swings.fall(now, me);
         }
     }
@@ -2672,8 +2688,8 @@ impl App {
             let friend = self.partner.or(self.test.then_some(HOST_ID)).zip(self.track.now(now).filter(|_| self.friend_here()));
             all = friend.into_iter().chain(self.mates_shown(now)).chain(self.others.shown_as(now)).map(|(id, f)| crate::icons::Friend { id, at: f.pos, name: f.name }).collect();
         }
+        self.icons_tried.watch(now, !all.is_empty());
         self.icons.run(now, &all, crate::unpaused::page_up());
-        self.icons_tried.watch(now, self.icons.since());
     }
 
     /// The bodies as they are drawn, both ways; see [`crate::pose`].
@@ -2700,6 +2716,7 @@ impl App {
             }
         }
         let bodies: Vec<(u16, Entity)> = street.iter().map(|s| (s.0, s.1)).collect();
+        self.poses_tried.watch(now, !all.is_empty() || !bodies.is_empty());
         let told = self.poses.run(now, now as u32, own, &all, &bodies);
         for (id, p) in told.street {
             let whom = street.iter().find(|s| s.0 == id).map_or(0, |s| s.2);
@@ -2718,7 +2735,6 @@ impl App {
         self.walkers.set_posed(&whole);
         self.mates_posed(&whole);
         self.others.set_posed(&whole);
-        self.poses_tried.watch(now, self.poses.since());
     }
 
     fn tell_own(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, status: &Status) {
@@ -3039,11 +3055,10 @@ impl App {
         self.joined = name;
         let theirs = self.track.latest().filter(|_| self.friend_here()).is_some_and(|f| f.flags & state::DEAD != 0);
         let mine = self.joined.is_some() && game::player().is_some_and(|p| game::alive(p) && game::dead(p));
-        let who = [self.set.name.clone(), self.joined.clone().unwrap_or_default()];
-        for (i, dead) in [mine, theirs].into_iter().enumerate() {
-            if dead && !self.dead[i] && !who[i].is_empty() {
-                self.chat.say(&format!("{} died", who[i]), now);
-            }
+        let who = self.set.name.clone();
+        // Theirs is told with who did it, see `Vitals::died`.
+        if mine && !self.dead[0] && !who.is_empty() {
+            self.chat.say(&format!("{who} died"), now);
         }
         self.dead = [mine, theirs];
     }
@@ -3072,7 +3087,7 @@ impl App {
         {
             self.friend_car.has_left(e);
         }
-        let near = if cars::sides::owner_of(r.id).is_some() { 6.0 } else if self.fleet.has_number(r.id) { 0.0 } else { (2.2 + distance(r.vel, [0.0; 3]) * 0.1).min(3.5) };
+        let near = if cars::sides::owner_of(r.id).is_some() { 6.0 } else if self.fleet.has_number(r.id) || self.cop_fleet.has_number(r.id) { 0.0 } else { (2.2 + distance(r.vel, [0.0; 3]) * 0.1).min(3.5) };
         let sat_in = |e: &Entity| mine.is_some_and(|m| m.1 != i32::from(r.seat)) && game::model(*e) == r.model && distance(game::position(*e), r.pos) < near && !self.knows_car(*e);
         let mine_by_number = self.my_numbered(r.id).or_else(|| mine.map(|m| m.0).filter(sat_in));
         let real = mine_by_number;
@@ -3085,12 +3100,14 @@ impl App {
             cars::Seated::Wait => return None,
             cars::Seated::Own => {}
         }
-        if mine_by_number.is_none() && !self.hosting && self.fleet.making(r.id) {
+        let police = cars::sides::of_police(r.id) && self.cop_fleet.model_of(r.id) == Some(r.model);
+        if mine_by_number.is_none() && (!self.hosting && self.fleet.making(r.id) || police && self.cop_fleet.making(r.id)) {
             return None;
         }
         let real = match r.id {
             _ if mine_by_number.is_some() => mine_by_number.map(|e| (e, false)),
             0 => None,
+            id if police => self.cop_fleet.take(id, &mut self.bin).map(|e| (e, true)),
             _ if self.hosting => None,
             id if self.fleet.model_of(id) != Some(r.model) => None,
             id => self.fleet.take(id, &mut self.bin).map(|e| (e, true)),
@@ -3106,6 +3123,7 @@ impl App {
         self.friend_car.whole = f.flags & state::DEAD == 0;
         let sits = self.friend_car.run(now, me, mine, r, real, &self.bin);
         self.friend_car.claim(&mut self.fleet, &mut self.bin);
+        self.friend_car.claim(&mut self.cop_fleet, &mut self.bin);
         sits
     }
 
@@ -3492,6 +3510,10 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
             game::limits(0.0, false, false);
             travel::let_go(true);
         }));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            a.safe_again();
+            if let Some(me) = game::player().filter(|_| a.set.no_police) { game::no_police(me, false) }
+        }));
         let old = app.take();
         STOPPED.store(true, Relaxed);
         let _ = catch_unwind(AssertUnwindSafe(move || drop(old)));
@@ -3576,6 +3598,9 @@ pub fn end() {
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn shvi_plugin_load(api: *const Api) -> i32 {
+    // The game has ways into this file from here on, so it must never be let go, also when it can't start after all.
+    #[cfg(windows)]
+    crate::boot::stay();
     let Some(dir) = crate::boot::this_file().and_then(|f| f.ancestors().nth(3).map(Path::to_path_buf)) else { return -1 };
     let app = App::new(dir);
     let log = app.log.clone();

@@ -49,12 +49,12 @@ fn works(data: usize, back: usize, made: usize) -> Vec<u8> {
         c.put(&[0x0F, how]).put(&by.to_le_bytes());
     };
     back_to(&mut c, 0x82, still);
+    c.put(&[0x83, 0x79, 8, 0]); // cmp dword [rcx+8], 0: somebody just took it, and hasn't said since when
+    back_to(&mut c, 0x84, still);
     c.put(&[0x48, 0xC1, 0xE8, SINCE, 0x2B, 0x41, 12, 0x3D]).put(&LOST.to_le_bytes()); // shr rax, SINCE; sub eax, [rcx+12]; cmp eax, LOST
-    let lost = c.hop(0x73);
-    // Its thread only stands still, so the place stays its own, and what was there is taken. So it is for another outline
-    // with the same place: worked out without holding it, that one could be worked on by two after all.
-    c.put(&[0x58]).put(&jump(made)); // pop rax
-    c.land(lost);
+    // Its thread only stands still, with the lists half made: nothing to be read. A hitch is better than that. The
+    // comparison knows less than none (jl): the next one may have taken it a moment after this one looked at the time.
+    back_to(&mut c, 0x8C, still);
     c.put(&[0xC7, 0x41, 8, 0, 0, 0, 0, 0x48, 0xC7, 0x01, 0, 0, 0, 0]); // mov dword [rcx+8], 0; mov qword [rcx], 0
     c.land(free);
     c.put(&[0x4D, 0x39, 0xD1]); // cmp r9, r10
@@ -187,6 +187,26 @@ mod tests {
     }
 
     #[test]
+    fn nobody_reads_an_outline_whose_thread_stands_still_for_some_milliseconds() {
+        static HALF: AtomicBool = AtomicBool::new(false);
+        extern "win64" fn job(_: u64) {
+            HALF.store(true, SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            HALF.store(false, SeqCst);
+        }
+        let (ask, _) = asks(job);
+        let (car, shape) = (thing(&[]), thing(&[]));
+        let (car, shape) = (at(&car), at(&shape));
+        std::thread::scope(|s| {
+            let first = s.spawn(move || ask(car, shape));
+            while !HALF.load(SeqCst) { std::thread::yield_now() }
+            let all: Vec<_> = (0..3).map(|_| s.spawn(move || { let made = ask(car, shape); (made, HALF.load(SeqCst)) })).collect();
+            assert!(all.into_iter().all(|t| t.join().unwrap() == (0, false)));
+            assert_eq!(first.join().unwrap(), 1);
+        });
+    }
+
+    #[test]
     fn who_waited_takes_what_was_made_and_one_that_never_ends_holds_nobody_up() {
         static GO_ON: AtomicBool = AtomicBool::new(false);
         static BEGUN: AtomicBool = AtomicBool::new(false);
@@ -201,12 +221,10 @@ mod tests {
             let first = s.spawn(move || ask(car, shape));
             while !BEGUN.load(SeqCst) { std::thread::yield_now() }
             let began = Instant::now();
+            // Not before it is known for lost: what is there until then is half made.
             assert_eq!(ask(car, shape), 0);
-            assert!(began.elapsed() > Duration::from_micros(500) && began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
-            assert!(!free(data) && counted(data, WORKS) == 1);
-            std::thread::sleep(Duration::from_millis(900));
-            assert_eq!(ask(car, shape), 0);
-            assert!(free(data) && counted(data, WORKS) == 2);
+            assert!(began.elapsed() > Duration::from_millis(100) && began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+            assert!(free(data) && counted(data, WORKS) == 1);
             // The place is another's by now: the first one doesn't give that back.
             let theirs = places(data).iter().map(|p| p[0].store(car + 0x70, SeqCst)).count();
             GO_ON.store(true, SeqCst);

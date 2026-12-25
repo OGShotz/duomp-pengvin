@@ -105,7 +105,6 @@ pub struct Icons {
     looked: f64,
     /// Not before this: the game made none.
     again: f64,
-    first: Option<f64>,
     lately: Vec<f64>,
     made: u32,
     refused: u32,
@@ -142,7 +141,11 @@ impl Icons {
         if map_open || self.old.is_empty() && new.is_none() || !game.may() {
             return;
         }
+        let there = self.old.len();
         self.old.retain(|i| !game.remove(*i));
+        // What is really gone from the map doesn't fill it up.
+        let left = self.lately.len().saturating_sub(there - self.old.len());
+        self.lately.truncate(left);
         let Some(f) = new.filter(|_| now >= self.again) else { return };
         self.lately.retain(|t| now - t < MOST_IN_MS);
         if self.lately.len() >= MOST {
@@ -156,7 +159,6 @@ impl Icons {
                 game.name(number, &name);
                 self.all.insert(f.id, Icon { number, name });
                 self.made += 1;
-                self.first.get_or_insert(now);
             }
             None => {
                 self.refused += 1;
@@ -165,8 +167,6 @@ impl Icons {
         }
     }
 
-    /// When the first one was made.
-    pub fn since(&self) -> Option<f64> { self.first }
 
     pub fn line(&self) -> String {
         format!("map icons {} made {} refused {} to go {}", self.all.len(), self.made, self.refused, self.old.len())
@@ -252,7 +252,7 @@ mod tests {
     fn a_game_that_takes_none_is_not_asked_over_and_over_and_who_stands_still_costs_nothing() {
         let (mut i, mut g) = (Icons::default(), Pretend { full: true, ..Pretend::default() });
         (0..1000).for_each(|n| i.step(f64::from(n) * 16.0, &[friend(1, 1.0, "A")], false, &mut g));
-        assert!((2..=5).contains(&g.calls) && i.first.is_none(), "{}", g.calls);
+        assert!((2..=5).contains(&g.calls) && i.made == 0, "{}", g.calls);
         g.full = false;
         (1000..2000).for_each(|n| i.step(f64::from(n) * 16.0, &[friend(1, 1.0, "A")], false, &mut g));
         let calls = g.calls;

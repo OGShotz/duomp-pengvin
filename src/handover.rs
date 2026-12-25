@@ -66,7 +66,7 @@ impl Desk {
             let hash = joinsave::hash(&p);
             Arc::new((p, hash, host.to_string()))
         });
-        self.shared.notify_one();
+        self.shared.notify_waiters();
     }
 
     pub fn cancel(&self) {
@@ -108,7 +108,8 @@ impl Desk {
             let found = ready(&mut self.lock());
             match found {
                 Some(t) => return t,
-                None => bell.notified().await,
+                // Several may wait for the same, and one that is just about to would miss it.
+                None => drop(timeout(Duration::from_secs(1), bell.notified()).await),
             }
         }
     }
@@ -123,12 +124,7 @@ impl Desk {
 
     pub async fn serve(self: Arc<Self>, conn: Connection, hosting: bool, log: Log) {
         let _end = End(&self);
-        let joining = async {
-            if hosting {
-                self.share_on_join(&conn, &log).await;
-            }
-        };
-        tokio::join!(joining, self.offers(&conn, hosting, &log));
+        self.offers(&conn, hosting, &log).await;
     }
 
     async fn offers(&self, conn: &Connection, hosting: bool, log: &Log) {
@@ -151,7 +147,8 @@ impl Desk {
         }
     }
 
-    async fn share_on_join(&self, conn: &Connection, log: &Log) {
+    /// The host's story, for one who just joined.
+    pub async fn share_on_join(&self, conn: &Connection, log: &Log) {
         for _ in 0..TRIES {
             let share = self.wait_on(&self.shared, |s| s.share.clone()).await;
             let (text, done) = match self.send_join(conn, &share).await {
@@ -294,7 +291,9 @@ impl Desk {
             let folder = folder.clone();
             tokio::task::spawn_blocking(move || saves::known(&folder)).await?
         };
-        let choice = joinsave::choose(self.join_save.load(Relaxed), &known, &hash);
+        // Someone who has just asked for their own saves back doesn't want this one.
+        let back = { let folder = folder.clone(); tokio::task::spawn_blocking(move || saves::going_back(&folder)).await? };
+        let choice = joinsave::choose(self.join_save.load(Relaxed) && !back, &known, &hash);
         if choice != Choice::Get {
             to.write_all(&[SKIP]).await?;
             let _ = to.finish();
