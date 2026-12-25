@@ -18,6 +18,7 @@ mod repaint;
 pub mod aboard;
 pub mod sides;
 mod shared;
+pub mod riders;
 #[allow(unused_imports)]
 pub use shared::{Seated, one_car};
 pub use sides::{Listener, Sides};

@@ -23,6 +23,7 @@ const SWITCHES: &[Switch] = &[
     own("Friends move their whole body", |s| &mut s.poses),
     own("And in cars and on bikes", |s| &mut s.poses_in_cars),
     own("And people in the street", |s| &mut s.poses_of_people),
+    own("Passengers in street cars", |s| &mut s.riders),
     host("Phone, bags and food in hands", 13, |s| &mut s.share_things),
     own("Weapons and things in their hands", |s| &mut s.hands),
     own("Friends on the map", |s| &mut s.map_icons),

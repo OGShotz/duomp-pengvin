@@ -416,6 +416,11 @@ impl Bin {
         self.list.iter().find(|x| x.entity == e).map_or("not in the bin".into(), |x| format!("in the bin at {t:.0}, looked at again at {:.0}, {:?}, {:?}", x.next, x.past, facts(t, x, false, &self.halts, &all)))
     }
 
+    /// Whether that car is to be taken away. One that is only let go isn't.
+    pub(super) fn takes(&self, car: Entity) -> bool {
+        self.list.iter().any(|x| x.vehicle && x.entity == car)
+    }
+
     pub(super) fn cars(&self) -> usize {
         self.vehicles().count()
     }
