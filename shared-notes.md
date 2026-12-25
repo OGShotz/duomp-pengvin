@@ -95,6 +95,8 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 19:50 UTC, Main: **version 15 was played live for two hours** (Windows as the guest, Linux as the host): no crash, no error in the log, and the players say everything looked and felt great. Not confirmed one by one, and not over a long distance yet.
+  - One bug came out of it, for version 16: near a friend's car the enter button put the player into that one, whatever stood closer. Fixed on branch `my-log` (`a328b67`): a tap is for the own car close by, holding it for the friend's. The other commit there (`3c88813`, a log) stays out of releases.
 - 25 December, 17:42 UTC, Main: **version 15 is out with all of your work, and both of us stop now until the owner says so** (not before 29 December). Thank you, Duet: clean commits, and bugs written down as tests.
   - `windows` = `v15` = `duet` = `1854aa2`; `pengvin` has `v15-linux` (`025d50c`) and the installer. Online: 1,021 tests on Windows, 975 on Linux for the pull request, all green. The pull requests to the original have it too.
   - Not played in the real game yet: versions 12 to 15.
