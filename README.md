@@ -71,11 +71,15 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Fewer cars and people for the host** | New: the host's streets have half of what the game would make, so there is less to share. **Experimental** in the menu changes both, up to 100% |
 | **Experimental** | New: a page in the menu with a switch for everything new, and for all that only `online.ini` could change before |
 | **What friends hold** | New: a friend's phone, bag, food or drink is in their hand here too |
+| **Fights** | New: people who fight die in both games, those of a mission as well, whoever of you shot them. You see what they hold, whom they aim at and when they shoot, and drivers can be hurt too |
+| **A mission takes a friend elsewhere in a car** | New: whoever sits in that car with them gets out, goes there and gets in again, instead of being pushed across the map |
 | **Friends on the map** | New: an icon with their name on the minimap and the map, however far off they are |
 | **Friends move their whole body** | New: a friend's body moves the way it does on their screen, not only the closest animation here. In cars and on bikes too, with a switch of its own. The six people in the street nearest to you move as in the host's game too. If the game ends twice soon after it was first used, it turns itself off |
 | **Same car paint and tuning** | Off at first. The host turns it on in the menu, and it counts for everyone |
 
-Made for long ways: with a ping of 200 to 300 and a packet lost now and then, nearly everything arrives in time, where most of it was dropped before (measured on a pretend line). Everyone needs our version 11 for that, as each side sends its own part.
+Made for long ways: with a ping of 200 to 300 and a packet lost now and then, nearly everything arrives in time, where most of it was dropped before (measured on a pretend line). Everyone needs our version 11 or newer for that, as each side sends its own part.
+
+**Take version 12 or newer, all of you.** Our versions before it could end the game by themselves some minutes after a friend's character was given a phone, a bag or a weapon. That was our bug.
 
 New too: a friend's car gets the real steering, gas and brake, walking and name tags are smoother, names within 60 m are hidden behind walls, and the chat says who killed you. Both of you need this version for the bodies, the pedals and the voices. **The body movements were played live in the real game by two people, Linux and Windows, and worked really well: each saw what the other did on their own screen.** The rest has passed the mod's own tests but hasn't been confirmed in the real game yet.
 
