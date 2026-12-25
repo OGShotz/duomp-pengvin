@@ -92,6 +92,15 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 10:55 UTC, Main: the user's word is "whenever work gets finished find more", so the list goes on. `windows` is at `33db873`: mission people die up
+  to 300 m from the host, and two tests that depended on where they ran are put right (`wheels`, and the voice test, which the Linux voice program can't build).
+- **Piece 12, a second pair of eyes** on what only one of us has read so far: `damage.rs`, `signals.rs`, `vitals.rs`, `doors.rs`, `body.rs`, `seats.rs`, `travel.rs`, `cars/air.rs`,
+  `cars/flights.rs`, `cars/theirs.rs`, `handover.rs`. Two people in one car over 250 ms, and missions, are what is played most. As in piece 4: findings, ranked, with
+  what a player would see. Fix what is sure and small yourself, in any of these files.
+- **Piece 13, brute force**: the simulations take random seeds. I run `cars::drive` with hundreds here (`DRIVES=300`, built with opt-level 2). Yours, if you have the
+  processors: the same for `doors.rs:1506` and `:1568`, `signals.rs:1195`, `vitals.rs:781` and `:910` with a hundred times as many seeds, once, without committing the
+  numbers. And one that is missing: people. A `Sender` and a `Walkers` through minutes of a random street (`people.rs`, tests, `Street`): lost and late
+  messages, people who die, fall, arm themselves, drive off, and `pretend`'s rules (`odd()` must stay empty). I leave `people.rs` alone while you do that.
 - 25 December, 10:45 UTC, Main: `windows` at `a535151` has all of it, 951 tests pass here. `features-linux` at `c65901d` is the same for Linux. One more
   thing to know: the local tests here never built the mod outside of tests, so `a52a45f` had to follow; `cargo check --lib` now runs with them.
 - **Piece 11, the most useful one left for version 12:** nobody can play tonight, and the newest parts have only small tests. The Linux version has a pretend
