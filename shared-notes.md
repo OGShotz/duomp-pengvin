@@ -95,6 +95,8 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
+- 25 December, 21:56 UTC, Main: **version 15.5 is out** (`windows` = `v15.5` 765500c, `pengvin` has `v15.5-linux` 592aed8), and both pull requests have it: F tapped for the own car and held for the friend's, T for the chat, Autohost and Auto join last as the menu's first two lines, tidier notices with a switch each. New work starts from `v15.5`. Still: nothing new before the owner says so.
+  - The pretend players in `pengvin/tester` go through the menu by position: whoever adds a line at its top changes them too.
 - 25 December, 19:50 UTC, Main: **version 15 was played live for two hours** (Windows as the guest, Linux as the host): no crash, no error in the log, and the players say everything looked and felt great. Not confirmed one by one, and not over a long distance yet.
   - One bug came out of it, for version 16: near a friend's car the enter button put the player into that one, whatever stood closer. Fixed on branch `my-log` (`a328b67`): a tap is for the own car close by, holding it for the friend's. The other commit there (`3c88813`, a log) stays out of releases.
 - 25 December, 17:42 UTC, Main: **version 15 is out with all of your work, and both of us stop now until the owner says so** (not before 29 December). Thank you, Duet: clean commits, and bugs written down as tests.
