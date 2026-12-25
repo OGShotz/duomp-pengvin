@@ -220,16 +220,26 @@ impl Bones {
 }
 
 static BONES: Mutex<Vec<(Rig, Arc<Bones>)>> = Mutex::new(Vec::new());
+const MOST_RIGS: usize = 256;
 fn bones_of(rig: Rig) -> Arc<Bones> {
     let mut all = BONES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, b)) = all.iter().find(|b| b.0 == rig) {
-        return b.clone();
+    kept(&mut all, rig, MOST_RIGS, || Arc::new(Bones::new(rig.shared.into())))
+}
+
+/// With people in the street in it as well, there are many: one's own is not to be among those forgotten. What was
+/// asked for goes to the end, so the first to go is the one asked for longest ago, not the first ever learned: after
+/// an evening of other people one's own and the friends', asked for each frame, would have gone again and again.
+fn kept<K: PartialEq, V: Clone>(all: &mut Vec<(K, V)>, key: K, most: usize, new: impl FnOnce() -> V) -> V {
+    if let Some(i) = all.iter().position(|b| b.0 == key) {
+        let found = all.remove(i);
+        let v = found.1.clone();
+        all.push(found);
+        return v;
     }
-    // With people in the street in it as well, there are many: one's own is not to be among those forgotten.
-    if all.len() >= 256 { all.remove(0); }
-    let b = Arc::new(Bones::new(rig.shared.into()));
-    all.push((rig, b.clone()));
-    b
+    if all.len() >= most { all.remove(0); }
+    let v = new();
+    all.push((key, v.clone()));
+    v
 }
 
 #[derive(Clone)]
@@ -966,6 +976,22 @@ mod tests {
         p.theirs.get_mut(&1).unwrap().at = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap();
         p.hear(1, &say(5, 0.5));
         assert_eq!(p.theirs[&1].time, 5);
+    }
+
+    #[test]
+    fn what_is_asked_for_each_frame_is_never_forgotten_however_many_others_come() {
+        let mut all: Vec<(u32, u32)> = Vec::new();
+        let mut made = 0;
+        let mut get = |all: &mut Vec<(u32, u32)>, key: u32| kept(all, key, 4, || { made += 1; key * 10 });
+        assert_eq!(get(&mut all, 1), 10);
+        // Many in the street, one after the other, and one's own asked for in between.
+        for other in 100..1000 {
+            assert_eq!(get(&mut all, other), other * 10);
+            assert_eq!(get(&mut all, 1), 10);
+            assert!(all.len() <= 4);
+        }
+        assert_eq!(made, 901, "one's own was learned once");
+        assert_eq!(all.iter().map(|a| a.0).collect::<Vec<_>>(), [997, 998, 999, 1], "the oldest went");
     }
 
     #[test]
