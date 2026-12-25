@@ -72,6 +72,7 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Experimental** | New: a page in the menu with a switch for everything new, and for all that only `online.ini` could change before |
 | **What friends hold** | New: a friend's phone, bag, food or drink is in their hand here too |
 | **Fights** | New: people who fight die in both games, those of a mission as well, whoever of you shot them. You see what they hold, whom they aim at and when they shoot, and drivers can be hurt too |
+| **Passengers in street cars** | New, and off at first: whoever sits beside or behind the driver of a street or police car, if they are armed, fight a player or belong to the story. Turn it on under **Experimental**, each of you |
 | **A mission takes a friend elsewhere in a car** | New: whoever sits in that car with them gets out, goes there and gets in again, instead of being pushed across the map |
 | **Friends on the map** | New: an icon with their name on the minimap and the map, however far off they are |
 | **Friends move their whole body** | New: a friend's body moves the way it does on their screen, not only the closest animation here. In cars and on bikes too, with a switch of its own. The six people in the street nearest to you move as in the host's game too. If the game ends twice soon after it was first used, it turns itself off |
