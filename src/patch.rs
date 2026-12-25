@@ -18,12 +18,14 @@ use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_R
 #[cfg(target_os = "linux")]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 #[cfg(windows)]
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, GetThreadContext, IMAGE_RUNTIME_FUNCTION_ENTRY, ReadProcessMemory, RtlAddFunctionTable, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER};
 #[cfg(windows)]
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualProtect, VirtualQuery};
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThreadId, GetThreadId, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_SYNCHRONIZE, WaitForSingleObject,
+    GetCurrentProcess, GetCurrentThreadId, GetThreadId, ResumeThread, Sleep, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_SYNCHRONIZE, WaitForSingleObject,
 };
 
 mod alone;
@@ -738,6 +740,32 @@ fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
     pub(crate) fn NtGetNextThread(process: HANDLE, last: HANDLE, access: u32, attributes: u32, flags: u32, next: *mut HANDLE) -> i32;
+    fn NtQueryInformationThread(thread: HANDLE, class: i32, into: *mut core::ffi::c_void, size: u32, got: *mut u32) -> i32;
+}
+
+/// Where threads begin to be made: every one of them is asked for there.
+#[cfg(windows)]
+fn maker() -> usize {
+    static AT: OnceLock<usize> = OnceLock::new();
+    // SAFETY: plain questions with names that end in 0; ntdll is there for as long as the process.
+    *AT.get_or_init(|| unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        if ntdll.is_null() { 0 } else { GetProcAddress(ntdll, c"NtCreateThreadEx".as_ptr().cast()).map_or(0, |f| f as usize) }
+    })
+}
+
+/// Whether that thread really stands still. One that was told to stop in the middle of a call into the system goes on
+/// until it is done there. Whoever can't be asked counts as one that goes on.
+#[cfg(windows)]
+fn asleep(thread: HANDLE) -> bool {
+    /// SYSTEM_THREAD_INFORMATION: its state and what it waits for are the numbers at 0x44 and 0x48.
+    const ABOUT: i32 = 40;
+    const WAITS: u32 = 5;
+    const SUSPENDED: u32 = 5;
+    let mut about = [0u64; 10];
+    // SAFETY: as many bytes as the system fills in, which lives on our own stack.
+    let ok = unsafe { NtQueryInformationThread(thread, ABOUT, about.as_mut_ptr().cast(), 0x50, std::ptr::null_mut()) };
+    ok >= 0 && ((about[8] >> 32) as u32, about[9] as u32) == (WAITS, SUSPENDED)
 }
 
 #[cfg(windows)]
@@ -761,9 +789,12 @@ struct Stopped(Vec<Thread>);
 #[cfg(windows)]
 impl Stopped {
     const MOST: usize = 4096;
+    const WAITS: u32 = 60;
 
+    /// Nothing in here may ask for memory once the first one stands still: that one may hold the lock for it.
     fn all() -> Option<Stopped> {
         let mut out = Stopped(Vec::with_capacity(Stopped::MOST));
+        let (maker, mut quiet, mut waits) = (maker(), false, 0);
         // SAFETY: plain calls; every handle is closed, here or on drop. While one is open its number isn't given
         // to another thread.
         unsafe {
@@ -796,8 +827,16 @@ impl Stopped {
                 if done != NO_MORE {
                     return None;
                 }
-                if out.0.len() == before {
+                if out.0.len() == before && (quiet || waits >= Stopped::WAITS) {
                     return Some(out);
+                }
+                // One that was in the middle of making another thread as it was told to stop makes it yet. That one is
+                // on no list so far, and would run while all others stand still.
+                quiet = !out.0.iter().any(|t| t.held && GetThreadContext(t.handle, &mut at.0) != 0
+                    && (maker..maker + 0x20).contains(&(at.0.Rip as usize)) && !asleep(t.handle));
+                if !quiet {
+                    waits += 1;
+                    Sleep(1);
                 }
             }
         }
@@ -1576,6 +1615,29 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[cfg(windows)]
+    #[test]
+    fn a_thread_told_to_stop_is_known_to_stand_still() {
+        assert!(maker() != 0);
+        let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let one = std::thread::spawn({ let stop = stop.clone(); move || while !stop.load(Relaxed) { std::hint::spin_loop() } });
+        let handle = std::os::windows::io::AsRawHandle::as_raw_handle(&one) as HANDLE;
+        assert!(!asleep(handle), "it runs");
+        // SAFETY: our own thread, which holds nothing, stopped for a moment.
+        unsafe {
+            SuspendThread(handle);
+            let began = std::time::Instant::now();
+            while !asleep(handle) {
+                assert!(began.elapsed().as_secs() < 5, "never known to stand still");
+                Sleep(1);
+            }
+            ResumeThread(handle);
+        }
+        stop.store(true, Relaxed);
+        one.join().unwrap();
+    }
+
     #[test]
     fn threads_made_while_others_are_being_stopped_stop_too() {
         static RAN: AtomicUsize = AtomicUsize::new(0);

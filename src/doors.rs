@@ -1079,6 +1079,7 @@ pub fn swing_for_test(id: u64, to: f32) {
 struct Finder {
     next: usize,
     due: f64,
+    ran: f64,
     found: Vec<Near>,
     near: Vec<Near>,
 }
@@ -1094,6 +1095,13 @@ impl Finder {
             return;
         }
         self.due = now + Self::EACH_MS;
+        // A frame of a slow game stands for more than one: at 20 a second as much is gone through in a second as at
+        // 30, so the doors of a place just come to are known as soon. At 30 and more a second as it always was, and
+        // never more than three times as much at once.
+        let gap = if self.ran > 0.0 { now - self.ran } else { 0.0 };
+        self.ran = now;
+        let times = if gap > 40.0 && gap.is_finite() { (gap / (1000.0 / 30.0)).min(3.0) } else { 1.0 };
+        let (places, looks) = ((Self::PLACES as f64 * times).round() as usize, (Self::LOOKS as f64 * times).round() as usize);
         let Some(room) = room() else { return };
         if self.next >= room.most {
             self.next = 0;
@@ -1103,11 +1111,11 @@ impl Finder {
             return;
         }
         let from = self.next;
-        self.next += Self::PLACES;
-        let all = room.loaded(from, Self::PLACES);
+        self.next += places;
+        let all = room.loaded(from, places);
         let doors = all.into_iter().filter(|r| long(&r.0, 0) == list.base + DOOR_IS && r.id() != 0 && r.moves());
         for (n, r) in doors.enumerate() {
-            if n == Self::LOOKS {
+            if n == looks {
                 self.next = (r.1 - room.items) / Room::EACH;
                 return;
             }
@@ -1917,6 +1925,24 @@ mod tests {
         let want: Vec<u64> = (0..N as u64).filter(|i| i % 3 == 0 && i % 5 != 0 && *i as f32 * 2.0 / 3.0 <= WATCHED + 3.0).collect();
         assert_eq!(near, want);
         Finder::default().run(1.0, &list, || None, [0.0; 3]);
+        // How long one look through all of them takes with frames of so many ms, and the most read in one.
+        let sweep = |frame: f64| {
+            let (mut f, mut worst) = (Finder::default(), 0);
+            for i in 0..2000 {
+                let (before, was) = (READS.get(), f.next);
+                f.run(1000.0 + f64::from(i) * frame, &list, room, [0.0; 3]);
+                worst = worst.max(READS.get() - before);
+                if was > 0 && f.next == 0 {
+                    assert_eq!(f.near.iter().map(|n| n.id - 1).collect::<Vec<_>>(), want, "{frame} ms");
+                    return (f64::from(i) * frame, worst);
+                }
+            }
+            panic!("never all looked at with frames of {frame} ms");
+        };
+        let ((quick, few), (slow, more), (slowest, most)) = (sweep(1000.0 / 30.0), sweep(50.0), sweep(200.0));
+        // At 30 a second as before; at 20 as soon; after frames of 200 ms within three times as much at once.
+        assert!(few <= 2 + 3 * Finder::LOOKS as u32 && slow <= quick * 1.1 && slowest < quick * 3.0, "{quick} {slow} {slowest}");
+        assert!(more <= 2 + 3 * 6 && most <= 2 + 3 * 3 * Finder::LOOKS as u32, "{more} {most}");
     }
 
     #[test]

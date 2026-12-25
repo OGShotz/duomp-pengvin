@@ -230,7 +230,8 @@ impl Drive {
 
     fn crashes(&mut self, drives: Entity, here: [f32; 3]) {
         let now = self.now;
-        let near: Vec<(Entity, Thing)> = pretend::with(|w| w.all.iter().filter(|(e, t)| t.car && **e != drives && **e != self.car && distance(t.pos, here) < 3.0).map(|(e, t)| (*e, t.clone())).collect());
+        // A train isn't thrown by a car.
+        let near: Vec<(Entity, Thing)> = pretend::with(|w| w.all.iter().filter(|(e, t)| t.car && t.model != pretend::TRAIN && **e != drives && **e != self.car && distance(t.pos, here) < 3.0).map(|(e, t)| (*e, t.clone())).collect());
         for (e, t) in near {
             if self.speed > 10.0 && t.born.is_some_and(|b| now - b < REST_MS) {
                 self.early += 1;

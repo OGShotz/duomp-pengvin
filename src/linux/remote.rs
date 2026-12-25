@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crate::joinsave::Loading;
-use crate::link::{Id, Log, Order, Role, Status, game_token};
+use crate::link::{Came, Id, Log, Order, Role, Status, game_token};
 use crate::wire::{FromNet, Saves, ToNet};
 
 pub const PROGRAM: &str = "duomp-net";
@@ -77,7 +78,7 @@ pub struct Link {
     pub desk: Arc<Desk>,
     status: Arc<Mutex<Status>>,
     out: SyncSender<ToNet>,
-    inbox: mpsc::Receiver<(Id, Vec<u8>)>,
+    inbox: mpsc::Receiver<Came>,
     lost: AtomicU64,
     log: Log,
 }
@@ -164,7 +165,7 @@ impl Link {
             loop {
                 match FromNet::read(&mut from) {
                     Ok(FromNet::Status(s)) => *status.lock().unwrap_or_else(|e| e.into_inner()) = *s,
-                    Ok(FromNet::Packet(who, p)) => match inlet.try_send((who, p)) {
+                    Ok(FromNet::Packet(who, p)) => match inlet.try_send((who, p, Instant::now())) {
                         Err(TrySendError::Disconnected(_)) => return,
                         Ok(()) | Err(TrySendError::Full(_)) => {}
                     },
@@ -216,7 +217,8 @@ impl Link {
     pub fn send_world(&self, packet: Vec<u8>) {
         self.put(ToNet::World(packet));
     }
-    pub fn receive_from(&self) -> Option<(Id, Vec<u8>)> {
+    /// And when it came in, from the program that has the internet. It is read only with the game's next picture.
+    pub fn receive_at(&self) -> Option<Came> {
         self.inbox.try_recv().ok()
     }
 }
