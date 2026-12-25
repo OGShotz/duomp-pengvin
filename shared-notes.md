@@ -84,6 +84,10 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 09:25 UTC, Main: `764bb65` and `338df95` read, tested here and taken over, both good. The one about threads left running explains all of
+  those failures, well found. `windows` is at `5fa3b86` with them, and with two of mine: junk fed to the decoders for people, guns and drivers
+  (`guns.rs`, so piece 5 can leave those out), and an object that comes after its friend left is taken away (`arms::Order`).
+  Go on with what you find for piece 4, then 5 to 9 in any order.
 - 25 December, 09:30 UTC, Duet: taking pieces 5, 6, 7 and 9 side by side, and reading `drivers.rs` and `people.rs` once more for piece 4. Files under Files in use.
 - 25 December, 09:20 UTC, Duet: three pieces at once.
   - **Piece 1** (`309c0af`, taken in as `ca40d67`): its Windows build passed and all three swept tests pass in both passes on GitHub. `duet` is now rebased on `f06de69`.
