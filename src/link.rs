@@ -1,4 +1,4 @@
-use std::{fs, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}, mpsc as std_mpsc}, time::{Duration, Instant}};
+use std::{fs, path::{Path, PathBuf}, sync::{Arc, Mutex, PoisonError, atomic::{AtomicU64, Ordering::Relaxed}, mpsc as std_mpsc}, time::{Duration, Instant}};
 
 use anyhow::{Context, Result, bail, ensure};
 use data_encoding::BASE32_NOPAD;
@@ -134,7 +134,7 @@ impl Shared {
 
     fn say(&self, text: &str) {
         (self.log)(&format!("link: {text}"));
-        self.status.lock().unwrap().text = text.into();
+        self.status.lock().unwrap_or_else(PoisonError::into_inner).text = text.into();
     }
 }
 
@@ -377,11 +377,12 @@ impl Link {
             };
             let done = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
                 .context("no network thread").and_then(|rt| {
-                    let r = rt.block_on(run);
+                    // A mistake in the network code mustn't leave the menu saying connected for ever: it ends like an error.
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(run))).unwrap_or_else(|p| Err(crashed(&*p)));
                     rt.shutdown_timeout(Duration::from_secs(1));
                     r
                 });
-            let mut status = s.status.lock().unwrap();
+            let mut status = s.status.lock().unwrap_or_else(PoisonError::into_inner);
             status.connected = false;
             if let Err(e) = done {
                 status.failed = true;
@@ -392,13 +393,13 @@ impl Link {
         Link { orders, desk, shared, out, posts, inbox, stop }
     }
 
-    pub fn status(&self) -> Status { self.shared.status.lock().unwrap().clone() }
+    pub fn status(&self) -> Status { self.shared.status.lock().unwrap_or_else(PoisonError::into_inner).clone() }
     pub fn order(&self, what: Order) { let _ = self.orders.send(what); }
     pub fn send(&self, packet: Vec<u8>) {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.out.try_send(packet) { self.shared.no_room() }
     }
     pub fn send_to(&self, id: Id, packet: Vec<u8>) {
-        if self.shared.status.lock().unwrap().pairs(id) { self.put(For::One(id), packet) }
+        if self.shared.status.lock().unwrap_or_else(PoisonError::into_inner).pairs(id) { self.put(For::One(id), packet) }
     }
     pub fn send_world(&self, packet: Vec<u8>) { self.put(For::World, packet) }
     fn put(&self, whom: For, packet: Vec<u8>) {
@@ -410,12 +411,17 @@ impl Link {
 
 impl Drop for Link { fn drop(&mut self) { self.stop.notify_one() } }
 
+fn crashed(p: &(dyn std::any::Any + Send)) -> anyhow::Error {
+    let why = p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(String::as_str)).unwrap_or("no reason given");
+    anyhow::anyhow!("the connection stopped by a mistake in Duomp: {why}")
+}
+
 struct Pipe { orders: mpsc::UnboundedReceiver<Order>, outbox: mpsc::Receiver<Vec<u8>>, postbox: mpsc::Receiver<(For, Vec<u8>)>, inlet: std_mpsc::SyncSender<(Id, Vec<u8>)>, shared: Shared, desk: Arc<Desk>, token: u64 }
 
 fn route(conn: &Connection, shared: &Shared) {
     let paths = conn.paths();
     let path = paths.iter().find(|p| p.is_selected());
-    let mut s = shared.status.lock().unwrap();
+    let mut s = shared.status.lock().unwrap_or_else(PoisonError::into_inner);
     let route = path.as_ref().map_or("", |p| if p.is_ip() { "direct" } else { "through a relay" });
     if route != s.route { (shared.log)(&format!("link: route {route}")); s.route = route; }
     s.ping_ms = path.map(|p| p.rtt().as_millis() as u32);
@@ -431,7 +437,7 @@ impl Pipe {
         while self.outbox.try_recv().is_ok() {}
         while self.postbox.try_recv().is_ok() {}
         {
-            let mut s = self.shared.status.lock().unwrap();
+            let mut s = self.shared.status.lock().unwrap_or_else(PoisonError::into_inner);
             (s.connected, s.me, s.players, s.primary) = (true, me, vec![Seat::default()], None);
             s.able = std::array::from_fn(|i| i == usize::from(me));
         }
@@ -469,7 +475,7 @@ impl Pipe {
                                 let news = players != all;
                                 players = all;
                                 {
-                                    let mut s = self.shared.status.lock().unwrap();
+                                    let mut s = self.shared.status.lock().unwrap_or_else(PoisonError::into_inner);
                                     if s.players != players || s.primary != first {
                                         (self.shared.log)(&format!("lobby: {} in, first friend {:?}, me {me}", players.len(), first));
                                     }
@@ -487,7 +493,7 @@ impl Pipe {
                             if let Ok(new) = Secret::try_from(&p[1..]) && new != code.1 {
                                 code.1 = new;
                                 (self.shared.log)("lobby: the host has another join code now");
-                                self.shared.status.lock().unwrap().moved = Some(self::code(code.0, &new));
+                                self.shared.status.lock().unwrap_or_else(PoisonError::into_inner).moved = Some(self::code(code.0, &new));
                             }
                         }
                         Some((from, p)) => if apart.takes(from, has_address(&d), p, Instant::now()) { self.shared.hand(&self.inlet, from, p) },
@@ -501,7 +507,7 @@ impl Pipe {
                 _ = tick.tick() => {
                     route(conn, &self.shared);
                     // The others' come through the host. How long they take to the host isn't told here, so that part stays.
-                    self.shared.status.lock().unwrap().ways = [one_way(conn); MOST_PLAYERS];
+                    self.shared.status.lock().unwrap_or_else(PoisonError::into_inner).ways = [one_way(conn); MOST_PLAYERS];
                     if looks % HELLO_EACH == 0 { self.shared.post(conn, stamp(me, &kind::HELLO)) }
                     looks = looks.wrapping_add(1);
                     self.who_can(&known, me, &players, &mut can);
@@ -510,7 +516,7 @@ impl Pipe {
         }
         let why = conn.closed().await;
         (self.shared.log)(&format!("link: ended: {why}"));
-        let mut s = self.shared.status.lock().unwrap();
+        let mut s = self.shared.status.lock().unwrap_or_else(PoisonError::into_inner);
         (s.connected, s.ping_ms, s.ways, s.route, s.players, s.primary, s.able) = (false, None, [None; MOST_PLAYERS], "", Vec::new(), None, Default::default());
         matches!(why, ConnectionError::ApplicationClosed(c) if c.error_code == KICKED.into())
     }
@@ -519,7 +525,7 @@ impl Pipe {
         let now = known.able(me, players, Instant::now());
         if now != *can {
             (self.shared.log)(&format!("lobby: straight to each other: {:?}", (0..MOST_PLAYERS).filter(|&i| now[i]).collect::<Vec<_>>()));
-            (*can, self.shared.status.lock().unwrap().able) = (now, now);
+            (*can, self.shared.status.lock().unwrap_or_else(PoisonError::into_inner).able) = (now, now);
         }
     }
 }
@@ -548,7 +554,7 @@ async fn go(role: Role, pipe: Pipe, halt: &Notify) -> Result<()> {
             let (key, secret) = identity(&file)?;
             let ep = Endpoint::builder(presets::N0).secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).transport_config(patience()).bind().await?;
             stay(ep.clone(), halt, async move {
-                pipe.shared.status.lock().unwrap().code = Some(code(ep.id(), &secret));
+                pipe.shared.status.lock().unwrap_or_else(PoisonError::into_inner).code = Some(code(ep.id(), &secret));
                 if timeout(Duration::from_secs(20), ep.online()).await.is_err() {
                     pipe.shared.say("No relay answered: check this PC's internet");
                 }
@@ -578,7 +584,7 @@ async fn let_in(conn: &Connection, hub: &Mutex<Hub>) -> Result<Seat> {
     let old = |h: &Hub| h.old.iter().any(is);
     let right_version = got[..2] == VERSION.to_le_bytes();
     let mut answer = {
-        let h = hub.lock().unwrap();
+        let h = hub.lock().unwrap_or_else(PoisonError::into_inner);
         if same(&h) { if right_version { OK } else { WRONG_VERSION } } else if right_version && old(&h) { OK } else { WRONG_CODE }
     };
     let mut token = [0; 8];
@@ -587,7 +593,7 @@ async fn let_in(conn: &Connection, hub: &Mutex<Hub>) -> Result<Seat> {
     }
     let mut seat = None;
     if answer == OK {
-        let mut h = hub.lock().unwrap();
+        let mut h = hub.lock().unwrap_or_else(PoisonError::into_inner);
         let token = u64::from_le_bytes(token);
         match if same(&h) || (old(&h) && h.lobby.knows(token, Instant::now())) { h.lobby.take(token) } else { answer = WRONG_CODE; None } {
             Some((s, old)) => {
@@ -623,7 +629,7 @@ struct Hub {
 
 impl Hub {
     fn publish(&self, shared: &Shared) {
-        let mut s = shared.status.lock().unwrap();
+        let mut s = shared.status.lock().unwrap_or_else(PoisonError::into_inner);
         (s.connected, s.me, s.players, s.primary) = (!self.players.is_empty(), HOST_ID, self.lobby.seats(), self.lobby.primary());
         (s.relayed, s.refused, s.able) = (self.relayed, self.refused, self.lobby.all_able());
         s.ways = std::array::from_fn(|i| one_way(&self.players.get(&(i as Id))?.1));
@@ -685,12 +691,12 @@ async fn host_kept(ep: Endpoint, secret: Secret, kept: Option<(PathBuf, SecretKe
         loop {
             tokio::select! {
                 Some(packet) = outbox.recv() => {
-                    let h = hub.lock().unwrap();
+                    let h = hub.lock().unwrap_or_else(PoisonError::into_inner);
                     let to: Vec<Id> = if kind::for_everyone(&packet) { h.players.iter().filter(|(id, p)| !kind::told_apart(&packet) || told[usize::from(**id)] != Some(p.0)).map(|p| *p.0).collect() } else { h.lobby.primary().into_iter().collect() };
                     h.send(&to, &packet, &shared);
                 }
                 Some((whom, packet)) = postbox.recv() => {
-                    let h = hub.lock().unwrap();
+                    let h = hub.lock().unwrap_or_else(PoisonError::into_inner);
                     let to = match whom {
                         For::World => h.lobby.world_to(),
                         For::One(id) if id != HOST_ID && h.lobby.able(id) => {
@@ -702,30 +708,39 @@ async fn host_kept(ep: Endpoint, secret: Secret, kept: Option<(PathBuf, SecretKe
                     h.send(&to, &packet, &shared);
                 }
                 Some(order) = orders.recv() => {
-                    let mut h = hub.lock().unwrap();
-                    if let Order::Kick(seat) = order {
-                        if !h.lobby.throw_out(seat) { continue }
-                        if h.players.get(&seat.id).is_some_and(|p| p.0 == seat.serial) && let Some((_, c)) = h.players.remove(&seat.id) { c.close(KICKED.into(), b"kicked") }
-                        if h.desk == Some(seat) { h.desk = None }
-                        (shared.log)(&format!("lobby: player {} was thrown out", seat.id));
-                    } else {
-                        h.lobby.forget_away();
-                        h.old.clear();
-                    }
-                    let was = std::mem::replace(&mut h.secret, fresh_secret());
-                    if h.old.len() == MOST_OLD { h.old.remove(0); }
-                    h.old.push(was);
-                    h.moved = true;
-                    let saved = kept.as_ref().map_or(Ok(()), |(file, key)| keep(file, key, &h.secret));
+                    // Writing the file can wait on the disk for a second: the joiners and readers mustn't wait for the hub
+                    // that long. Only this loop changes the code, so it is still this one when the hub is taken again.
+                    let secret = {
+                        let mut h = hub.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Order::Kick(seat) = order {
+                            if !h.lobby.throw_out(seat) { continue }
+                            if h.players.get(&seat.id).is_some_and(|p| p.0 == seat.serial) && let Some((_, c)) = h.players.remove(&seat.id) { c.close(KICKED.into(), b"kicked") }
+                            if h.desk == Some(seat) { h.desk = None }
+                            (shared.log)(&format!("lobby: player {} was thrown out", seat.id));
+                        } else {
+                            h.lobby.forget_away();
+                            h.old.clear();
+                        }
+                        let was = std::mem::replace(&mut h.secret, fresh_secret());
+                        if h.old.len() == MOST_OLD { h.old.remove(0); }
+                        h.old.push(was);
+                        h.moved = true;
+                        h.secret
+                    };
+                    let saved = match kept.clone() {
+                        Some((file, key)) => tokio::task::spawn_blocking(move || keep(&file, &key, &secret)).await.unwrap_or_else(|e| Err(e.into())),
+                        None => Ok(()),
+                    };
                     (shared.log)(&format!("lobby: another join code from now on, written down {}", saved.is_ok()));
-                    shared.status.lock().unwrap().code = Some(code(id, &h.secret));
+                    let h = hub.lock().unwrap_or_else(PoisonError::into_inner);
+                    shared.status.lock().unwrap_or_else(PoisonError::into_inner).code = Some(code(id, &secret));
                     h.tell_all();
                     h.publish(&shared);
                     drop(h);
                     if saved.is_err() { shared.say("The new code only lasts until you stop hosting: it couldn't be saved") }
                 }
                 _ = tick.tick() => {
-                    let h = hub.lock().unwrap();
+                    let h = hub.lock().unwrap_or_else(PoisonError::into_inner);
                     h.tell_all();
                     if looks % HELLO_EACH == 0 { h.hello() }
                     looks = looks.wrapping_add(1);
@@ -742,7 +757,7 @@ async fn host_kept(ep: Endpoint, secret: Secret, kept: Option<(PathBuf, SecretKe
 async fn serve(conn: Connection, seat: Seat, hub: Arc<Mutex<Hub>>, shared: Shared, inlet: std_mpsc::SyncSender<(Id, Vec<u8>)>, desk: Arc<Desk>) {
     let log = shared.log.clone();
     let has_desk = {
-        let mut h = hub.lock().unwrap();
+        let mut h = hub.lock().unwrap_or_else(PoisonError::into_inner);
         if !h.lobby.holds(seat) { return conn.close(1u32.into(), b"not in") }
         h.players.insert(seat.id, (seat.serial, conn.clone()));
         let free = h.desk.is_none_or(|d| !h.lobby.holds(d));
@@ -763,7 +778,7 @@ async fn serve(conn: Connection, seat: Seat, hub: Arc<Mutex<Hub>>, shared: Share
         let parcels = async {
             loop {
                 let mine = {
-                    let mut h = hub.lock().unwrap();
+                    let mut h = hub.lock().unwrap_or_else(PoisonError::into_inner);
                     if h.desk.is_none_or(|d| !h.lobby.holds(d)) && h.lobby.holds(seat) { h.desk = Some(seat) }
                     h.desk == Some(seat)
                 };
@@ -777,7 +792,7 @@ async fn serve(conn: Connection, seat: Seat, hub: Arc<Mutex<Hub>>, shared: Share
     let reading = async {
         let mut apart = Apart::default();
         while let Ok(d) = conn.read_datagram().await {
-            let mut h = hub.lock().unwrap();
+            let mut h = hub.lock().unwrap_or_else(PoisonError::into_inner);
             if !h.lobby.holds(seat) { break }
             let Some(p) = from_client(seat.id, &d) else {
                 h.refused += 1;
@@ -803,7 +818,7 @@ async fn serve(conn: Connection, seat: Seat, hub: Arc<Mutex<Hub>>, shared: Share
     let goodbye = matches!(conn.close_reason(), Some(ConnectionError::ApplicationClosed(c)) if c.reason[..] != *SILENT);
     conn.close(0u32.into(), SILENT);
     let why = conn.closed().await;
-    let mut h = hub.lock().unwrap();
+    let mut h = hub.lock().unwrap_or_else(PoisonError::into_inner);
     if if goodbye { h.lobby.leave(seat) } else { h.lobby.lose(seat, Instant::now()) } {
         h.players.remove(&seat.id);
     }
@@ -848,6 +863,39 @@ async fn join(ep: Endpoint, to: EndpointAddr, secret: Secret, mut pipe: Pipe) ->
             Err(_) => pipe.shared.say("Can't reach the host yet (no answer)"),
         }
         sleep(Duration::from_secs(2)).await;
+    }
+}
+
+// Kept apart from `tests` below, which others add to.
+#[cfg(test)]
+mod locks {
+    use super::*;
+
+    fn quiet() -> Log { Arc::new(|_: &str| {}) }
+
+    #[test]
+    fn a_crash_while_the_status_is_held_stops_nothing_else() {
+        let link = Link::start(Role::Join { code: "not a code".into() }, quiet());
+        let gone = Instant::now() + Duration::from_secs(20);
+        while !link.status().failed { assert!(Instant::now() < gone, "never stopped"); std::thread::sleep(Duration::from_millis(5)) }
+        let status = link.shared.status.clone();
+        assert!(std::thread::spawn(move || { let _held = status.lock(); panic!("on purpose") }).join().is_err());
+        assert!(link.shared.status.is_poisoned());
+        let s = link.status();
+        assert!(s.failed && !s.connected && s.text.contains("join code"), "{}", s.text);
+        link.send_to(2, vec![1]);
+        link.shared.say("still here");
+        assert_eq!(link.status().text, "still here");
+    }
+
+    #[test]
+    fn a_crash_on_the_network_thread_is_told_as_a_reason() {
+        let said = |p: Box<dyn std::any::Any + Send>| format!("{:#}", crashed(&*p));
+        let p = std::panic::catch_unwind(|| panic!("plain")).unwrap_err();
+        assert!(said(p).ends_with(": plain"));
+        let p = std::panic::catch_unwind(|| panic!("with {}", 2)).unwrap_err();
+        assert!(said(p).ends_with(": with 2"));
+        assert!(said(Box::new(7u8)).ends_with(": no reason given"));
     }
 }
 
