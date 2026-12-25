@@ -10,6 +10,7 @@ use pengvin_mod::programs::{ProgramRun, ProgramStarted};
 pub struct Started {
     pub output: File,
     pub errors: File,
+    pid: i32,
 }
 
 /// Two ends of a pipe: to read from, and to write to.
@@ -32,19 +33,24 @@ pub fn start(words: &[&str], input: Option<&File>, internet: bool) -> Result<Sta
     // SAFETY: both tables with their sizes; what is in the first is lent for the call.
     match unsafe { (h.programs.run)(h.programs.ctx, &run, &mut got) } {
         // SAFETY: Pengvin hands these over to the mod.
-        0 => Ok(unsafe { Started { output: OwnedFd::from_raw_fd(got.output).into(), errors: OwnedFd::from_raw_fd(got.errors).into() } }),
+        0 => Ok(unsafe { Started { output: OwnedFd::from_raw_fd(got.output).into(), errors: OwnedFd::from_raw_fd(got.errors).into(), pid: got.pid as i32 } }),
         why => Err(why),
     }
 }
 
-fn all_of(mut from: File) -> Option<String> {
+fn all_of(run: Started, until: Instant) -> Option<String> {
     const MOST: usize = 16 * 1024;
-    let (until, mut all) = (Instant::now() + Duration::from_millis(400), Vec::new());
+    let (mut from, mut all) = (run.output, Vec::new());
     loop {
         let left = until.saturating_duration_since(Instant::now()).as_millis() as i32;
         let mut p = libc::pollfd { fd: from.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one of them.
         if left == 0 || unsafe { libc::poll(&mut p, 1, left) } <= 0 {
+            // It hangs: closing its output alone doesn't end one that writes nothing.
+            if run.pid > 1 {
+                // SAFETY: a program started here, which hasn't closed its output yet.
+                unsafe { libc::kill(run.pid, libc::SIGTERM) };
+            }
             return None;
         }
         let mut some = [0u8; 4096];
@@ -58,9 +64,13 @@ fn all_of(mut from: File) -> Option<String> {
     }
 }
 
+/// The game waits for this, so all of them together have this long.
+const WAITS: Duration = Duration::from_millis(400);
+
 pub fn get() -> Option<String> {
+    let until = Instant::now() + WAITS;
     [&["wl-paste", "--no-newline"][..], &["xclip", "-selection", "clipboard", "-o"], &["xsel", "--clipboard", "--output"]]
-        .into_iter().find_map(|words| all_of(start(words, None, false).ok()?.output))
+        .into_iter().find_map(|words| all_of(start(words, None, false).ok()?, until))
 }
 
 pub fn set(text: &str) -> bool {

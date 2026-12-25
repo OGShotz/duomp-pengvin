@@ -128,9 +128,10 @@ What was added for Linux is in [`src/linux`](src/linux), [`src/wire.rs`](src/wir
 
 ```sh
 cargo build --release --lib --bin duomp-net
+cargo build --release -p duomp-voice
 ```
 
-Then put `target/release/libduomp.so`, `target/release/duomp-net` and `pengvin/package/mod.toml` in one folder called `duomp`.
+Then put `target/release/libduomp.so`, `target/release/duomp-net`, `target/release/duomp-voice` and `pengvin/package/mod.toml` in one folder called `duomp`.
 
 ## Credits and licence
 

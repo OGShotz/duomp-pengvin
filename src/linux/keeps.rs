@@ -81,17 +81,19 @@ pub fn title_dir(title: &str) -> Option<PathBuf> {
 /// Before the game runs: puts in the save that was asked for last time. Only one game at a time may do that.
 pub fn at_start(dir: &Path) {
     use std::os::fd::AsRawFd;
-    if !crate::saves::planned(dir) {
-        return;
-    }
+    let planned = crate::saves::planned(dir);
+    // Every game holds it, not only one that changes the saves: another that is still closing may write to them.
     let lock = fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join("saves.lock"));
     // SAFETY: a file of ours, open.
     match lock.ok().filter(|l| unsafe { libc::flock(l.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0) {
         Some(lock) => {
-            crate::saves::at_start(dir, crate::saves::title_dir(), &|| false);
+            if planned {
+                crate::saves::at_start(dir, crate::saves::title_dir(), &|| false);
+            }
             // Held until this game is closed.
             std::mem::forget(lock);
         }
+        None if !planned => {}
         None => crate::saves::tell(dir, "Saves not changed: the last game was still closing. Close it fully and start it again"),
     }
 }

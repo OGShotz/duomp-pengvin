@@ -47,6 +47,20 @@ switch() { # state.toml true|false
   mv -f "$new" "$1"
 }
 
+named_saves() { # the folder told to Duomp itself, if any
+  local f=$mods/.pengvin/data/duomp/saves-folder.txt from
+  [ ! -f "$f" ] || { IFS= read -r from < "$f" || true; whole "$from"; echo; }
+}
+
+# Whether the newest story in one of the saves folders came from a friend.
+friends_story() {
+  local from
+  while IFS= read -r from; do
+    case $from in /*) compgen -G "${from//[\[\]?*\\]/?}/7952987A/saves/*-friends-story.txt" > /dev/null && return 0 ;; esac
+  done < <(printf '%s\n' "$data/saves" "$data"/profiles/*/saves; setting paths saves | cut -f2 | while IFS= read -r from; do whole "$from"; echo; done; named_saves)
+  return 1
+}
+
 in_use() { # whether a running game has it loaded
   local m; for m in /proc/[0-9]*/maps; do
     if grep -qsF '/duomp/libduomp.so' "$m" 2>/dev/null; then return 0; fi
@@ -59,12 +73,13 @@ main() {
   [ "$(id -u)" != 0 ] || stop "run it as yourself, without sudo."
   local t; for t in tar sha256sum awk grep mktemp; do command -v "$t" > /dev/null || stop "the program $t is missing."; done
 
-  local data config mods="" remove=""
+  local data config mods="" remove="" anyway=""
   data=$(place "${XDG_DATA_HOME:-}" .local/share)
   config=$(place "${XDG_CONFIG_HOME:-}" .config)/config.toml
   while [ $# -gt 0 ]; do
     case $1 in
       --remove) remove=1 ;;
+      --anyway) anyway=1 ;;
       -*) stop "I don't know $1." ;;
       *) mods=$(whole "$1"); case $mods in /*) ;; *) mods=$PWD/$mods ;; esac ;;
     esac
@@ -87,7 +102,13 @@ main() {
 
   if [ -n "$remove" ]; then
     [ -f "$mods/duomp/mod.toml" ] || stop "Duomp isn't in $mods, so there is nothing to remove."
+    if [ -z "$anyway" ] && friends_story; then
+      stop "you still have a friend's story in your saves, and Duomp is what puts your own back. Start the game, press F6, choose \"Put my own saves back\", close the game, start it once more, and run this again after that.
+To remove it all the same: ... | bash -s -- --remove --anyway (your own saves are in the folder saves-backup-duomp-own-... beside the others)"
+    fi
     rm -rf -- "$mods/duomp"
+    # What it was still to do at the next start.
+    rm -f -- "$mods/.pengvin/data/duomp/"{saves-job.bin,saves-job.new,host-save-planned.txt,rejoin-host.txt}
     [ ! -f "$state" ] || switch "$state" false
     say "Duomp is removed from $mods. Your saves and Duomp's settings are still there."
     return
@@ -113,7 +134,7 @@ main() {
   # A copy of the saves first.
   local kept="" from n=0 list
   list=$( { printf '%s\n' "$data/saves"; for from in "$data"/profiles/*/saves; do printf '%s\n' "$from"; done
-            setting paths saves | cut -f2 | while IFS= read -r from; do whole "$from"; echo; done; } | sort -u)
+            setting paths saves | cut -f2 | while IFS= read -r from; do whole "$from"; echo; done; named_saves; } | sort -u)
   while IFS= read -r from; do
     case $from in /*) ;; *) continue ;; esac
     [ -d "$from" ] && [ -n "$(ls -A -- "$from")" ] || continue
@@ -122,7 +143,7 @@ main() {
       mkdir -- "$kept" || stop "I couldn't make a folder for a copy of your saves."
     fi
     n=$((n + 1))
-    mkdir -- "$kept/$n" && cp -a -- "$from" "$kept/$n/" && printf '%s\n' "$from" > "$kept/$n/where-from.txt" || stop "I couldn't copy your saves from $from."
+    mkdir -- "$kept/$n" && cp -aH -- "$from" "$kept/$n/" && printf '%s\n' "$from" > "$kept/$n/where-from.txt" || stop "I couldn't copy your saves from $from."
   done <<< "$list"
 
   # Whole and beside its place first, so that a half one is never there.
