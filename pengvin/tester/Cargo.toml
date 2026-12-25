@@ -1,0 +1,11 @@
+[package]
+name = "tester"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "A pretend Pengvin with a pretend game, to try the finished mod without either"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pengvin-mod = { path = "../pengvin-mod" }
+libc = "0.2"
