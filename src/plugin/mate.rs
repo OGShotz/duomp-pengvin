@@ -227,7 +227,7 @@ impl App {
             }
             (self.log)(&format!("mates: player {} (serial {}): everything is shared with them", s.id, s.serial));
             let mut m = Mate::new(s.serial);
-            if let Some(o) = self.others.hand_over(s.id) {
+            if let Some(o) = self.others.hand_over(s) {
                 (m.body, m.track, m.feed, m.joined, m.heard_at) = o;
                 m.greeted = m.joined.is_some();
                 if now - m.heard_at < 4000.0 {
@@ -392,6 +392,10 @@ impl App {
         let Some(mut m) = self.mates.remove(&id) else { return false };
         m.swap(self);
         self.leaving.push(m);
+        // A trip to them is one to the friend from now on.
+        if self.trip_to == Some(id) {
+            self.trip_to = None;
+        }
         true
     }
 

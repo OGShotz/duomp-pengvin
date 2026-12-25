@@ -1779,10 +1779,10 @@ impl Fleet {
     }
 
     /// A new line to player `id`: what was dealt to their drivers counts from nothing again, as it does there.
-    pub fn new_player(&mut self, id: Id) {
+    pub fn new_player(&mut self, id: Id, same: bool) {
         self.dealt.retain(|n, _| !sides::is_from(*n, id));
         self.cars.values_mut().filter(|s| s.from == id).for_each(|s| s.pilot.forgiven());
-        self.harm.forget(id);
+        self.harm.forget(id, same);
     }
 
     pub fn hear_from(&mut self, from: Id, t: Traffic, now: f64) {

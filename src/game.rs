@@ -292,19 +292,19 @@ const TELEPORT: &str = "SET_ENTITY_COORDS_NO_OFFSET";
 const BOARD: &str = "TASK_WARP_PED_INTO_VEHICLE";
 const SEAT: &str = "SET_PED_INTO_VEHICLE";
 const MAKE: &str = "the script that makes things";
-pub const TELEPORT_OFF: &str = "Teleporting is off until you restart the game: the game failed in it";
-pub const BOARD_OFF: &str = "Getting into a friend's car this way is off until you restart the game: the game failed in it";
+pub const TELEPORT_OFF: &str = "Teleporting is off until a restart: the game failed in it";
+pub const BOARD_OFF: &str = "Getting into a friend's car is off until a restart: the game failed in it";
 
 fn missed(name: &str) -> Option<&'static str> {
     match name {
         TELEPORT => Some(TELEPORT_OFF),
         BOARD => Some(BOARD_OFF),
-        SEAT => Some("Friends are no longer seated in cars until you restart the game: the game failed in it"),
-        MAKE => Some("New friends and cars can't be shown until you restart the game: the game failed in it"),
-        "car part" | "a car's parts" => Some("Friends' cars keep the look they have until you restart the game: the game failed in it"),
-        _ if MUST_KNOW.contains(&name) || crate::world::must_know(name) => Some("Friends and cars are left alone until you restart the game: the game failed in something needed for them"),
+        SEAT => Some("Seating friends in cars is off until a restart: the game failed in it"),
+        MAKE => Some("New friends and cars aren't shown until a restart: the game failed"),
+        "car part" | "a car's parts" => Some("Friends' cars keep their look until a restart: the game failed in it"),
+        _ if MUST_KNOW.contains(&name) || crate::world::must_know(name) => Some("Friends and cars are left alone until a restart: the game failed in it"),
         _ if TRIP.contains(&name) => Some(TELEPORT_OFF),
-        _ if CALM.contains(&name) => Some("Teleporting and getting in are off until you restart the game: the game failed in something needed for them"),
+        _ if CALM.contains(&name) => Some("Teleporting and getting in are off until a restart: the game failed"),
         _ => None,
     }
 }
@@ -1500,7 +1500,8 @@ impl Drop for Creating {
 
 enum Asked {
     Waiting { wrapper: u32, with: [u64; 13] },
-    Running { task: u64, pin: u64 },
+    /// `gone`: how often what it made wasn't there although it is over.
+    Running { task: u64, pin: u64, gone: u8 },
     Refused,
 }
 
@@ -1546,7 +1547,7 @@ pub fn make_asked() {
                 continue;
             }
             let gone = *wrapper == GIVES && !alive(Entity { lo: with[0], hi: with[1] });
-            *a = if gone { None } else { request(*wrapper, with) }.map_or(Asked::Refused, |(task, pin)| Asked::Running { task, pin });
+            *a = if gone { None } else { request(*wrapper, with) }.map_or(Asked::Refused, |(task, pin)| Asked::Running { task, pin, gone: 0 });
         }
     }
     asked.append(&mut later);
@@ -1576,6 +1577,9 @@ fn ask_for(wrapper: u32, model: u64, with: [u64; 13]) -> Option<Creating> {
     MODELS.lock().unwrap_or_else(|e| e.into_inner()).entry(model).or_insert((0, std::time::Instant::now())).0 += 1;
     Some(Creating(one, model))
 }
+
+/// So many looks after an order is over, what it made isn't there to stay: a second or two.
+const GONE_LOOKS: u8 = 60;
 
 pub enum Created {
     Waiting,
@@ -1781,22 +1785,26 @@ impl Creating {
     }
 
     pub fn poll(&self) -> Created {
-        let task = match *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+        match *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
             #[cfg(test)]
             Asked::Waiting { wrapper, with } if pretend::exists().is_some() => {
                 let car = !matches!(wrapper, 0x18247 | MAKES_OBJECTS);
                 let (at, z, heading) = if car { (with[4], with[5], with[6]) } else { (with[1], with[2], with[3]) };
                 let made = pretend::make(std::sync::Arc::as_ptr(&self.0) as usize, car, self.1, [unf(at), unf(at >> 32), unf(z)], unf(heading));
-                return made.map_or(Created::Waiting, Created::Done);
+                made.map_or(Created::Waiting, Created::Done)
             }
-            Asked::Waiting { .. } => return Created::Waiting,
-            Asked::Refused => return Created::Failed,
-            Asked::Running { task, .. } => task,
-        };
-        match look(task) {
-            Some((_, Some(e))) if alive(e) => Created::Done(e),
-            Some((true, None)) => Created::Failed,
-            _ => Created::Waiting,
+            Asked::Waiting { .. } => Created::Waiting,
+            Asked::Refused => Created::Failed,
+            Asked::Running { task, ref mut gone, .. } => match look(task) {
+                Some((_, Some(e))) if alive(e) => Created::Done(e),
+                Some((true, None)) => Created::Failed,
+                // The game took it away before anybody looked. Whoever gets that number next isn't what was asked for.
+                Some((true, Some(_))) => {
+                    *gone = gone.saturating_add(1);
+                    if *gone > GONE_LOOKS { Created::Failed } else { Created::Waiting }
+                }
+                _ => Created::Waiting,
+            },
         }
     }
 }
@@ -1815,7 +1823,7 @@ fn let_go_of(undone: &mut Vec<(u64, u64)>, over: impl Fn(u64) -> bool, mut unpin
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        if let Asked::Running { task, pin } = *self {
+        if let Asked::Running { task, pin, .. } = *self {
             let mut undone = UNDONE.lock().unwrap_or_else(|e| e.into_inner());
             undone.push((task, pin));
         }

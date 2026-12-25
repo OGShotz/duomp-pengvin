@@ -276,9 +276,9 @@ impl Riders {
         self.last.iter_mut().enumerate().filter(|(i, _)| from.is_none_or(|f| usize::from(f) == *i)).for_each(|(_, l)| *l = None);
     }
 
-    pub fn new_player(&mut self, id: Id) {
+    pub fn new_player(&mut self, id: Id, same: bool) {
         self.stop(Some(id));
-        self.harm.iter_mut().for_each(|h| h.forget(id));
+        self.harm.iter_mut().for_each(|h| h.forget(id, same));
     }
 
     pub fn slept(&mut self, ms: f64) {

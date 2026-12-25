@@ -78,6 +78,17 @@ impl Others {
         }
     }
 
+    /// Those whose number somebody else has by now go away.
+    pub fn only(&mut self, seats: &[Seat], bin: &mut Bin) {
+        let stale: Vec<Id> = self.players.iter().filter(|(id, o)| seats.iter().any(|s| s.id == **id && s.serial != o.serial)).map(|p| *p.0).collect();
+        for id in stale {
+            let mut o = self.players.remove(&id).expect("listed");
+            o.body.drop_making();
+            crate::patch::friend(id, None, None);
+            o.body.entity.into_iter().for_each(|e| bin.add(e, false));
+        }
+    }
+
     pub fn clear(&mut self, bin: &mut Bin) {
         for (_, mut o) in std::mem::take(&mut self.players) {
             o.body.drop_making();
@@ -114,8 +125,10 @@ impl Others {
         self.players.values_mut().filter(|o| o.heard_at > 0.0).for_each(|o| o.heard_at += ms);
     }
 
-    pub fn hand_over(&mut self, id: Id) -> Option<(Body, Track, Feed, Option<String>, f64)> {
-        self.players.remove(&id).map(|mut o| {
+    /// Whoever sits there, if it is who was shown: somebody else who took their number meanwhile isn't given their body.
+    pub fn hand_over(&mut self, seat: Seat) -> Option<(Body, Track, Feed, Option<String>, f64)> {
+        self.players.get(&seat.id).filter(|o| o.serial == seat.serial)?;
+        self.players.remove(&seat.id).map(|mut o| {
             o.body.another = false;
             (o.body, o.track, o.feed, o.name, if o.heard_at > 0.0 { o.heard_at } else { f64::MIN })
         })
@@ -228,7 +241,8 @@ mod tests {
         assert_eq!((o.name_of(2).as_deref(), std::mem::take(&mut o.news).as_slice()), (Some("New"), &["New".to_string()][..]));
         o.sync(&[seat(0, 1), seat(2, 9), seat(3, 4)], 0, Some(3), &mut bin, &log);
         assert_eq!(o.players.keys().copied().collect::<Vec<_>>(), [2], "the new friend is no longer one of these");
-        assert!(o.hand_over(2).is_some_and(|h| h.3.as_deref() == Some("New")) && o.players.is_empty());
+        assert!(o.hand_over(seat(2, 8)).is_none() && o.players.len() == 1, "somebody else has that number by now");
+        assert!(o.hand_over(seat(2, 9)).is_some_and(|h| h.3.as_deref() == Some("New")) && o.players.is_empty());
         o.sync(&[seat(0, 1), seat(2, 9)], 0, Some(2), &mut bin, &log);
         assert!(o.players.is_empty() && o.entities().is_empty());
     }

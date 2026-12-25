@@ -478,7 +478,9 @@ impl Sender {
     pub fn new_player(&mut self, id: Id) {
         if let Some(at) = Some(usize::from(id)).filter(|i| *i < PLAYERS) {
             self.ids.values_mut().for_each(|k| k.lost[at] = 0);
-            self.owed.retain(|o| o.2 != id);
+            // Whom they killed is dead, whoever plays there now.
+            self.owed.retain(|o| o.2 != id || o.0.dead);
+            self.owed.iter_mut().filter(|o| o.2 == id).for_each(|o| o.0.lost = 0);
         }
     }
 
@@ -734,8 +736,11 @@ impl Reports {
         self.0.insert(h.id, (to, h, if h.dead { KILL_REPEATS } else { REPEATS }, 0.0));
     }
 
-    pub fn forget(&mut self, to: Id) {
-        self.0.retain(|_, r| r.0 != to);
+    /// A new line to player `to`, who counts from nothing again. `same`: it is still the game they were in before, so
+    /// whoever was killed there just before the line broke, or while it was gone, is told of again.
+    pub fn forget(&mut self, to: Id, same: bool) {
+        self.0.retain(|_, r| r.0 != to || same && r.1.dead);
+        self.0.values_mut().filter(|r| r.0 == to).for_each(|(_, h, left, next)| (h.lost, *left, *next) = (0, KILL_REPEATS, 0.0));
     }
 
     pub fn due(&mut self, now: f64) -> Vec<(Id, Hits)> {
@@ -897,10 +902,10 @@ struct Source {
 
 impl Walkers {
     /// A new line to player `id`: what was dealt to their people counts from nothing again, as it does there.
-    pub fn new_player(&mut self, id: Id) {
+    pub fn new_player(&mut self, id: Id, same: bool) {
         self.dealt.retain(|n, _| !crate::cars::sides::is_from(*n, id));
         self.people.values_mut().filter(|s| s.from == id).for_each(|s| s.health.lost = 0);
-        self.reports.forget(id);
+        self.reports.forget(id, same);
     }
 
     pub fn keeping_own(mut self) -> Self {
@@ -2297,6 +2302,8 @@ mod tests {
         near: [Listener; 1],
         /// The friend's character in the host's game, where the friend's player is.
         theirs: Entity,
+        /// Nothing the friend says gets through.
+        cut: bool,
     }
     impl Both11 {
         fn new() -> Both11 {
@@ -2304,7 +2311,7 @@ mod tests {
             let theirs = pretend::add(Thing { pos: body(me).pos, model: 70, ..Thing::default() });
             let host = Sender { friends: vec![(1, theirs)], ..Sender::default() };
             let near = [Listener { id: 1, at: body(me).pos, beside: true }];
-            Both11 { host, friend: Walkers::default().keeping_own(), bin: Bin::default(), now: pretend::time().unwrap().1, me, near, theirs }
+            Both11 { host, friend: Walkers::default().keeping_own(), bin: Bin::default(), now: pretend::time().unwrap().1, me, near, theirs, cut: false }
         }
         fn frame(&mut self, i: u32, real: &[Entity]) {
             pretend::step(16.0);
@@ -2327,7 +2334,7 @@ mod tests {
             let mut not = real.to_vec();
             not.push(self.theirs);
             self.friend.run(self.now, self.me, [0.0; 3], &|_| None, &not, true, &mut self.bin);
-            for (_, h) in self.friend.hits(self.now) {
+            for (_, h) in if self.cut { Vec::new() } else { self.friend.hits(self.now) } {
                 self.host.hit(1, &Hits::decode(&h.encode()).expect("hits"), self.now);
             }
             self.host.settle(self.now, self.me);
@@ -2363,6 +2370,36 @@ mod tests {
         assert_eq!(k.killed.1, 1, "once");
         assert!(body(copy).dead && b.copy_of(real) == Some(copy) && copies.len() == 1, "lies dead in the friend's game, the same body");
         assert_eq!(odd(), Vec::<String>::new());
+    }
+
+    /// The friend kills somebody while the line is gone, and joins again half a minute later under another number. In a game
+    /// begun anew over there it is somebody else who has that number, and they live.
+    #[test]
+    fn whoever_was_killed_while_the_line_was_gone_dies_once_it_is_back() {
+        for same in [true, false] {
+            let _game = pretend::start();
+            let real = pretend::add(Thing { pos: THERE, model: 7, hp: 150, most: 150, ..Thing::default() });
+            let mut b = Both11::new();
+            (0..200).for_each(|i| b.frame(i, &[real]));
+            let copy = b.copy_of(real).expect("the friend sees a copy");
+            b.cut = true;
+            pretend::with(|w| { let t = w.all.get_mut(&copy).unwrap(); (t.hp, t.dead, t.harmed) = (0, true, true) });
+            (0..60).for_each(|i| b.frame(i, &[real]));
+            assert!(!body(real).dead);
+            b.friend.new_player(HOST_ID, same);
+            b.host.new_player(1);
+            b.cut = false;
+            (0..200).for_each(|i| b.frame(i, &[real]));
+            assert_eq!(body(real).dead, same);
+            // Told of just before it broke, and not done yet: that is done whoever sits there now.
+            let other = pretend::add(Thing { pos: THERE, model: 7, hp: 150, most: 150, ..Thing::default() });
+            (0..60).for_each(|i| b.frame(i, &[real, other]));
+            let id = b.host.ids[&other].id;
+            b.host.hit(1, &Hits(vec![Hit { id, lost: 150, dead: true }]), b.now);
+            b.host.new_player(1);
+            (0..60).for_each(|i| b.frame(i, &[real, other]));
+            assert!(body(other).dead);
+        }
     }
 
     #[test]
