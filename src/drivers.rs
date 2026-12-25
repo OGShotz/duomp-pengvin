@@ -135,7 +135,7 @@ impl Real {
         if !self.look.may(now, LOOK_MS) {
             return None;
         }
-        let mut all: Vec<u16> = cars.filter(|(id, c)| *id != 0 && game::in_seat(*c, DRIVER).is_some_and(|d| !not.contains(&d) && game::dead(d))).map(|c| c.0).collect();
+        let mut all: Vec<u16> = cars.filter(|(id, c)| *id != 0 && game::alive(*c) && game::in_seat(*c, DRIVER).is_some_and(|d| !not.contains(&d) && game::dead(d))).map(|c| c.0).collect();
         all.sort_unstable();
         all.dedup();
         all.truncate(MOST_DEAD);
@@ -179,6 +179,16 @@ impl Copy {
         c
     }
 
+    #[cfg(test)]
+    pub fn lost(&self) -> u16 {
+        self.health.lost
+    }
+
+    /// The other game counts from nothing again.
+    pub fn forgiven(&mut self) {
+        self.health.lost = 0;
+    }
+
     /// Somebody new sits there.
     pub fn anew(&mut self) {
         *self = Copy::after(self.health.lost);
@@ -215,6 +225,8 @@ impl Copy {
             return Now::Same;
         }
         if there {
+            // The other game said so: it isn't told that back once this is no longer said.
+            self.health.dead |= dead;
             return Now::Same;
         }
         if self.health.see(game::health(d), game::max_health(d), dead) { Now::Harmed { lost: self.health.lost, dead } } else { Now::Same }
@@ -225,6 +237,40 @@ impl Copy {
 mod tests {
     use super::*;
     use crate::game::pretend::{self, Thing};
+
+    #[test]
+    fn a_death_one_was_told_of_isnt_told_back() {
+        let _game = pretend::start();
+        let d = pretend::add(Thing { hp: 200, most: 200, ..Thing::default() });
+        let mut c = Copy::default();
+        assert_eq!((c.look(300.0, d, f64::MIN), c.look(600.0, d, f64::MIN)), (Now::Same, Now::Same));
+        // The other game says so, and it is done here.
+        assert_eq!(c.look(900.0, d, 900.0), Now::Same);
+        pretend::with(|w| { let t = w.all.get_mut(&d).unwrap(); (t.hp, t.dead) = (0, true) });
+        assert_eq!(c.look(1200.0, d, 1200.0), Now::Same);
+        // It no longer does, as the body was taken away there.
+        assert!((1..6).all(|i| c.look(1200.0 + HEARD_MS + f64::from(i) * 300.0, d, 1200.0) == Now::Same));
+        // One who dies by the player's hand is told, once.
+        let d = pretend::add(Thing { hp: 200, most: 200, ..Thing::default() });
+        let mut c = Copy::default();
+        assert_eq!((c.look(300.0, d, f64::MIN), c.look(600.0, d, f64::MIN)), (Now::Same, Now::Same));
+        pretend::with(|w| { let t = w.all.get_mut(&d).unwrap(); (t.hp, t.dead) = (0, true) });
+        assert!(matches!(c.look(900.0, d, f64::MIN), Now::Harmed { dead: true, .. }));
+        assert_eq!(c.look(1200.0, d, f64::MIN), Now::Same);
+    }
+
+    #[test]
+    fn cars_that_are_gone_arent_asked_for_their_driver() {
+        let _game = pretend::start();
+        let (car, d) = (pretend::add(Thing { car: true, ..Thing::default() }), pretend::add(Thing { dead: true, ..Thing::default() }));
+        pretend::with(|w| w.all.get_mut(&car).unwrap().seats[0] = d);
+        let mut r = Real::default();
+        assert!(r.dead(1000.0, [(5, car)].into_iter(), &[]) == Some(Told::Dead(vec![5])));
+        pretend::with(|w| w.all.remove(&car));
+        let before = pretend::often("GET_PED_IN_VEHICLE_SEAT");
+        assert!(r.dead(2000.0, [(5, car)].into_iter(), &[]) == Some(Told::Dead(vec![])));
+        assert_eq!(pretend::often("GET_PED_IN_VEHICLE_SEAT"), before);
+    }
 
     #[test]
     fn what_was_done_to_drivers_survives_the_trip_and_other_versions_pass_over_it() {

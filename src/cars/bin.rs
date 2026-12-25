@@ -43,6 +43,8 @@ use super::*;
 pub struct Bin {
     list: Vec<Trash>,
     leaving: Vec<Leaving>,
+    /// Cars that stay in the street as the game's own, and since when. It takes them back only from the script that made them.
+    given: Vec<(Entity, Option<f64>)>,
     parted: Every,
     deleted: Every,
     halts: Halts,
@@ -392,8 +394,15 @@ impl Bin {
         self.leaving.push(Leaving { car, driver, speed, since: None });
     }
 
+    /// It stays where it is, as this game's own.
+    pub fn stays(&mut self, car: Entity) {
+        if !self.given.iter().any(|g| g.0 == car) {
+            self.given.push((car, None));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty() && self.leaving.is_empty() && self.halts.cars.is_empty()
+        self.list.is_empty() && self.leaving.is_empty() && self.given.is_empty() && self.halts.cars.is_empty()
     }
 
     pub fn len(&self) -> usize {
@@ -475,10 +484,18 @@ impl Bin {
         }
         let all: Vec<(Entity, bool)> = self.list.iter().map(|x| (x.entity, x.vehicle)).collect();
         self.halts.look(t, &all);
-        if self.leaving.is_empty() && self.list.iter().all(|x| t < x.next) {
+        if self.leaving.is_empty() && self.given.is_empty() && self.list.iter().all(|x| t < x.next) {
             return;
         }
         let own_round = game::owns_things();
+        self.given.retain_mut(|(e, since)| {
+            let long = t - *since.get_or_insert(t) > GIVE_UP_MS;
+            let now = game::alive(*e) && (long || (game::belongs_here(*e) || !game::in_story(*e)) && ready(*e));
+            if now {
+                game::let_go(*e, None, 0.0);
+            }
+            game::alive(*e) && !now
+        });
         self.part(t);
         if !self.deleted.due(t) {
             return;

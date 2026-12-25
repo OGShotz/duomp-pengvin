@@ -221,6 +221,11 @@ const MOST_USED: usize = 4;
 /// So many guards made peaceful at once, as in FasterMP: a crowd can't grow the list without end.
 const MOST_GUARDS: usize = 64;
 
+/// The players with whom the line is another than the last time they were in the game.
+fn new_lines(met: &mut std::collections::BTreeMap<Id, (u16, u16)>, seats: &[Seat], me: Id, mine: u16) -> Vec<Id> {
+    seats.iter().filter(|s| s.id != me && met.insert(s.id, (s.serial, mine)) != Some((s.serial, mine))).map(|s| s.id).collect()
+}
+
 fn old_news(p: &[u8]) -> bool {
     match p.first() {
         // What somebody holds and how often they shot is old news as well: the next one says it again.
@@ -524,6 +529,8 @@ struct App {
     aside: Option<mate::Mate>,
     sides: cars::Sides,
     seats: Vec<Seat>,
+    /// By whom each number was taken when it was last heard of, and the player's own number's serial then.
+    met: std::collections::BTreeMap<Id, (u16, u16)>,
     partner: Option<Id>,
 }
 
@@ -583,7 +590,7 @@ impl App {
             traffic_at: 0.0,
             sent_at: 0.0, sends: 0, heard_at: f64::MIN, linked: false, ticked: 0.0, used: Vec::new(), deck: Default::default(), said_police: false, waited: false, here_since: None, stage: 0, unseen_at: f64::MIN, last: None, vel: [0.0; 3], summon: 0, summoned: None, clock_at: 0.0, hold: None,
             note: (0.0, String::new()), report_at: 0.0,
-            others: Others::default(), mates: Default::default(), whose: None, me_id: 0, cars_of: Default::default(), my: Default::default(), leaving: Vec::new(), aside: None, sides: Default::default(), seats: Vec::new(), partner: None,
+            others: Others::default(), mates: Default::default(), whose: None, me_id: 0, cars_of: Default::default(), my: Default::default(), leaving: Vec::new(), aside: None, sides: Default::default(), seats: Vec::new(), met: Default::default(), partner: None,
         }
     }
 
@@ -1946,11 +1953,20 @@ impl App {
         }
         if seats != self.seats {
             let count = seats.len();
+            let mine = seats.iter().find(|s| s.id == status.me).map_or(0, |s| s.serial);
             for s in seats.iter().filter(|s| s.id != status.me && !self.seats.iter().any(|o| o.id == s.id && o.serial == s.serial)) {
                 (self.log)(&format!("lobby: player {} came (serial {}), {count} in the game", s.id, s.serial));
-                self.crowd.new_player(s.id);
-                self.cops.0.new_player(s.id);
-                self.real_drivers.new_player(s.id);
+            }
+            // How much each did to the other's people is told as a sum. Both begin it anew, or neither does: whichever of
+            // the two had to join again got another serial, and that both know. If only one did, a scratch would kill.
+            for s in new_lines(&mut self.met, &seats, status.me, mine) {
+                self.crowd.new_player(s);
+                self.cops.0.new_player(s);
+                self.real_drivers.new_player(s);
+                self.fleet.new_player(s);
+                self.cop_fleet.new_player(s);
+                self.walkers.new_player(s);
+                self.cop_walkers.new_player(s);
             }
             for s in self.seats.iter().filter(|s| s.id != status.me && !seats.iter().any(|n| n.id == s.id && n.serial == s.serial)) {
                 let name = if Some(s.id) == partner { self.joined.clone() } else { self.mate_name(s.id).or_else(|| self.others.name_of(s.id)) };
@@ -3876,6 +3892,25 @@ mod tests {
         assert!(!l.look(12_100.0, car, 50.0, 0.0) && l.look(20_000.0, car, 900.0, 0.0));
         // Another vehicle starts anew.
         assert!(!l.look(20_100.0, Entity { lo: 8, hi: 0 }, 900.0, 0.0));
+    }
+
+    #[test]
+    fn both_sides_begin_their_sums_anew_or_neither_does() {
+        let seat = |id: Id, serial: u16| Seat { id, serial };
+        let (mut host, mut guest) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+        let mut both = |seats: &[Seat]| {
+            let mine = |me: Id| seats.iter().find(|s| s.id == me).map_or(0, |s| s.serial);
+            (new_lines(&mut host, seats, 0, mine(0)) == [1], new_lines(&mut guest, seats, 1, mine(1)) == [0])
+        };
+        assert_eq!(both(&[seat(0, 0), seat(1, 40)]), (true, true));
+        assert_eq!(both(&[seat(0, 0), seat(1, 40)]), (false, false));
+        // A third one comes and goes: nothing changes between these two.
+        assert_eq!(both(&[seat(0, 0), seat(1, 40), seat(2, 41)]), (false, false));
+        // The line broke, and the guest is in again.
+        assert_eq!(both(&[seat(0, 0), seat(1, 42)]), (true, true));
+        // The guest saw nobody for a moment, and is the same one still.
+        assert!(new_lines(&mut guest, &[], 1, 0).is_empty());
+        assert!(new_lines(&mut guest, &[seat(0, 0), seat(1, 42)], 1, 42).is_empty());
     }
 
     #[test]

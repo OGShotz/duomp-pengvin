@@ -659,7 +659,9 @@ async fn host(ep: Endpoint, secret: Secret, pipe: Pipe) -> Result<()> {
 }
 
 async fn host_kept(ep: Endpoint, secret: Secret, kept: Option<(PathBuf, SecretKey)>, mut pipe: Pipe) -> Result<()> {
-    let hub = Arc::new(Mutex::new(Hub { secret, ..Hub::default() }));
+    // Not from the same number each time: by it the others know that this isn't the game they were in before.
+    let lobby = Lobby { serial: game_token() as u16, ..Lobby::default() };
+    let hub = Arc::new(Mutex::new(Hub { secret, lobby, ..Hub::default() }));
     let mut orders = std::mem::replace(&mut pipe.orders, mpsc::unbounded_channel().1);
     let id = ep.id();
     let Pipe { mut outbox, mut postbox, inlet, shared, desk, .. } = pipe;
