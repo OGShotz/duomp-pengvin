@@ -254,7 +254,7 @@ impl Mine {
 struct Shown {
     is: Thing,
     slot: usize,
-    asked: Option<(game::Creating, f64)>,
+    asked: Option<(arms::Order, f64)>,
     e: Option<Entity>,
     on: Option<Entity>,
     at: f64,
@@ -288,18 +288,18 @@ impl Shown {
                 (None, None) => true,
             };
         }
-        let Some((order, since)) = &self.asked else {
+        let Some((order, since)) = &mut self.asked else {
             if let (None, Some(b), true, true) = (self.over, body, owns, self.tries < TRIES) {
                 self.make(now, b);
             }
             return self.over.is_none();
         };
-        if owns && let Some(e) = arms::made(order) {
+        if owns && let Some(e) = order.made() {
             (self.e, self.asked) = (Some(e), None);
             call("SET_ENTITY_COLLISION", &[e.lo, e.hi, 0, 0, 0]);
             return true;
         }
-        if now - since > COMES_MS {
+        if now - *since > COMES_MS {
             self.asked = None;
             self.give_up("it never came");
         }
@@ -318,7 +318,7 @@ impl Shown {
         }
         let p = game::position(body);
         let spot = [p[0] + self.slot as f32 * APART, p[1], p[2] + ABOVE];
-        self.asked = game::create_object(self.is.model, spot).map(|o| (o, now));
+        self.asked = arms::Order::new(self.is.model, spot).map(|o| (o, now));
     }
 
     fn hang(&mut self, now: f64, e: Entity, body: Entity) {

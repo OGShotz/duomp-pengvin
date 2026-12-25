@@ -227,7 +227,7 @@ struct Theirs {
     is: Flying,
     heard: f64,
     since: f64,
-    asked: Option<(game::Creating, f64)>,
+    asked: Option<(Order, f64)>,
     e: Option<Entity>,
     at: [f32; 3],
     vel: [f32; 3],
@@ -508,14 +508,14 @@ impl Theirs {
         if let Some(e) = self.e {
             return game::alive(e) && if self.over { self.end(now, e, owns) } else { self.follow(now, e, who) };
         }
-        let Some((order, since)) = &self.asked else {
+        let Some((order, since)) = &mut self.asked else {
             let near = me.is_some_and(|me| distance(game::position(me), self.is.pos) < 150.0);
             if !self.over && near && owns && exists("DELETE_OBJECT") && game::object_model(self.is.model) && game::model_ready(self.is.model) {
-                self.asked = game::create_object(self.is.model, self.is.pos).map(|o| (o, now));
+                self.asked = Order::new(self.is.model, self.is.pos).map(|o| (o, now));
             }
             return !self.over;
         };
-        if owns && let Some(e) = made(order) {
+        if owns && let Some(e) = order.made() {
             call("SET_ENTITY_COLLISION", &[e.lo, e.hi, 0, 0, 0]);
             call("SET_ENTITY_INVINCIBLE", &[e.lo, e.hi, 1]);
             if exists("FREEZE_ENTITY_POSITION") {
@@ -525,7 +525,7 @@ impl Theirs {
             told("thrown by them", &format!("model {:016X} shown after {:.0} ms", self.is.model, now - self.since));
             return true;
         }
-        if now - since > 10_000.0 {
+        if now - *since > 10_000.0 {
             told("thrown by them", &format!("model {:016X} never came", self.is.model));
             return false;
         }
@@ -535,8 +535,7 @@ impl Theirs {
     fn end(&self, now: f64, e: Entity, owns: bool) -> bool {
         game::visible(e, false);
         if owns && game::belongs_here(e) {
-            let mut handed = game::Aligned([e.lo, e.hi]);
-            call("DELETE_OBJECT", &[&raw mut handed.0 as u64]);
+            delete(e);
             return game::alive(e);
         }
         now - self.heard < 120_000.0
@@ -669,11 +668,63 @@ pub fn forget_claims() {
     CLAIMED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-/// The object that was ordered, once it is there and this script may change it.
-pub fn made(order: &game::Creating) -> Option<Entity> {
+/// An object that was asked for. When nobody waits for it any more, because the friend left just then or it took too
+/// long, it still comes: [`put_away`] takes it away then, or it would stay in the street, in the air, for good.
+pub struct Order {
+    what: Option<game::Creating>,
+}
+
+static UNWANTED: Mutex<Vec<(game::Creating, std::time::Instant)>> = Mutex::new(Vec::new());
+
+impl Order {
+    pub fn new(model: u64, at: [f32; 3]) -> Option<Order> {
+        game::create_object(model, at).map(|o| Order { what: Some(o) })
+    }
+
+    /// The object, once it is there and this script may change it. It is given once.
+    pub fn made(&mut self) -> Option<Entity> {
+        let e = came(self.what.as_ref()?)?;
+        self.what = None;
+        Some(e)
+    }
+}
+
+impl Drop for Order {
+    fn drop(&mut self) {
+        if let Some(o) = self.what.take() {
+            UNWANTED.lock().unwrap_or_else(|e| e.into_inner()).push((o, std::time::Instant::now()));
+        }
+    }
+}
+
+fn came(order: &game::Creating) -> Option<Entity> {
     match order.poll() {
         game::Created::Done(e) if game::belongs_here(e) && claim(e) => Some(e),
         _ => None,
+    }
+}
+
+/// Once a round: objects that came after all.
+pub fn put_away() {
+    let mut all = UNWANTED.lock().unwrap_or_else(|e| e.into_inner());
+    if all.is_empty() || !game::owns_things() {
+        return;
+    }
+    all.retain(|(order, since)| {
+        if let Some(e) = came(order) {
+            told("came too late", &format!("model {:016X} is taken away", order.model()));
+            game::visible(e, false);
+            delete(e);
+            return false;
+        }
+        since.elapsed().as_secs() < 60 && !(order.over() && matches!(order.poll(), game::Created::Failed))
+    });
+}
+
+fn delete(e: Entity) {
+    if exists("DELETE_OBJECT") {
+        let mut handed = game::Aligned([e.lo, e.hi]);
+        call("DELETE_OBJECT", &[&raw mut handed.0 as u64]);
     }
 }
 
@@ -750,6 +801,30 @@ pub fn told(what: &'static str, how: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_object_that_comes_after_nobody_wants_it_is_taken_away() {
+        let _game = game::pretend::start();
+        let mine = |list: &[(game::Creating, std::time::Instant)]| list.iter().filter(|o| o.0.model() == 4242).count();
+        let goes_on = |order: &mut Option<Order>| {
+            let mut got = Vec::new();
+            for _ in 0..60 {
+                game::pretend::step(16.0);
+                put_away();
+                got.extend(order.as_mut().and_then(Order::made));
+            }
+            got
+        };
+        let before = game::pretend::often("DELETE_OBJECT");
+        let mut kept = Order::new(4242, [1.0, 2.0, 3.0]);
+        assert_eq!(goes_on(&mut kept).len(), 1, "it is given once");
+        drop(kept);
+        assert_eq!((mine(&UNWANTED.lock().unwrap()), game::pretend::often("DELETE_OBJECT")), (0, before));
+        drop(Order::new(4242, [1.0, 2.0, 3.0]).expect("asked for"));
+        assert_eq!(mine(&UNWANTED.lock().unwrap()), 1);
+        goes_on(&mut None);
+        assert_eq!((mine(&UNWANTED.lock().unwrap()), game::pretend::often("DELETE_OBJECT")), (0, before + 1));
+    }
 
     #[test]
     fn something_thrown_flies_evenly_between_the_places_told() {
