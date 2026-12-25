@@ -2091,7 +2091,7 @@ impl Shown {
 
     /// How far it moved, how fast it goes and how far it turned since it was told.
     fn goes(&self, now: f64) -> ([f32; 3], [f32; 3], f32) {
-        let on = ((now - self.came).clamp(-60.0, 300.0) + crate::lag::of(self.from)).max(0.0) / 1000.0;
+        let on = ((now - self.came).clamp(-60.0, 250.0) + crate::lag::of(self.from)).max(0.0) / 1000.0;
         self.change.after(self.car.vel, on as f32)
     }
 
@@ -2640,8 +2640,9 @@ mod tests {
         f.hear(packet(1, 0.0, 10.0), 0.0);
         f.hear(packet(301, 3.0, 10.0), 300.0);
         assert_eq!(f.cars[&1].due(300.0)[0], 2.5);
-        assert_eq!(f.cars[&1].due(350.0)[0], 3.25);
-        assert_eq!(f.cars[&1].due(400.0)[0], 4.0);
+        assert!((f.cars[&1].due(350.0)[0] - 3.15).abs() < 0.001);
+        assert!((f.cars[&1].due(400.0)[0] - 3.8).abs() < 0.001);
+        assert!((f.cars[&1].due(470.0)[0] - 4.7).abs() < 0.001);
         f.hear(packet(401, 40.0, 10.0), 400.0);
         assert_eq!(f.cars[&1].due(400.0)[0], 40.0);
         f.hear(packet(451, 41.0, 0.0), 450.0);
