@@ -246,34 +246,74 @@ struct Boarding {
 
 /// A friend's vehicle that the player sits in, when the friend's game takes it somewhere else at once, as missions do.
 /// The copy can't be put there with the player in it wherever another car is near that spot, and was pushed across the
-/// map towards it instead. So the player gets out first, goes there, and gets in again.
+/// map towards it instead. So the player gets out first, goes there, and gets in again. The same when the player drives
+/// and the friend's game takes them away as they sit beside: whoever wasn't moved goes after the one who was.
+/// When it is this game that moved the player with the vehicle, nothing brings it back: that would end their mission.
 #[derive(Default)]
 struct Leap {
+    /// Where the vehicle was when last looked at, and whether it went somewhere at once since it was with them.
+    at: Option<(Entity, [f32; 3], f64)>,
+    jumped: bool,
+    /// The fastest it went since then.
+    fast: f32,
+    /// The one that this game moved.
+    own: Option<Entity>,
     /// The vehicle, when it last was where the friend has it, and since when it is not.
     with: Option<(Entity, f64, Option<f64>)>,
     /// Since when the player is being taken out of it, and when that is asked for next.
     out: Option<(f64, f64)>,
     barred: f64,
+    /// The player's own vehicle that the friend was taken away in: it is fetched to them, empty, until then.
+    fetch: Option<(Entity, f64)>,
 }
 
 /// So far from where their game has them, they are elsewhere.
 const WITH_THEM: f32 = 60.0;
 const LEAPT: f32 = 75.0;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Moved {
+    No,
+    /// By the friend's game, and by this one.
+    Theirs,
+    Own,
+}
+
 impl Leap {
-    /// Whether it went where nobody could have driven, or stays behind although it was put after them.
-    fn look(&mut self, now: f64, car: Entity, off: f32, speed: f32) -> bool {
+    /// Whether one of them went where nobody could have driven, or the vehicle stays behind although it was put after
+    /// them. `here`: the vehicle, `there`: where the friend has it, `drives`: whether the player here does.
+    fn look(&mut self, now: f64, car: Entity, here: [f32; 3], there: [f32; 3], speed: f32, drives: bool) -> Moved {
+        let off = distance(here, there);
         let near = off <= 30f32.max(speed);
+        if let Some((_, was, at)) = self.at.replace((car, here, now)).filter(|a| a.0 == car) {
+            self.jumped |= distance(was, here) > 40f32.max(speed * 2.0 * (now - at) as f32 / 1000.0);
+        } else {
+            (self.jumped, self.own, self.fast) = (false, None, 0.0);
+        }
+        if near {
+            (self.jumped, self.own, self.fast) = (false, None, 0.0);
+        }
+        self.fast = self.fast.max(speed);
         let with = self.with.filter(|w| w.0 == car);
         self.with = match with {
             _ if near => Some((car, now, None)),
             Some((_, last, since)) => Some((car, last, since.or(Some(now)))),
             None => None,
         };
-        let Some((_, last, Some(since))) = self.with else { return false };
-        // Nothing was heard for a while: they drove on meanwhile.
-        let drove = speed.max(10.0) * (2.0 + 1.5 * (since - last) as f32 / 1000.0);
-        now >= self.barred && (off > LEAPT.max(drove) || now - since > 1500.0)
+        if self.own.is_some() {
+            return Moved::Own;
+        }
+        let Some((_, last, Some(since))) = self.with else { return Moved::No };
+        // Nothing was heard for a while: they drove on meanwhile. Whoever sits beside the player here may be held up in
+        // their own game for longer, and is no further behind than the player drove since.
+        let (fast, ms) = if drives { (self.fast, now - last) } else { (speed, since - last) };
+        let drove = fast.max(10.0) * (2.0 + 1.5 * ms as f32 / 1000.0);
+        let far = off > LEAPT.max(drove);
+        if far && self.jumped {
+            self.own = Some(car);
+            return Moved::Own;
+        }
+        if now >= self.barred && (far || !drives && now - since > 1500.0) { Moved::Theirs } else { Moved::No }
     }
 }
 
@@ -3163,17 +3203,29 @@ impl App {
         self.dead = [mine, theirs];
     }
 
-    /// Whether the player is on the way after a friend whose game moved them with `car`, which is left alone meanwhile.
+    /// Whether the player is on the way after a friend whose game moved them with `car`, or was moved with it by this
+    /// game: it is left alone meanwhile.
     fn leaps(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, car: Entity, f: &State, r: &Ride) -> bool {
-        let inside = mine.is_some_and(|m| m.0 == car && m.1 != DRIVER) && i32::from(r.seat) == DRIVER && !cars::air::flies(car);
-        let off = distance(game::position(car), r.pos);
+        let drives = mine == Some((car, DRIVER));
+        let inside = mine.is_some_and(|m| m.0 == car) && drives != (i32::from(r.seat) == DRIVER) && !cars::air::flies(car);
+        let place = game::position(car);
+        let off = distance(place, r.pos);
         let Some((since, next)) = self.leap.out else {
             if !inside {
                 self.leap.with = self.leap.with.filter(|w| w.0 != car);
                 return false;
             }
-            if !self.leap.look(now, car, off, distance(r.vel, [0.0; 3])) || !travel::somewhere(f.pos) {
-                return false;
+            let own = self.leap.own;
+            match self.leap.look(now, car, place, r.pos, distance(r.vel, [0.0; 3]).max(game::speed(car)), drives) {
+                Moved::No => return false,
+                Moved::Own => {
+                    if own.is_none() {
+                        (self.log)(&format!("seats: this game moved the player {off:.0} m with the vehicle, it stays there"));
+                    }
+                    return true;
+                }
+                Moved::Theirs if !travel::somewhere(f.pos) => return false,
+                Moved::Theirs => {}
             }
             if game::teleport_off() || self.race.placing() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
                 return false;
@@ -3203,10 +3255,15 @@ impl App {
             return true;
         }
         let here = game::position(me);
+        // The player's own vehicle goes first: next to the player, once they are there, nothing is put anywhere.
+        let own = i32::from(r.seat) != DRIVER && self.friend_car.entity() != Some(car);
+        if own && now - since < 1500.0 && !cars::send(car, r.pos, r.rot) {
+            return true;
+        }
         if self.trip.is_none() && let Some(trip) = Trip::along(now, me, here, f.pos) {
             (self.log)(&format!("seats: out after {:.0} ms, {:.0} m to go", now - since, distance(here, f.pos)));
             (self.trip, self.trip_to, self.hold) = (Some(trip), self.whose, None);
-            self.leap = Leap { barred: now + 5000.0, ..Leap::default() };
+            self.leap = Leap { barred: now + 5000.0, fetch: own.then_some((car, now + 20_000.0)), ..Leap::default() };
             if self.friend_car.entity() == Some(car) {
                 self.friend_car.part();
             }
@@ -3229,7 +3286,10 @@ impl App {
             if self.leaps(now, me, mine, car, f, r) {
                 return None;
             }
-            if seat == DRIVER && mine != Some((car, DRIVER)) {
+            // They sit in it beside an empty seat, where their game took it: it stays with them until the player is back in.
+            let fetched = self.leap.fetch.is_some_and(|(e, until)| e == car && now < until) && mine.is_none_or(|m| m.0 != car)
+                && game::entering(me).is_none() && game::in_seat(car, DRIVER).is_none();
+            if seat == DRIVER && mine != Some((car, DRIVER)) || fetched {
                 cars::set_off(car, r.vel, me);
                 drive(car, r.pos, r.rot, r.vel);
             }
@@ -3709,15 +3769,24 @@ mod tests {
     #[test]
     fn a_friend_who_is_moved_is_followed_and_one_who_drives_on_is_not() {
         let car = Entity { lo: 7, hi: 0 };
+        struct L(Leap);
+        impl L {
+            /// The vehicle stays where it is here, the friend has it so far off.
+            fn look(&mut self, now: f64, car: Entity, off: f32, speed: f32) -> bool {
+                let m = self.0.look(now, car, [5.0, 0.0, 0.0], [5.0 + off, 0.0, 0.0], speed, false);
+                assert_ne!(m, Moved::Own);
+                m == Moved::Theirs
+            }
+        }
         let with = |speed: f32| {
-            let mut l = Leap::default();
+            let mut l = L(Leap::default());
             assert!(!l.look(0.0, car, 3.0, speed));
             l
         };
         // Moved by their game, standing or driving.
         assert!(with(0.0).look(20.0, car, 900.0, 0.0) && with(25.0).look(20.0, car, 90.0, 25.0));
         // One that never was with them isn't left for that.
-        assert!(!Leap::default().look(20.0, car, 900.0, 0.0));
+        assert!(!L(Leap::default()).look(20.0, car, 900.0, 0.0));
         // Fast, and a little behind as ever.
         assert!(!with(60.0).look(20.0, car, 55.0, 60.0));
         // Three seconds without a word at 30 m/s: they drove on. The vehicle has a moment to be put after them.
@@ -3727,10 +3796,53 @@ mod tests {
         // It stays behind although it was put after them again and again.
         assert!(l.look(10_600.0, car, 60.0, 30.0));
         // Not once more right after it didn't work.
-        l.barred = 20_000.0;
+        l.0.barred = 20_000.0;
         assert!(!l.look(12_000.0, car, 900.0, 0.0) && l.look(20_000.0, car, 900.0, 0.0));
         // Another vehicle starts anew.
         assert!(!l.look(20_100.0, Entity { lo: 8, hi: 0 }, 900.0, 0.0));
+    }
+
+    #[test]
+    fn a_vehicle_that_this_game_moved_with_the_player_stays_there() {
+        let car = Entity { lo: 7, hi: 0 };
+        let x = |x: f32| [x, 0.0, 0.0];
+        for drives in [false, true] {
+            // They drive along together, this one a little behind, until this game takes it elsewhere.
+            let mut l = Leap::default();
+            for i in 0..100 {
+                assert_eq!(l.look(f64::from(i) * 33.0, car, x(i as f32), x(i as f32 + 12.0), 30.0, drives), Moved::No);
+            }
+            assert_eq!(l.look(3300.0, car, x(2000.0), x(112.0), 0.0, drives), Moved::Own);
+            // For as long as they aren't together, even if it goes on from there, or the friend drives on.
+            for i in 1..2000 {
+                assert_eq!(l.look(3300.0 + f64::from(i) * 33.0, car, x(2000.0 + i as f32 * 0.5), x(112.0 + i as f32 * 0.1), 15.0, drives), Moved::Own);
+            }
+            // The friend came after them; from then on it is as ever.
+            assert_eq!(l.look(70_000.0, car, x(3000.0), x(3010.0), 0.0, drives), Moved::No);
+            assert_eq!(l.look(70_033.0, car, x(3000.0), x(9000.0), 0.0, drives), Moved::Theirs);
+        }
+    }
+
+    #[test]
+    fn whoever_drives_goes_after_a_friend_who_is_moved_but_not_after_one_who_is_behind() {
+        let car = Entity { lo: 7, hi: 0 };
+        let x = |x: f32| [x, 0.0, 0.0];
+        let mut l = Leap::default();
+        assert_eq!(l.look(0.0, car, x(0.0), x(5.0), 30.0, true), Moved::No);
+        // Their copy is held up for ten seconds while the player drives on at 30 m/s.
+        for i in 1..300 {
+            let t = i as f32 * 0.033;
+            assert_eq!(l.look(f64::from(t) * 1000.0, car, x(t * 30.0), x(5.0), 30.0, true), Moved::No, "{t}");
+        }
+        // And stops then.
+        assert_eq!(l.look(10_000.0, car, x(300.0), x(5.0), 0.0, true), Moved::No);
+        assert_eq!(l.look(10_010.0, car, x(300.0), x(298.0), 30.0, true), Moved::No);
+        assert_eq!(l.look(10_033.0, car, x(301.0), x(-1500.0), 30.0, true), Moved::Theirs);
+        // A moment without pictures: it drove on, nothing moved it.
+        let mut l = Leap::default();
+        assert_eq!(l.look(0.0, car, x(0.0), x(5.0), 40.0, true), Moved::No);
+        assert_eq!(l.look(3000.0, car, x(120.0), x(5.0), 40.0, true), Moved::No);
+        assert!(!l.jumped);
     }
 
     #[test]
