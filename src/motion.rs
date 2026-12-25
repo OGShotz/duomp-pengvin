@@ -47,6 +47,16 @@ impl Clock {
     }
 }
 
+thread_local! {
+    static AGO: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+/// How long ago the message came in that is read now, in ms. Messages are read with the game's next picture, all that came
+/// since the last one at once. Taken for when they came, that made the best line look as uneven as the pictures are long,
+/// and everybody was shown later than need be, by some 50 ms at 30 pictures a second.
+pub fn came_ago(ms: f64) {
+    AGO.set(ms.max(0.0));
+}
+
 /// When a message about the street really was on its way: the time it says, by how long its sender's messages take on
 /// average. Counted from when each happens to come in, everything would hop with an uneven line.
 #[derive(Clone, Copy, Default)]
@@ -57,6 +67,7 @@ pub struct Beat {
 }
 impl Beat {
     pub fn came(&mut self, time: u32, now: f64) -> f64 {
+        let now = now - AGO.get();
         let gap = now - f64::from(time);
         if self.offset.is_some_and(|o| (gap - o).abs() > 2000.0) { *self = Beat::default() }
         let offset = self.clock.steady(gap, self.offset, now - self.at);
@@ -128,6 +139,7 @@ impl Default for Track {
 
 impl Track {
     pub fn add(&mut self, s: State, now_ms: f64) -> bool {
+        let now_ms = now_ms - AGO.get();
         // Each message changes the guess of where they are, and so the place they are walked to: seen as small hops,
         // worst when messages come unevenly. The change is spread over the next moments instead.
         let shown = if s.ride.is_none() { self.now(now_ms).filter(|w| w.ride.is_none() && w.model == s.model) } else { None };
@@ -1411,6 +1423,39 @@ mod tests {
             if let Some(last) = last { assert!((0.02..0.045).contains(&(x - last)), "frame {frame}: {}", x - last); }
             last = Some(x);
         }
+    }
+
+    /// Someone runs at 5 m/s, and their messages come over a good line. This game manages 30 pictures a second, and every
+    /// tenth takes longer. How long they are kept back, and how far behind they are shown on average.
+    fn seen_in_pictures(by_arrival: bool) -> (f64, f32) {
+        let (mut t, mut now, mut next) = (Track::default(), 0.0, 0u32);
+        let (mut kept, mut behind, mut n) = (0.0, 0.0, 0);
+        let way = |i: u32| 100.0 + f64::from(i * 7 % 5);
+        for frame in 0..900 {
+            now += if frame % 10 == 0 { 80.0 } else { 33.3 };
+            while f64::from(next) * 16.0 + way(next) <= now {
+                let time = next * 16;
+                came_ago(if by_arrival { now - f64::from(time) - way(next) } else { 0.0 });
+                let pos = [time as f32 * 0.005, 0.0, 0.0];
+                assert!(t.add(State { time: time + 7000, pos, vel: [5.0, 0.0, 0.0], ..State::default() }, now));
+                next += 1;
+            }
+            came_ago(0.0);
+            if frame > 300 {
+                (kept, n) = (kept + t.delay(), n + 1);
+                behind += now as f32 * 0.005 - t.at(now).unwrap().pos[0];
+            }
+        }
+        (kept / f64::from(n), behind / n as f32)
+    }
+
+    #[test]
+    fn messages_count_from_when_they_came_in_and_not_from_the_picture_that_read_them() {
+        let ((was, far), (is, near)) = (seen_in_pictures(false), seen_in_pictures(true));
+        println!("kept back {was:.0} ms before and {is:.0} now, {:.0} cm behind and {:.0}", far * 100.0, near * 100.0);
+        assert!(is < LEAST_DELAY_MS + 5.0 && was > is + 25.0, "{was:.0} and {is:.0}");
+        // The way itself is 100 ms, half a metre.
+        assert!(near < 0.8 && far > near + 0.15, "{far:.2} and {near:.2}");
     }
 
     #[test]

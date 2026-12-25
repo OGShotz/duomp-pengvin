@@ -121,8 +121,8 @@ impl Shared {
         if n.is_power_of_two() { (self.log)(&format!("link: {n} packets {}", what())) }
     }
     fn no_room(&self) { self.count(&self.lost.out, || "had no room to go out".into()) }
-    fn hand(&self, inlet: &std_mpsc::SyncSender<(Id, Vec<u8>)>, from: Id, p: &[u8]) {
-        if let Err(std_mpsc::TrySendError::Full(_)) = inlet.try_send((from, p.to_vec())) { self.count(&self.lost.came, || "came faster than the game reads them".into()) }
+    fn hand(&self, inlet: &std_mpsc::SyncSender<Came>, from: Id, p: &[u8]) {
+        if let Err(std_mpsc::TrySendError::Full(_)) = inlet.try_send((from, p.to_vec(), Instant::now())) { self.count(&self.lost.came, || "came faster than the game reads them".into()) }
     }
     fn post(&self, to: &Connection, d: Vec<u8>) {
         let (size, first) = (d.len(), d.get(1).copied().unwrap_or(0));
@@ -355,7 +355,10 @@ pub enum For { One(Id), World }
 const MOST_OUT: usize = 512;
 const MOST_CAME: usize = 4096;
 
-pub struct Link { orders: mpsc::UnboundedSender<Order>, pub desk: Arc<Desk>, shared: Shared, out: mpsc::Sender<Vec<u8>>, posts: mpsc::Sender<(For, Vec<u8>)>, inbox: std_mpsc::Receiver<(Id, Vec<u8>)>, stop: Arc<Notify> }
+/// Who sent it, what they said, and when it came in.
+pub type Came = (Id, Vec<u8>, Instant);
+
+pub struct Link { orders: mpsc::UnboundedSender<Order>, pub desk: Arc<Desk>, shared: Shared, out: mpsc::Sender<Vec<u8>>, posts: mpsc::Sender<(For, Vec<u8>)>, inbox: std_mpsc::Receiver<Came>, stop: Arc<Notify> }
 
 impl Link {
     pub fn start(role: Role, log: Log) -> Link { Link::start_with(role, log, None) }
@@ -406,7 +409,9 @@ impl Link {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.posts.try_send((whom, packet)) { self.shared.no_room() }
     }
     pub fn receive(&self) -> Option<Vec<u8>> { self.receive_from().map(|p| p.1) }
-    pub fn receive_from(&self) -> Option<(Id, Vec<u8>)> { self.inbox.try_recv().ok() }
+    pub fn receive_from(&self) -> Option<(Id, Vec<u8>)> { self.receive_at().map(|p| (p.0, p.1)) }
+    /// And when it came in. It is read only with the game's next picture.
+    pub fn receive_at(&self) -> Option<Came> { self.inbox.try_recv().ok() }
 }
 
 impl Drop for Link { fn drop(&mut self) { self.stop.notify_one() } }
@@ -416,7 +421,7 @@ fn crashed(p: &(dyn std::any::Any + Send)) -> anyhow::Error {
     anyhow::anyhow!("the connection stopped by a mistake in Duomp: {why}")
 }
 
-struct Pipe { orders: mpsc::UnboundedReceiver<Order>, outbox: mpsc::Receiver<Vec<u8>>, postbox: mpsc::Receiver<(For, Vec<u8>)>, inlet: std_mpsc::SyncSender<(Id, Vec<u8>)>, shared: Shared, desk: Arc<Desk>, token: u64 }
+struct Pipe { orders: mpsc::UnboundedReceiver<Order>, outbox: mpsc::Receiver<Vec<u8>>, postbox: mpsc::Receiver<(For, Vec<u8>)>, inlet: std_mpsc::SyncSender<Came>, shared: Shared, desk: Arc<Desk>, token: u64 }
 
 fn route(conn: &Connection, shared: &Shared) {
     let paths = conn.paths();
@@ -759,7 +764,7 @@ async fn host_kept(ep: Endpoint, secret: Secret, kept: Option<(PathBuf, SecretKe
     Ok(())
 }
 
-async fn serve(conn: Connection, seat: Seat, hub: Arc<Mutex<Hub>>, shared: Shared, inlet: std_mpsc::SyncSender<(Id, Vec<u8>)>, desk: Arc<Desk>) {
+async fn serve(conn: Connection, seat: Seat, hub: Arc<Mutex<Hub>>, shared: Shared, inlet: std_mpsc::SyncSender<Came>, desk: Arc<Desk>) {
     let log = shared.log.clone();
     let has_desk = {
         let mut h = hub.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1457,7 +1462,7 @@ mod tests {
         tokio::join!(one(local().await, local().await), one(local().await, released().await), one(released().await, local().await));
     }
 
-    type Inbox = std_mpsc::Receiver<(Id, Vec<u8>)>;
+    type Inbox = std_mpsc::Receiver<Came>;
 
     fn pipe() -> (Pipe, mpsc::Sender<Vec<u8>>, Inbox, Shared) { pipe_for(false, None) }
 
@@ -1551,7 +1556,7 @@ mod tests {
             let _ = players[2].0.try_send(cars.to_vec());
             sleep(Duration::from_millis(20)).await;
         }
-        assert!(h_in.try_iter().any(|p| p == (3, cars.to_vec())));
+        assert!(h_in.try_iter().any(|p| (p.0, &p.1[..]) == (3, &cars[..])));
         assert!(players.iter().all(|p| p.1.try_iter().all(|p| p.1 != cars)));
         until_heard(&players[0].0, &h_in, &cars).await;
         until_heard(&h_out, &players[0].1, &cars).await;
