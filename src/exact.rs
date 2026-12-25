@@ -5,6 +5,8 @@ pub struct Exact {
     base: usize,
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux::c::{exact_check, exact_place};
 #[cfg(target_env = "msvc")]
 unsafe extern "C" {
     fn exact_check(base: usize) -> i32;
@@ -47,18 +49,18 @@ impl Feedback {
 }
 
 impl Exact {
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     pub fn open() -> Option<Exact> {
         let (base, 0x0B06D000) = crate::boot::game()? else { return None };
         // SAFETY: boot checked the game's version and where it is loaded; the bytes are compared first.
         (unsafe { exact_check(base as usize) } == 1).then_some(Exact { base: base as usize })
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     pub fn open() -> Option<Exact> {
         None
     }
 
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     pub fn place(&self, e: Entity, p: [f32; 3], warp: bool) -> Result<bool, ()> {
         if !p.iter().all(|v| v.is_finite()) {
             return Ok(false);
@@ -71,7 +73,7 @@ impl Exact {
         let r = crate::game::watched("exact place", || unsafe { exact_place(self.base, &e, p[0], p[1], p[2], warp.into()) }, |r| *r >= 0);
         r.filter(|r| *r >= 0).map(|r| r == 1).ok_or(())
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     pub fn place(&self, _: Entity, _: [f32; 3], _: bool) -> Result<bool, ()> {
         let _ = self.base;
         Err(())

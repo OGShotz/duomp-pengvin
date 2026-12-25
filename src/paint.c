@@ -10,6 +10,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#ifndef GAME
+#define GAME // Called as the game calls: on Windows as everything does.
+#endif
 
 typedef uint8_t byte_t;
 typedef uint32_t U;
@@ -21,8 +24,8 @@ typedef struct {
     const Q *(*call)(void);
     Q fit, remove;
 } Commands;
-typedef byte_t *(*Resolve)(const Ref *);
-typedef byte_t *(*Parts)(U);
+typedef byte_t *(GAME *Resolve)(const Ref *);
+typedef byte_t *(GAME *Parts)(U);
 
 #define VEHICLE 0xD35050
 #define PARTS 0x4E68150

@@ -9,9 +9,19 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(target_os = "linux")]
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+#[cfg(target_os = "linux")]
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
+#[cfg(target_os = "linux")]
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, GetThreadContext, IMAGE_RUNTIME_FUNCTION_ENTRY, ReadProcessMemory, RtlAddFunctionTable, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER};
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualProtect, VirtualQuery};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetThreadId, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_SYNCHRONIZE, WaitForSingleObject,
 };
@@ -625,8 +635,77 @@ fn memory() -> Option<usize> {
     Some(at)
 }
 
+/// Linux: how to get out of a guard with a frame is told by Windows' own function, which Pengvin has for the game.
+#[cfg(target_os = "linux")]
+fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
+    let (mut code, mut places, mut frames) = (Vec::new(), Vec::new(), Vec::new());
+    for s in sites {
+        code.resize(code.len().next_multiple_of(16), 0xCC);
+        places.push(at + code.len());
+        if s.framed != 0 {
+            frames.push([code.len(), code.len() + s.framed, CODE + FRAMES].map(|n| n as u32));
+        }
+        code.extend_from_slice(&s.code);
+    }
+    if code.len() > CODE || FRAMES + FRAME.len() + frames.len() * size_of::<[u32; 3]>() > INSIDE {
+        return None;
+    }
+    let (mut old, info) = (0, at + CODE + FRAMES);
+    // SAFETY: both fit our pages, checked, and stay for as long as the game runs; nothing runs there yet. In a test
+    // there is nobody to tell, and nothing is thrown through a frame.
+    let ok = unsafe {
+        std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+        std::ptr::copy_nonoverlapping(FRAME.as_ptr(), info as *mut u8, FRAME.len());
+        let list = (info + FRAME.len()) as *mut [u32; 3];
+        std::ptr::copy_nonoverlapping(frames.as_ptr(), list, frames.len());
+        VirtualProtect(at as _, CODE, PAGE_EXECUTE_READ, &mut old) != 0
+            && (frames.is_empty() || cfg!(test) || crate::linux::pe::tell_frames(list, frames.len(), at))
+    };
+    ok.then_some(places)
+}
+
+/// Linux: they go in as the mod is loaded, when none of the game runs yet, so nothing has to stand still for it.
+#[cfg(target_os = "linux")]
+fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>) -> Result<Vec<bool>, &'static str> {
+    let mut good: Vec<bool> = places.iter().map(|(at, was, _)| holds(*at, was)).collect();
+    // Those that belong together go in all of them or not at all.
+    while let Some((i, w)) = (0..places.len()).find_map(|i| with(i).into_iter().find(|w| good[i] != good[*w]).map(|w| (i, w))) {
+        (good[i], good[w]) = (false, false);
+    }
+    for (i, (at, was, to)) in places.iter().enumerate() {
+        let mut over = jump(*to).to_vec();
+        over.resize(was.len(), 0x90);
+        good[i] = good[i] && crate::linux::patch(*at, was, &over);
+    }
+    Ok(good)
+}
+
+/// Linux: Pengvin makes the changes. Whether it finds the way out of a frame is tried once.
+#[cfg(target_os = "linux")]
+fn works() -> &'static (Result<(), &'static str>, bool) {
+    static WORKS: OnceLock<(Result<(), &'static str>, bool)> = OnceLock::new();
+    WORKS.get_or_init(|| {
+        let back = finds_back();
+        crate::game::note(&format!("linux: the way out of framed code {}", if back { "is found" } else { "isn't found" }));
+        (Ok(()), back)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn finds_back() -> bool {
+    let code = vec![0x56, 0x48, 0x83, 0xEC, 0x50, 0x90, 0x48, 0x83, 0xC4, 0x50, 0x5E, 0xC3];
+    let site = Site { at: 0, expect: &[], framed: code.len(), code, out: Vec::new() };
+    let Some(at) = memory() else { return false };
+    let Some(to) = lay(at, &[site]).map(|to| to[0]) else { return false };
+    let mut stack = [0u64; 32];
+    (stack[10], stack[11]) = (0x1234, 0x5678);
+    let top = std::hint::black_box(&stack).as_ptr() as usize;
+    crate::linux::pe::step_out(to + 5, top, at) == Some([0x5678, 0x1234, top as u64 + 0x60])
+}
+
 const FRAME: [u8; 8] = [1, 5, 2, 0, 5, 0x92, 1, 0x60];
 
+#[cfg(windows)]
 fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
     let (mut code, mut places, mut frames) = (Vec::new(), Vec::new(), Vec::new());
     for s in sites {
@@ -655,16 +734,20 @@ fn lay(at: usize, sites: &[Site]) -> Option<Vec<usize>> {
     ok.then_some(places)
 }
 
+#[cfg(windows)]
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
     pub(crate) fn NtGetNextThread(process: HANDLE, last: HANDLE, access: u32, attributes: u32, flags: u32, next: *mut HANDLE) -> i32;
 }
 
+#[cfg(windows)]
 pub(crate) const NO_MORE: i32 = 0x8000_001A_u32 as i32;
 
+#[cfg(windows)]
 #[repr(C, align(16))]
 struct Registers(CONTEXT);
 
+#[cfg(windows)]
 struct Thread {
     handle: HANDLE,
     id: u32,
@@ -672,8 +755,10 @@ struct Thread {
     me: bool,
 }
 
+#[cfg(windows)]
 struct Stopped(Vec<Thread>);
 
+#[cfg(windows)]
 impl Stopped {
     const MOST: usize = 4096;
 
@@ -740,8 +825,10 @@ impl Stopped {
     }
 }
 
+#[cfg(windows)]
 const UNKNOWN: usize = usize::MAX;
 
+#[cfg(windows)]
 fn on_stack(top: usize, find: impl Fn(usize) -> Option<usize>) -> Option<usize> {
     const MOST: usize = 1 << 20;
     // SAFETY: a question about an address, and checked copies of our own process's memory into our own.
@@ -766,6 +853,7 @@ fn on_stack(top: usize, find: impl Fn(usize) -> Option<usize>) -> Option<usize> 
     None
 }
 
+#[cfg(windows)]
 fn comes_back(code: &[u8]) -> bool {
     (0..code.len()).any(|i| {
         let long = match (code[i], code.get(i + 1)) {
@@ -790,6 +878,7 @@ pub(crate) fn holds(at: usize, code: &[u8]) -> bool {
         && now[..code.len()] == *code
 }
 
+#[cfg(windows)]
 impl Drop for Stopped {
     fn drop(&mut self) {
         for t in self.0.iter().rev() {
@@ -805,8 +894,10 @@ impl Drop for Stopped {
 }
 
 /// Two that stop all other threads at once would stop each other, for good.
+#[cfg(windows)]
 static PUBLISHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(windows)]
 fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>) -> Result<Vec<bool>, &'static str> {
     let _one = PUBLISHING.lock().unwrap_or_else(|e| e.into_inner());
     let over: Vec<Vec<u8>> = places
@@ -864,6 +955,7 @@ fn publish(places: &[(usize, &[u8], usize)], with: &dyn Fn(usize) -> Vec<usize>)
     Err("the game kept running that code")
 }
 
+#[cfg(windows)]
 fn works() -> &'static (Result<(), &'static str>, bool) {
     static WORKS: OnceLock<(Result<(), &'static str>, bool)> = OnceLock::new();
     WORKS.get_or_init(|| {
@@ -877,6 +969,7 @@ fn works() -> &'static (Result<(), &'static str>, bool) {
     })
 }
 
+#[cfg(windows)]
 fn tried() -> Result<(), &'static str> {
     const WAS: [u8; 16] = [0xB8, 1, 0, 0, 0, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC];
     const NEW: [u8; 6] = [0xB8, 2, 0, 0, 0, 0xC3];
@@ -893,6 +986,7 @@ fn tried() -> Result<(), &'static str> {
     }
 }
 
+#[cfg(windows)]
 fn finds_back() -> bool {
     let code = vec![0x56, 0x48, 0x83, 0xEC, 0x50, 0x90, 0x48, 0x83, 0xC4, 0x50, 0x5E, 0xC3];
     let site = Site { at: 0, expect: &[], framed: code.len(), code, out: Vec::new() };
@@ -1058,7 +1152,22 @@ pub fn line() -> String {
 mod tests {
     use super::*;
 
+    /// The game's code finds the number of its thread at gs:[48h]. In the game Pengvin sees to that, here nobody would.
+    #[cfg(not(windows))]
+    pub(super) fn as_a_thread_of_the_game() {
+        const ARCH_SET_GS: i32 = 0x1001;
+        thread_local!(static BLOCK: [u64; 64] = {
+            // SAFETY: a plain question.
+            std::array::from_fn(|i| if i == 0x48 / 8 { unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }.into() } else { 0 })
+        });
+        // SAFETY: only this thread's gs, which nothing else on Linux uses; the block lasts as long as the thread.
+        BLOCK.with(|b| assert_eq!(unsafe { libc::syscall(libc::SYS_arch_prctl, ARCH_SET_GS, b.as_ptr()) }, 0));
+    }
+    #[cfg(windows)]
+    pub(super) fn as_a_thread_of_the_game() {}
+
     pub(super) fn made(make: impl Fn(usize) -> Vec<u8>) -> (usize, usize) {
+        as_a_thread_of_the_game();
         let at = memory().unwrap();
         let s = Site { at: 0, expect: &[], code: make(at + CODE), out: Vec::new(), framed: 0 };
         (lay(at, &[s]).unwrap()[0], at + CODE)
@@ -1083,6 +1192,7 @@ mod tests {
         assert_eq!(ask(), 1);
         assert_eq!((hook(at, &WAS, to), ask()), (Ok(()), 2));
     }
+    #[cfg(windows)]
     #[test]
     fn what_is_tried_first_under_wine_works_here() {
         let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -1409,6 +1519,8 @@ mod tests {
         assert_eq!(counted(data, 22), 1);
     }
 
+    // On Linux changes go in before any of the game runs, so no thread is ever stopped for one.
+    #[cfg(windows)]
     #[test]
     fn code_is_changed_while_other_threads_run_it() {
         let (old, _) = made(|_| [vec![0xB8, 1, 0, 0, 0, 0xC3], vec![0xCC; 10]].concat());
@@ -1434,6 +1546,7 @@ mod tests {
         busy.into_iter().for_each(|b| b.join().unwrap());
     }
 
+    #[cfg(windows)]
     #[test]
     fn two_places_on_one_page_both_change_and_the_page_ends_as_it_was() {
         let one = vec![0xB8, 1, 0, 0, 0, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC];
@@ -1462,6 +1575,7 @@ mod tests {
         assert_eq!(crate::world::bytes(at + 16, 32).unwrap(), one.repeat(2));
     }
 
+    #[cfg(windows)]
     #[test]
     fn threads_made_while_others_are_being_stopped_stop_too() {
         static RAN: AtomicUsize = AtomicUsize::new(0);
@@ -1487,6 +1601,7 @@ mod tests {
         assert!(RAN.load(Relaxed) > 50);
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_code_with_a_call_in_its_middle_may_be_come_back_into() {
         let all: Vec<usize> = sites(0, 0x5000).iter().enumerate().filter(|(_, s)| comes_back(s.expect)).map(|(n, _)| n).collect();
@@ -1494,6 +1609,7 @@ mod tests {
             "own character gone", "part's owner", "shared thing", "shared thing hung on", "free place"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn code_a_thread_comes_back_into_is_left_alone_until_it_has() {
         static WAIT: AtomicUsize = AtomicUsize::new(0);

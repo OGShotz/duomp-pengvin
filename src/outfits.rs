@@ -185,6 +185,8 @@ fn extra(want: &Outfit, have: &Outfit, skip: &[Change]) -> Option<Change> {
     gone.map(|p| Change::Remove(*p))
 }
 
+#[cfg(target_os = "linux")]
+use crate::linux::c::{wardrobe_change, wardrobe_check, wardrobe_read};
 #[cfg(target_env = "msvc")]
 unsafe extern "C" {
     fn wardrobe_check(base: usize) -> i32;
@@ -207,7 +209,7 @@ struct Engine {
     commands: game::ClothingCommands,
 }
 impl Engine {
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     fn open() -> Option<Self> {
         let (base, 0x0B06D000) = crate::boot::game()? else {
             return None;
@@ -221,12 +223,12 @@ impl Engine {
             commands: game::clothing_commands()?,
         })
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     fn open() -> Option<Self> {
         None
     }
 
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     fn read(&self, e: Entity) -> Result<Option<Outfit>, &'static str> {
         let mut ids = vec![0; 512];
         // SAFETY: the C reader bounds the count by this buffer length and retains no pointers.
@@ -249,12 +251,12 @@ impl Engine {
             items: ids,
         }))
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     fn read(&self, _: Entity) -> Result<Option<Outfit>, &'static str> {
         Ok(None)
     }
 
-    #[cfg(target_env = "msvc")]
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
     fn apply(&self, e: Entity, change: Change, request: bool, extras: bool) -> i32 {
         let (piece, remove) = match change {
             Change::Wear(id) => (id, 0),
@@ -276,7 +278,7 @@ impl Engine {
             )
         }
     }
-    #[cfg(not(target_env = "msvc"))]
+    #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     fn apply(&self, _: Entity, _: Change, _: bool, _: bool) -> i32 {
         -1
     }

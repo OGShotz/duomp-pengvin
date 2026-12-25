@@ -20,7 +20,11 @@ const TAG: u32 = 0x6B14_18B5;
 const COUNTS_AT: usize = 0xC0;
 const LEVEL_AT: usize = 0xD0;
 const RECORD: usize = 0xD8;
+#[cfg(not(target_os = "linux"))]
 const LIMIT: usize = 8 << 30;
+/// Linux: the game's memory is anywhere a program can have some.
+#[cfg(target_os = "linux")]
+const LIMIT: usize = 1 << 47;
 const PAGE: usize = 0x1000;
 const PAGES: usize = 256;
 const MOST: usize = 32;

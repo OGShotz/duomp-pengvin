@@ -21,6 +21,36 @@ impl Entity {
     }
 }
 
+/// What the Linux build puts in the table: all that is used of it here.
+#[cfg(target_os = "linux")]
+pub struct Hook {
+    pub log: unsafe extern "C" fn(*const c_char),
+    pub game_build: unsafe extern "C" fn() -> u32,
+    pub native_init: unsafe extern "C" fn(u64),
+    pub native_push64: unsafe extern "C" fn(u64),
+    pub native_call: unsafe extern "C" fn() -> *const u64,
+    pub keyboard_register: unsafe extern "C" fn(KeyFn, *mut c_void) -> i32,
+    pub tick_register: unsafe extern "C" fn(*const c_void, TickFn, *mut c_void) -> i32,
+    pub world_get_all: unsafe extern "C" fn(u32, *mut Entity, i32) -> i32,
+    pub native_exists: unsafe extern "C" fn(u64) -> i32,
+    pub script_function_call: unsafe extern "C" fn(u32, u32, *const u64, u32, *mut u64, u32) -> i32,
+    pub script_object_pin: unsafe extern "C" fn(u64, *mut u64) -> i32,
+    pub script_object_unpin: unsafe extern "C" fn(u64) -> i32,
+}
+#[cfg(target_os = "linux")]
+impl Api {
+    pub fn of(h: Hook) -> Api {
+        let none = std::ptr::null();
+        Api {
+            size: size_of::<Api>() as u32, major: 1, minor: 7, log: h.log, game_name: none, game_build: h.game_build, is_blocked: none, script_register: none,
+            module_unregister: none, script_wait: none, native_init: h.native_init, native_push64: h.native_push64, native_call: h.native_call, global_ptr: none,
+            keyboard_register: h.keyboard_register, tick_register: h.tick_register, world_get_all: h.world_get_all, entity_ptr: none, static_ptr: none,
+            present_register: none, present_unregister: none, native_exists: h.native_exists, script_function_call: h.script_function_call,
+            script_object_pin: h.script_object_pin, script_object_unpin: h.script_object_unpin,
+        }
+    }
+}
+
 #[repr(C)]
 pub struct Api {
     size: u32,
@@ -337,6 +367,11 @@ pub fn failing(code: u32) -> bool {
     ours
 }
 
+/// Pengvin tells by itself when one of the game's functions failed.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub fn watch_faults() {}
+#[cfg(windows)]
 #[allow(dead_code)]
 pub fn watch_faults() {
     use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
@@ -349,6 +384,7 @@ pub fn watch_faults() {
     unsafe { AddVectoredExceptionHandler(0, Some(fault)) };
     watch_settled();
 }
+#[cfg(windows)]
 pub fn watch_settled() {
     use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredContinueHandler, EXCEPTION_POINTERS};
     unsafe extern "system" fn settled(_: *mut EXCEPTION_POINTERS) -> i32 {
@@ -439,7 +475,7 @@ fn run(hash: u64, args: &[u64]) -> [u64; 2] {
     }
 }
 
-const NEEDED: &[&str] = &[
+pub(crate) const NEEDED: &[&str] = &[
     "PLAYER_PED_ID", "GET_ENTITY_COORDS", "GET_ENTITY_HEADING", "GET_ENTITY_MODEL", "GET_ENTITY_HEALTH",
     "DOES_ENTITY_EXIST", "IS_ENTITY_DEAD", "IS_PED_IN_ANY_VEHICLE", "IS_PED_JUMPING",
     "SET_ENTITY_COORDS_NO_OFFSET", "SET_ENTITY_HEADING", "SET_ENTITY_VISIBLE", "SET_ENTITY_COLLISION",
@@ -1216,7 +1252,7 @@ pub fn delete(e: Entity, vehicle: bool) -> bool {
         return true;
     }
     forget(e, &[]);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     match vehicle.then(|| crate::world::take_off(e)) {
         Some(Off::Taken) => note(&format!("a car deleted half made, taken off the game's list: {}", crate::world::line())),
         Some(Off::Cant) => return false,
@@ -1491,7 +1527,7 @@ pub fn make_asked() {
             if hand == Some(0) {
                 HANDS_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            if hand == Some(0) || *wrapper == GIVES && *not.get_or_insert_with(not_now) {
+            if hand == Some(0) || not_now(*wrapper, &mut not) {
                 later.push(std::sync::Arc::downgrade(&one));
                 continue;
             }
@@ -1501,10 +1537,20 @@ pub fn make_asked() {
     }
     asked.append(&mut later);
 }
+/// Whether something waits for the round of a script that may own things.
+#[cfg(target_os = "linux")]
+pub fn waits_for_a_script() -> bool {
+    AWAITED.load(std::sync::atomic::Ordering::Relaxed) || ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| a.strong_count() > 0)
+}
 
-/// Whether the script at work in this round can't give weapons, but another one may.
-fn not_now() -> bool {
-    crate::orders::not_now()
+/// Whether the script at work in this round can't make that, but another one may. `not`: what was found out in this round.
+#[cfg(target_os = "linux")]
+fn not_now(wrapper: u32, _: &mut Option<bool>) -> bool {
+    !crate::linux::can_make(wrapper)
+}
+#[cfg(windows)]
+fn not_now(wrapper: u32, not: &mut Option<bool>) -> bool {
+    wrapper == GIVES && *not.get_or_insert_with(crate::orders::not_now)
 }
 
 fn ask_for(wrapper: u32, model: u64, with: [u64; 13]) -> Option<Creating> {
@@ -1652,15 +1698,24 @@ pub(crate) const GIVES: u32 = 0xFFFF_FF02;
 /// The function for objects that the game's scripts have.
 pub(crate) const MAKES_OBJECTS: u32 = 0x1_BE38;
 
+#[cfg(target_os = "linux")]
 fn request(wrapper: u32, a: &[u64; 13]) -> Option<(u64, u64)> {
-    #[cfg(windows)]
+    let (task, pin) = watched(MAKE, || crate::linux::make(wrapper, a), |_| false)??;
+    if matches!(look(task), Some((true, None))) {
+        // SAFETY: the pin came from the line above and is released once.
+        unsafe { (api().script_object_unpin)(pin) };
+        return None;
+    }
+    Some((task, pin))
+}
+#[cfg(windows)]
+fn request(wrapper: u32, a: &[u64; 13]) -> Option<(u64, u64)> {
     if wrapper == GIVES {
         // Its last cell says what kind of order that is; the function puts its own behind the cells it knows of.
         let mut a = *a;
         a[9] = crate::orders::KIND.into();
         return request_now(crate::orders::gives().ok()??, &a);
     }
-    #[cfg(windows)]
     if wrapper == MAKES_CARS {
         let before = crate::room::before(api().script_function_call as *const () as usize);
         let made = request_now(wrapper, a);
@@ -1670,6 +1725,7 @@ fn request(wrapper: u32, a: &[u64; 13]) -> Option<(u64, u64)> {
     request_now(wrapper, a)
 }
 
+#[cfg(windows)]
 fn request_now(wrapper: u32, a: &[u64; 13]) -> Option<(u64, u64)> {
     let (mut task, mut pin) = (0, 0);
     let cells = if wrapper == MAKES_OBJECTS { 10 } else { 13 };

@@ -530,7 +530,12 @@ impl Pipe {
     }
 }
 
+/// For the program that has the internet: it stands for the game with this number.
+pub fn same_game(token: u64) { let _ = GIVEN.set(token); }
+static GIVEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
 pub fn game_token() -> u64 {
+    if let Some(t) = GIVEN.get() { return *t }
     use std::hash::{BuildHasher, RandomState};
     static TOKEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *TOKEN.get_or_init(|| RandomState::new().hash_one(std::time::Instant::now()))

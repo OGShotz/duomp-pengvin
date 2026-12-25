@@ -610,12 +610,31 @@ dependencies = [
  "cc",
  "cpal",
  "data-encoding",
+ "duomp-win",
  "iroh",
+ "libc",
  "miniz_oxide",
  "nnnoiseless",
  "opus-pure",
+ "pengvin-mod",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "duomp-voice"
+version = "0.4.8"
+dependencies = [
+ "cpal",
+ "nnnoiseless",
+ "opus-pure",
+]
+
+[[package]]
+name = "duomp-win"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -2264,6 +2283,10 @@ checksum = "a6305423e0e7738146434843d1694d621cce767262b2a86910beab705e4493d9"
 dependencies = [
  "base64ct",
 ]
+
+[[package]]
+name = "pengvin-mod"
+version = "0.3.0"
 
 [[package]]
 name = "percent-encoding"

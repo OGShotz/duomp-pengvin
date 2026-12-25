@@ -1,0 +1,14 @@
+# The voice chat's part with the sound card. A program of its own: where the system has no ALSA library, only this one
+# can't start, and the rest of Duomp works.
+[package]
+name = "duomp-voice"
+version = "0.4.8"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Duomp's microphone and speakers on Linux"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = "0.17.3"
+nnnoiseless = { version = "0.5.2", default-features = false }
+opus-pure = "0.2.4"

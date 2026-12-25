@@ -5,9 +5,12 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#ifndef GAME
+#define GAME // Called as the game calls: on Windows as everything does.
+#endif
 
 typedef uint8_t byte_t;
-typedef uint32_t (*Start)(uint32_t, void *);
+typedef uint32_t (GAME *Start)(uint32_t, void *);
 
 #define POINTER 0x6C32278
 #define START 0x29DE990
@@ -23,7 +26,7 @@ static volatile LONG seen_next;
 // so a single count can't say which pairs are ready to read.
 static volatile LONG ready[SEEN / 2];
 
-static uint32_t filter(uint32_t hash, void *args) {
+static GAME uint32_t filter(uint32_t hash, void *args) {
     LONG at = InterlockedIncrement(&seen_next) - 1;
     int refused = 0;
     for (int i = 0; i < BLOCKS; i++) {

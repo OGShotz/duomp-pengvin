@@ -27,7 +27,13 @@ pub(super) fn with(n: usize) -> &'static [usize] {
 }
 
 const BEGINS_IS: [u8; 19] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xD8, 0, 0, 0];
+/// Which of the 64 places is this thread's: mov eax, gs:[48h]; mov edx, eax; shr edx, 2; and edx, 3Fh.
+#[cfg(not(target_os = "linux"))]
 const SLOT: [u8; 16] = [0x65, 0x8B, 0x04, 0x25, 0x48, 0, 0, 0, 0x89, 0xC2, 0xC1, 0xEA, 2, 0x83, 0xE2, 0x3F];
+/// Linux: threads are numbered one after the other, not in fours, so nothing is shifted out (a nop instead): those
+/// made together would have one place among them.
+#[cfg(target_os = "linux")]
+const SLOT: [u8; 16] = [0x65, 0x8B, 0x04, 0x25, 0x48, 0, 0, 0, 0x89, 0xC2, 0x0F, 0x1F, 0, 0x83, 0xE2, 0x3F];
 pub(super) fn begins(data: usize, turns: Turns, is: &[u8], back: usize) -> Vec<u8> {
     let mut c = Code(Vec::new());
     c.put(&[0x9C, 0x50, 0x51, 0x52, 0x53]); // pushfq; push rax, rcx, rdx, rbx
@@ -135,7 +141,7 @@ pub fn deletes(name: &str) -> bool {
 mod tests {
     use super::super::NAMES;
     use super::super::more::tests::{RAX, RCX, RSP, Rig, WAY, alike, at};
-    use super::super::tests::{counted, made, thing};
+    use super::super::tests::{as_a_thread_of_the_game, counted, made, thing};
     use super::*;
     use std::sync::atomic::AtomicU32;
 
@@ -226,7 +232,7 @@ mod tests {
         f[2](); // counted below, had it waited
         assert_eq!((at_them(data, round).load(SeqCst), at_them(data, TURNS).load(SeqCst), counted(data, BEGINS)), (1, 1, 0));
         f[3]();
-        assert!(std::thread::spawn(move || { let t = took(f[2]); f[3](); t }).join().unwrap() >= 500);
+        assert!(std::thread::spawn(move || { as_a_thread_of_the_game(); let t = took(f[2]); f[3](); t }).join().unwrap() >= 500);
         gave_up(data).store(0, SeqCst);
         f[1]();
         assert!(inside(data).iter().all(|i| i.load(SeqCst) == 0));
@@ -268,8 +274,9 @@ mod tests {
         let stop = Stop;
         // One core each beside this thread's. With more workers than that, as on CI's four, one that is inside is
         // put off by others that spin while they wait, and the change finds nobody at work only by chance.
-        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(2, 6);
+        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(1, 6);
         let threads: Vec<_> = (0..workers).map(|_| std::thread::spawn(move || {
+            as_a_thread_of_the_game();
             let mut n = 0u32;
             while !END.load(SeqCst) {
                 begin();
