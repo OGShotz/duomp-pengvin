@@ -7,7 +7,7 @@
 set -euo pipefail
 
 TAG=v0.4.8-4
-FILE=duomp-pengvin-0.4.8.tar.gz
+FILE=duomp-pengvin-0.4.8-4.tar.gz
 SUM=06dd3231e425eba9c0eb0389acfa296363f5d8b4a2df855b06999c38fece1e6c
 FROM=${DUOMP_FROM:-https://github.com/OGShotz/duomp-pengvin/releases/download/$TAG}
 
