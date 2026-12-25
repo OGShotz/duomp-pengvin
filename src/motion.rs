@@ -9,7 +9,7 @@ const GUESS_MS: f64 = 250.0;
 // FasterMP lead_parts: how far ahead of the last message is still a good guess, less on foot
 // and less when the messages come unevenly.
 const LEAD_CAR_MS: f64 = 185.0;
-const LEAD_FOOT_MS: f64 = 110.0;
+const LEAD_FOOT_MS: f64 = 185.0;
 const LEAD_LEAST_MS: f64 = 35.0;
 /// How soon a changed guess of someone on foot is made good, and from how far off they are put there at once.
 const CARRY_MS: f64 = 60.0;
@@ -23,7 +23,7 @@ const FALLS: f32 = 9.8;
 
 // Adapted from FasterMP puppets.rs offset_of/steady and carry (GPL-3.0-or-later).
 // See COOP-SOURCES.md. Keep milliseconds throughout and allocate nothing per packet.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Clock {
     recent: [f64; 31],
     len: usize,
@@ -44,6 +44,61 @@ impl Clock {
             }
             _ => median,
         }
+    }
+}
+
+/// When a message about the street really was on its way: the time it says, by how long its sender's messages take on
+/// average. Counted from when each happens to come in, everything would hop with an uneven line.
+#[derive(Clone, Copy, Default)]
+pub struct Beat {
+    clock: Clock,
+    offset: Option<f64>,
+    at: f64,
+}
+impl Beat {
+    pub fn came(&mut self, time: u32, now: f64) -> f64 {
+        let gap = now - f64::from(time);
+        if self.offset.is_some_and(|o| (gap - o).abs() > 2000.0) { *self = Beat::default() }
+        let offset = self.clock.steady(gap, self.offset, now - self.at);
+        (self.offset, self.at) = (Some(offset), now);
+        // Never far from when it was heard, whatever the clocks do.
+        (f64::from(time) + offset).clamp(now - 150.0, now + 60.0)
+    }
+}
+
+/// How the speed and the facing of a thing in the street changed between its last messages. What is told of its speed
+/// is how it went on average since the message before, so half of a change is made good first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Change {
+    gain: [f32; 3],
+    spin: f32,
+    half: f32,
+}
+impl Change {
+    const STEADY: f32 = 0.6;
+
+    /// `gap` seconds went by between the two.
+    pub fn told(&mut self, was: ([f32; 3], f32), is: ([f32; 3], f32), gap: f32) {
+        let goes = |v: [f32; 3]| distance(v, [0.0; 3]) > 0.4;
+        if !(0.03..0.25).contains(&gap) || !goes(was.0) || !goes(is.0) {
+            *self = Change::default();
+            return;
+        }
+        for i in 0..3 {
+            self.gain[i] += (((is.0[i] - was.0[i]) / gap).clamp(-12.0, 12.0) - self.gain[i]) * Self::STEADY;
+        }
+        self.spin += ((wrap(is.1 - was.1) / gap).clamp(-2.5, 2.5) - self.spin) * Self::STEADY;
+        self.half = gap / 2.0;
+    }
+
+    /// What it moved, how fast it goes and how far it turned `t` seconds after it was told to go at `vel`. One that
+    /// brakes comes to a stand and doesn't go back.
+    pub fn after(&self, vel: [f32; 3], t: f32) -> ([f32; 3], [f32; 3], f32) {
+        let from: [f32; 3] = std::array::from_fn(|i| vel[i] + self.gain[i] * self.half);
+        let speed = distance(from, [0.0; 3]);
+        let along = (0..3).map(|i| self.gain[i] * from[i]).sum::<f32>() / speed.max(0.01);
+        let on = if along < -0.01 { t.min(speed / -along) } else { t };
+        (std::array::from_fn(|i| (from[i] + 0.5 * self.gain[i] * on) * on), std::array::from_fn(|i| from[i] + self.gain[i] * on), self.spin * t)
     }
 }
 
@@ -839,6 +894,39 @@ mod tests {
             n += 1.0;
         }
         (off.0 / n, off.1 / n)
+    }
+
+    #[test]
+    fn what_brakes_stands_and_what_turns_goes_round() {
+        let mut c = Change::default();
+        (0..8).for_each(|i| { let v = |i: i32| 14.0 - 0.4 * i as f32; c.told(([v(i), 0.0, 0.0], 0.0), ([v(i + 1), 0.0, 0.0], 0.0), 0.066); });
+        let (moved, speed, turned) = c.after([4.0, 0.0, 0.0], 10.0);
+        assert!((1.0..1.4).contains(&moved[0]) && speed[0].abs() < 0.05 && turned == 0.0, "{moved:?} {speed:?}");
+        let v = |a: f32| [-a.sin() * 8.0, a.cos() * 8.0, 0.0];
+        let mut c = Change::default();
+        (0..12).for_each(|i| { let a = i as f32 * 0.04; c.told((v(a), a), (v(a + 0.04), a + 0.04), 0.066); });
+        let a = 12.0 * 0.04;
+        let (moved, _, turned) = c.after(v(a), 0.2);
+        let goes = c.after(v(a), 0.0).1;
+        assert!((turned - 0.121).abs() < 0.005 && moved[0] < goes[0] * 0.2 && goes[0] < v(a)[0], "{turned} {moved:?} {goes:?}");
+        // One that stood has nothing to go on with, nor has one not heard of for long.
+        c.told(([0.0; 3], 0.0), (v(0.0), 1.0), 0.066);
+        assert_eq!(c, Change::default());
+        c.told((v(0.0), 0.0), (v(0.1), 0.1), 0.5);
+        assert_eq!(c, Change::default());
+    }
+
+    #[test]
+    fn a_shaky_line_does_not_shake_the_street() {
+        let (mut b, mut most) = (Beat::default(), 0.0f64);
+        for i in 0..300u32 {
+            let late = f64::from(i * 7919 % 40);
+            let came = b.came(i * 66, f64::from(i * 66) + 500.0 + late);
+            if i > 40 { most = most.max((came - f64::from(i * 66) - 520.0).abs()) }
+        }
+        assert!(most < 6.0, "{most} ms");
+        // Their game was started again.
+        assert!((b.came(5, 30_000.0) - 30_000.0).abs() < 0.1);
     }
 
     #[test]

@@ -1070,9 +1070,13 @@ pub fn normal_speed() {
     call("SET_TIME_SCALE", &[f(1.0)]);
 }
 pub fn no_own_traffic() {
+    traffic(0.0);
+}
+/// How much traffic of its own the game makes in this frame, of what it would.
+pub fn traffic(share: f32) {
     for n in ["SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", "SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
         "SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME"] {
-        call(n, &[f(0.0)]);
+        call(n, &[f(share)]);
     }
 }
 /// The game's own lasting limits on its traffic and its people in the street, 0 to 1.
@@ -1646,11 +1650,15 @@ pub fn peds() -> Vec<Entity> {
     all
 }
 pub fn no_own_people() {
+    people(0.0);
+}
+/// The same of the people in the street.
+pub fn people(share: f32) {
     static HAVE: OnceLock<Vec<&str>> = OnceLock::new();
     let all = ["SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME",
         "_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME"];
     for n in HAVE.get_or_init(|| all.into_iter().filter(|n| exists(n)).collect()) {
-        call(n, &[f(0.0)]);
+        call(n, &[f(share)]);
     }
 }
 fn ask(name: &'static str, e: Entity, missing: bool) -> bool {
