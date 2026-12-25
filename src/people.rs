@@ -412,6 +412,14 @@ impl Sender {
     pub fn id_of(&self, e: Entity) -> Option<u16> {
         self.ids.get(&e).filter(|k| k.sent != 0).map(|k| k.id)
     }
+    /// Somebody new is player `id`: what the one before dealt out isn't theirs.
+    pub fn new_player(&mut self, id: Id) {
+        if let Some(at) = Some(usize::from(id)).filter(|i| *i < PLAYERS) {
+            self.ids.values_mut().for_each(|k| k.lost[at] = 0);
+            self.owed.retain(|o| o.2 != id);
+        }
+    }
+
     pub fn with_id(&self, id: u16) -> Option<Entity> {
         self.ids.iter().find(|(_, k)| k.id == id).map(|(e, _)| *e)
     }
@@ -981,11 +989,14 @@ impl Walkers {
                 keep
             });
         }
-        let (on, pace) = (&mut self.on, &mut self.on_pace);
+        let (on, pace, dealt) = (&mut self.on, &mut self.on_pace, &mut self.dealt);
         people.retain(|id, s| {
             let late = now - s.heard - FORGET_MS;
             if late < 0.0 {
                 return true;
+            }
+            if s.health.lost > 0 {
+                dealt.insert(*id, (s.health.lost, now));
             }
             let Some(e) = s.entity else { return false };
             if active && on.len() < MOST_ON && s.lies_on(e, here) {
@@ -1102,11 +1113,14 @@ const NUDGE_FAR_MS: f64 = 50.0;
 /// So many of them are put anew in one round of the game at most.
 const MOST_NUDGED: u32 = 24;
 static NUDGED: std::sync::Mutex<(f64, u32)> = std::sync::Mutex::new((0.0, 0));
-fn may_nudge(now: f64) -> bool {
+/// Whoever waited for long goes on top of those, or in a full street it would always be the same ones.
+const WAITED_MS: f64 = 120.0;
+fn may_nudge(now: f64, waited: f64) -> bool {
     let mut n = NUDGED.lock().unwrap_or_else(|e| e.into_inner());
     if n.0 != now { *n = (now, 0) }
-    n.1 += 1;
-    n.1 <= MOST_NUDGED
+    let may = n.1 < if waited > WAITED_MS { 2 * MOST_NUDGED } else { MOST_NUDGED };
+    n.1 += u32::from(may);
+    may
 }
 fn exact() -> Option<crate::exact::Exact> {
     static EXACT: std::sync::OnceLock<Option<crate::exact::Exact>> = std::sync::OnceLock::new();
@@ -1139,7 +1153,7 @@ impl Shown {
             self.nudged = now;
             return true;
         };
-        if distance(at, me) < 1.0 || !may_nudge(now) { return true }
+        if distance(at, me) < 1.0 || !may_nudge(now, gone) { return true }
         self.nudged = now;
         // Its own legs carry it on from there.
         let on = if off > LOST { vel } else { [0.0; 3] };
@@ -1807,6 +1821,35 @@ mod tests {
             assert_eq!(w.looks.of(id, 7), (id <= 30 && id != 5).then_some(u32::from(id) + 100), "{id}");
         }
         assert_eq!((HEAD, EACH, TAG, CROWD, HITS), (18, 24, 5, 0, 1));
+    }
+
+    #[test]
+    fn in_a_full_street_everyone_gets_a_turn() {
+        // 60 who all want to be put anew each round, asked in the same order each time.
+        let mut last = [0.0f64; 60];
+        let mut worst = 0.0f64;
+        for round in 1..200 {
+            let now = 7e9 + f64::from(round) * 16.0;
+            for l in &mut last {
+                let waited = if *l == 0.0 { 0.0 } else { now - *l };
+                worst = worst.max(waited);
+                if may_nudge(now, waited) || *l == 0.0 { *l = now }
+            }
+        }
+        assert!(worst < 250.0, "{worst} ms");
+    }
+
+    #[test]
+    fn who_comes_anew_starts_with_nothing_dealt() {
+        let mut c = Sender::default();
+        let mut k = Known::default();
+        (k.id, k.lost) = (7, [40; PLAYERS]);
+        c.ids.insert(Entity { lo: 5, hi: 0 }, k);
+        c.owed.push((Hit { id: 7, lost: 50, dead: false }, 0.0, 2));
+        c.new_player(2);
+        let k = &c.ids[&Entity { lo: 5, hi: 0 }];
+        assert_eq!((k.lost[1], k.lost[2], c.owed.len()), (40, 0, 0));
+        c.new_player(200);
     }
 
     #[test]

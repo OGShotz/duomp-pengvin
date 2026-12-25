@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use iroh::endpoint::{Controller, ControllerFactory, RttEstimator};
 
 const START: u64 = 128 * 1024;
-const LEAST: u64 = 24 * 1024;
+const LEAST: u64 = 32 * 1024;
 const MOST: u64 = 384 * 1024;
 /// Of a hundred packets so many may be lost.
 const LOST: f64 = 0.10;
@@ -22,6 +22,9 @@ const LOOK: Duration = Duration::from_millis(250);
 const ANEW: Duration = Duration::from_secs(20);
 /// So many looks in a row have to be bad.
 const BAD: u8 = 2;
+/// After so many steps down the way has to be this much shorter, or it isn't what is sent here that fills the line.
+const STEPS: u8 = 3;
+const HELPED: f64 = 0.85;
 
 #[derive(Clone, Debug)]
 struct Even {
@@ -35,11 +38,15 @@ struct Even {
     least_at: Option<Instant>,
     now: Duration,
     bad: u8,
+    /// How long the way was as it began to send less, and how often it did since.
+    less: Option<(Duration, u8)>,
+    /// What came through in the last looks, in bytes a second.
+    rates: [f64; 4],
 }
 
 impl Even {
     fn new(mtu: u16) -> Even {
-        Even { window: START, mtu: mtu.into(), since: None, came: 0, lost: 0, least: Duration::MAX, least_at: None, now: Duration::MAX, bad: 0 }
+        Even { window: START, mtu: mtu.into(), since: None, came: 0, lost: 0, least: Duration::MAX, least_at: None, now: Duration::MAX, bad: 0, less: None, rates: [0.0; 4] }
     }
 
     fn came(&mut self, now: Instant, bytes: u64, way: Duration) {
@@ -52,13 +59,30 @@ impl Even {
         if took < way.max(LOOK) {
             return;
         }
+        self.rates.rotate_right(1);
+        self.rates[0] = self.came as f64 / took.as_secs_f64();
         let much = self.lost > 6 * self.mtu && self.lost as f64 > LOST * (self.lost + self.came) as f64;
         let waits = self.now > self.least.mul_f64(1.3) + Duration::from_millis(50);
         self.bad = if much || waits { self.bad.saturating_add(1) } else { 0 };
         if self.bad >= BAD {
-            let through = self.came as f64 / took.as_secs_f64() * self.least.as_secs_f64().max(0.02);
-            self.window = ((through * if waits { 0.9 } else { 1.05 }) as u64).clamp(LEAST, self.window.max(LEAST));
+            // What is on its way. The window may be far more than that, as a game sends no more than it has to. The best
+            // of the last looks counts: as the way gets longer, nothing comes back for a moment.
+            let flying = self.rates.iter().fold(0.0f64, |a, b| a.max(*b)) * self.now.as_secs_f64().max(0.02);
+            let mut to = flying * 1.05;
+            if waits {
+                let (first, steps) = self.less.get_or_insert((self.now, 0));
+                if *steps >= STEPS && self.now > first.mul_f64(HELPED) {
+                    // Somebody else's upload, or another way through the net: sending less only loses more of the game.
+                    (self.least, self.least_at, self.less, self.bad) = (self.now, Some(now), None, 0);
+                    to = MOST as f64;
+                } else {
+                    *steps = steps.saturating_add(1);
+                    to = if *steps == 1 { flying } else { self.window as f64 } * 0.85;
+                }
+            }
+            self.window = (to as u64).clamp(LEAST, self.window.max(LEAST));
         } else if self.bad == 0 {
+            self.less = None;
             self.window = (self.window + self.window / 4 + self.mtu).min(MOST);
         }
         (self.since, self.came, self.lost, self.now) = (Some(now), 0, 0, Duration::MAX);
@@ -162,6 +186,15 @@ mod tests {
         // Room for 60 KB a second only: what goes over then is about that, not the 170 that were to go.
         let window = after(250, 0.005, 170_000, 60_000);
         assert!((LEAST..45_000).contains(&window), "{window}");
+        // Somebody else's upload makes the way longer, however little is sent here: that costs the game nothing for long.
+        let (mut c, began, mut worst) = (Even::new(1200), Instant::now(), MOST);
+        for i in 0..1200u64 {
+            let way = if i < 300 { 250 } else { 400 };
+            let sends = (170_000 * 16 / 1000).min(c.window() * 16 / way);
+            c.came(began + Duration::from_millis(i * 16), sends, Duration::from_millis(way));
+            worst = worst.min(c.window());
+        }
+        assert!(c.window() == MOST && worst * 1000 / 400 > 90_000, "{} {worst}", c.window());
         // And it comes up again once there is room.
         let mut c = Even::new(1200);
         c.on_congestion_event(Instant::now(), Instant::now(), true, false, 9000, 0);

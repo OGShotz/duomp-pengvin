@@ -269,6 +269,7 @@ struct Stand {
     braced: bool,
     loose: bool,
     down: bool,
+    left: bool,
     raising: bool,
     tried_at: f64,
     tries: u32,
@@ -464,6 +465,8 @@ impl Vitals {
             what => self.bring_about(now, e, what),
         }
         self.stand.down = down || (gone && shown);
+        // They live again, but too far from here to be raised where they lie.
+        self.stand.left = down && !gone && !near;
     }
 
     /// Their character starts when the friend is hurt, by anyone: the game's own reaction to a blow, set off
@@ -504,7 +507,7 @@ impl Vitals {
     }
 
     pub fn needs_new_body(&self) -> bool {
-        self.stand.down && self.stand.raising && self.stand.tries >= 5
+        self.stand.left || self.stand.down && self.stand.raising && self.stand.tries >= 5
     }
 
     fn take_damage(&mut self, now: f64, me: Entity) {

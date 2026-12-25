@@ -276,7 +276,7 @@ impl App {
     }
 
     pub(super) fn all_held(&self) -> Vec<Entity> {
-        self.load.held().into_iter().chain(self.mates.values().chain(&self.leaving).flat_map(|m| m.load.held())).flatten().collect()
+        self.load.held().into_iter().chain(self.mates.values().chain(&self.leaving).flat_map(|m| m.load.held())).chain(self.my.load.held()).flatten().collect()
     }
 
     pub(super) fn mates_age(&mut self, now: f64, slept: Option<f64>) {
@@ -358,19 +358,13 @@ impl App {
     }
 
     pub(super) fn greet_mates(&mut self, now: f64) {
-        let mut died = Vec::new();
         for m in self.mates.values_mut().filter(|m| m.greeted && now - m.heard_at < 4000.0) {
             let Some(s) = m.track.latest() else { continue };
             if !s.name.is_empty() {
                 m.joined = Some(s.name.clone());
             }
-            let dead = s.flags & state::DEAD != 0;
-            if dead && !m.dead[1] {
-                died.extend(m.joined.clone());
-            }
-            m.dead[1] = dead;
+            m.dead[1] = s.flags & state::DEAD != 0;
         }
-        died.into_iter().for_each(|name| self.chat.say(&format!("{name} died"), now));
     }
 
     pub(super) fn seats_by_id(&self) -> Vec<(Id, (Entity, i32))> {
@@ -518,7 +512,7 @@ impl App {
             return (false, *n);
         }
         if knows {
-            let told = self.fleet.id_of(car);
+            let told = self.copy_number(car);
             if told != 0 {
                 return (false, told);
             }
@@ -529,7 +523,19 @@ impl App {
                 return (false, sides::rides_with(*id));
             }
         }
-        (false, if self.hosting { self.sender.id_of(car) } else { self.fleet.id_of(car) })
+        (false, if self.hosting { self.own_number(car) } else { self.copy_number(car) })
+    }
+
+    /// The number the others know a car of this game by, and the one a copy of theirs was told with.
+    pub(super) fn own_number(&self, car: Entity) -> u16 {
+        self.sender.number_of(&self.cops.1, car)
+    }
+    pub(super) fn copy_number(&self, car: Entity) -> u16 {
+        match self.fleet.id_of(car) {
+            // Version 11 counted its police cars like the street's: such a number would mean another car there.
+            0 => Some(self.cop_fleet.id_of(car)).filter(|n| sides::of_police(*n)).unwrap_or(0),
+            n => n,
+        }
     }
 
     pub(super) fn my_car_of(&self, r: &Ride) -> Option<Entity> {
@@ -544,7 +550,7 @@ impl App {
     }
 
     pub(super) fn my_numbered(&self, id: u16) -> Option<Entity> {
-        self.sender.find(id).filter(|_| id != 0 && (self.hosting || self.me_id != HOST_ID && id >> 13 == u16::from(self.me_id)))
+        self.sender.find(id).or_else(|| self.cops.1.find(id)).filter(|_| id != 0 && (self.hosting || self.me_id != HOST_ID && id >> 13 == u16::from(self.me_id)))
     }
 
     pub(super) fn meant(&self, r: &Ride) -> Meant {

@@ -8,6 +8,12 @@ fn bit(id: Id) -> u8 {
 
 const COUNT: u16 = 0x1FFF;
 pub const RIDES_WITH: u16 = 0xFFF0;
+/// Police cars are counted apart from the street's, so that a number never means two cars.
+const POLICE: u16 = 0x1000;
+
+pub fn of_police(number: u16) -> bool {
+    owner_of(number).is_none() && number & POLICE != 0
+}
 
 pub fn is_from(number: u16, id: Id) -> bool {
     number >> 13 == u16::from(id.min(6))
@@ -202,6 +208,8 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 6 * (0x1FFF - 1));
+        assert_eq!(seen.iter().filter(|n| of_police(**n)).count(), 6 * 0x1000);
+        assert!((0..8).all(|i| !of_police(rides_with(i))));
         assert_eq!((0..8).map(|i| owner_of(rides_with(i))).collect::<Vec<_>>(), (0..8).map(Some).collect::<Vec<_>>());
         assert_eq!([0, 1, 0xDFFF, 0xFFEF, 0xFFFF].map(owner_of), [None; 5]);
     }

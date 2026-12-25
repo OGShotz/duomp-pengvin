@@ -19,6 +19,8 @@ fn patience() -> QuicTransportConfig {
         // What overtakes another on the way isn't lost.
         .packet_threshold(24).time_threshold(1.5)
         .max_idle_timeout(Some(VarInt::from_u32(SILENT_RELAY * 1000).into()))
+        // Only saves and the first words go by streams. Someone with a game of their own making can't fill this one's memory.
+        .max_concurrent_uni_streams(0u32.into()).max_concurrent_bidi_streams(8u32.into()).receive_window((4u32 << 20).into())
         .keep_alive_interval(ALIVE).default_path_keep_alive_interval(ALIVE).build()
 }
 
@@ -57,10 +59,7 @@ pub fn parse_code(text: &str) -> Result<(EndpointId, Secret)> {
 }
 
 fn keep(file: &Path, key: &SecretKey, secret: &Secret) -> Result<()> {
-    let new = file.with_extension("new");
-    fs::write(&new, [&key.to_bytes()[..], secret].concat())?;
-    fs::rename(&new, file)?;
-    Ok(())
+    Ok(crate::saves::write_whole(file, &[&key.to_bytes()[..], secret].concat())?)
 }
 
 fn fresh_secret() -> Secret {
@@ -71,7 +70,7 @@ fn identity(file: &Path) -> Result<(SecretKey, Secret)> {
     if !file.exists() {
         let mut raw = SecretKey::generate().to_bytes().to_vec();
         raw.extend(&SecretKey::generate().to_bytes()[..8]);
-        fs::write(file, raw).context("can't save the join code")?;
+        crate::saves::write_whole(file, &raw).context("can't save the join code")?;
     }
     let raw = fs::read(file)?;
     ensure!(raw.len() == 40, "{} is damaged: delete it to get a new code", file.display());
@@ -758,9 +757,21 @@ async fn serve(conn: Connection, seat: Seat, hub: Arc<Mutex<Hub>>, shared: Share
     if has_desk {
         shared.say("Connected");
     }
+    // Everyone gets the host's story as they join. What is sent by hand goes to one of them: when that one leaves, the
+    // next takes over.
     let extras = async {
-        if !has_desk { return std::future::pending().await }
-        desk.clone().serve(conn.clone(), true, log.clone()).await;
+        let parcels = async {
+            loop {
+                let mine = {
+                    let mut h = hub.lock().unwrap();
+                    if h.desk.is_none_or(|d| !h.lobby.holds(d)) && h.lobby.holds(seat) { h.desk = Some(seat) }
+                    h.desk == Some(seat)
+                };
+                if mine { desk.clone().serve(conn.clone(), true, log.clone()).await }
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
+        tokio::join!(desk.share_on_join(&conn, &log), parcels);
     };
     tokio::pin!(extras);
     let reading = async {
@@ -1399,6 +1410,45 @@ mod tests {
         sleep(Duration::from_millis(400)).await;
     }
     fn only(got: &[(Id, Vec<u8>)], from: Id, what: &[u8]) -> bool { !got.is_empty() && got.iter().all(|(f, p)| *f == from && p == what) }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_friend_gets_the_hosts_story_and_the_next_one_takes_over_what_is_sent_by_hand() {
+        use crate::joinsave::Step;
+        use crate::saves::{self, tests::{Temp, save}};
+        let packed = save("SARC0015", &"the host's story ".repeat(9000)).pack().unwrap();
+        let h = local().await;
+        let to = loopback(&h);
+        let (p, _out, _in, _) = pipe_for(true, None);
+        let host_desk = p.desk.clone();
+        tokio::spawn(host(h, [3; 8], p));
+        let mut all = Vec::new();
+        for token in [71, 72] {
+            let folder = Temp::new();
+            let (mut p, out, inbox, state) = pipe_for(false, Some(folder.0.clone()));
+            p.token = token;
+            p.desk.set_join_save(true);
+            let desk = p.desk.clone();
+            let task = tokio::spawn(join(local().await, to.clone(), [3; 8], p));
+            until(|| state.status.lock().unwrap().connected.then_some(())).await;
+            all.push((folder, desk, task, out, inbox));
+        }
+        // Only ready once both are in already.
+        host_desk.share(Some(packed.clone()), "Sam");
+        for (folder, desk, ..) in &all {
+            until(|| desk.loading().filter(|l| l.step == Step::Ready)).await;
+            assert_eq!(saves::known(&folder.0).planned, Some(crate::joinsave::hash(&packed)));
+        }
+        host_desk.give(packed.clone(), "by hand".into());
+        until(|| all[0].1.offer()).await;
+        assert!(all[1].1.offer().is_none(), "one at a time");
+        all[0].2.abort();
+        until(|| host_desk.doing().is_none().then_some(())).await;
+        // The next one has the desk within a moment.
+        until(|| {
+            if host_desk.doing().is_none() { host_desk.give(packed.clone(), "again".into()) }
+            all[1].1.offer().filter(|o| o == "again")
+        }).await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn any_two_of_three_speak_alone_and_the_hosts_world_goes_to_all() {

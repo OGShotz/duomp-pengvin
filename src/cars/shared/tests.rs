@@ -230,3 +230,59 @@ fn a_passenger_whose_drivers_car_never_comes_gets_one_after_a_while() {
     l.run(12_000.0);
     assert_eq!((l.seated[0], l.cars().len()), (Seated::Own, 1));
 }
+
+#[test]
+fn another_car_of_the_same_kind_is_another_car() {
+    let _game = pretend::start();
+    let mut l = Lot::new(1);
+    l.rides[0] = ride(5, 20.0, -1, 0);
+    l.run(6000.0);
+    let first = l.cars()[0];
+    let stood = game::position(first);
+    l.rides[0] = None;
+    l.run(3000.0);
+    l.rides[0] = ride(5, 20.0, -1, 0);
+    l.run(3000.0);
+    assert_eq!((l.cars(), l.who_sits(first)), (vec![first], vec![1]), "the same one again");
+    l.rides[0] = None;
+    l.run(3000.0);
+    l.rides[0] = ride(5, 90.0, -1, 0);
+    l.run(6000.0);
+    assert_eq!((l.cars().len(), l.who_sits(first)), (2, vec![]));
+    assert!(distance(game::position(first), stood) < 1.0, "the first was dragged along");
+    let second = l.all[0].1.entity().unwrap();
+    assert!(second != first && distance(game::position(second), l.rides[0].as_ref().unwrap().pos) < 1.0);
+    // Driving away in it isn't getting into another one.
+    for i in 0..400 {
+        let r = l.rides[0].as_mut().unwrap();
+        (r.vel, r.pos[1]) = ([0.0, 20.0, 0.0], 20.0 + i as f32 * 0.32);
+        l.frame();
+    }
+    assert_eq!((l.cars().len(), l.who_sits(second)), (2, vec![1]));
+    assert!(odd().is_empty(), "{:?}", odd());
+}
+
+#[test]
+fn a_passengers_word_holds_no_car_that_is_driven_here() {
+    let _game = pretend::start();
+    let me = pretend::with(|w| w.me);
+    let car = pretend::add(Thing { car: true, model: 5, pos: [20.0, 20.0, 0.0], vel: [0.0, 10.0, 0.0], ..Thing::default() });
+    let driver = pretend::add(Thing { pos: [20.0, 20.0, 0.0], ..Thing::default() });
+    game::sit(driver, car, DRIVER);
+    game::sit(me, car, 0);
+    let (mut friends, bin) = (FriendCar::default(), Bin::default());
+    let mut told = |who_drives: bool| {
+        pretend::with(|w| w.calls.clear());
+        for _ in 0..60 {
+            pretend::step(FRAME);
+            game::new_frame();
+            let r = Ride { pos: [20.0, 12.0, 0.0], ..ride(5, 20.0, 1, 7).unwrap() };
+            assert!(friends.run(pretend::time().unwrap().1, me, Some((car, 0)), &r, Some((car, false)), &bin) == Some((car, 1)), "{who_drives}");
+            place_wanted();
+        }
+        pretend::often("SET_ENTITY_VELOCITY") + pretend::often("SET_ENTITY_COORDS_NO_OFFSET")
+    };
+    assert_eq!(told(true), 0, "it goes by itself");
+    game::get_out(driver, car);
+    assert!(told(false) > 0, "with nobody at the wheel it is where they say");
+}

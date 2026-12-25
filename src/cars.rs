@@ -42,6 +42,8 @@ fn on_my_side(to_me: f32, to_friend: f32, shown: bool) -> bool {
 const AROUND: f32 = 160.0;
 const AROUND_USED: f32 = 300.0;
 const FORGET_MS: f64 = 2500.0;
+/// For how long a car goes on by what was last told. Police cars are told every 150 ms: two lost words in a row don't stop one.
+const GOES_ON_MS: f64 = 400.0;
 const QUIET_MS: f64 = crate::plugin::MENU_MS;
 const MOST_KNOWN: usize = 400;
 pub const SAFE_CARS: u32 = 80;
@@ -667,6 +669,7 @@ pub struct FriendCar {
     waits: Option<f64>,
     at_wheel: bool,
     borrowed: Option<Id>,
+    got_out: bool,
 }
 
 #[derive(Default)]
@@ -681,6 +684,7 @@ struct Along {
 }
 
 const LEFT_BEHIND: f32 = 30.0;
+const ANOTHER: f32 = 40.0;
 const WITH_THEM: f32 = 15.0;
 const HELD_MS: [f64; 2] = [1000.0, 10_000.0];
 const RESTS_MS: f64 = crate::pause::REST_MS + 2000.0;
@@ -782,6 +786,12 @@ impl FriendCar {
             self.leave();
             (self.wheels, self.ours) = (Wheels { entity: Some(e), model: r.model, ..Wheels::default() }, ours);
         }
+        // They got out, and drive one of the same kind far from where it stands: that is another car.
+        if std::mem::take(&mut self.got_out) && real.is_none() && self.wheels.model == r.model
+            && self.entity().is_some_and(|e| distance(places::position(e), r.pos) > ANOTHER)
+        {
+            self.leave();
+        }
         if self.wheels.model != r.model {
             let whose = self.borrowed;
             self.leave();
@@ -832,7 +842,10 @@ impl FriendCar {
             self.leave();
             return None;
         }
-        if mine != Some((e, DRIVER)) && game::in_seat(e, DRIVER) != Some(me) {
+        let driver = game::in_seat(e, DRIVER);
+        // Somebody of this game drives it, with the player here in it too: what a passenger tells of it comes late and would hold it back.
+        let goes_by_itself = !self.ours && i32::from(r.seat) != DRIVER && mine.is_some_and(|m| m.0 == e) && driver.is_some_and(|d| !game::dead(d));
+        if mine != Some((e, DRIVER)) && driver != Some(me) && !goes_by_itself {
             if r.seat as i32 == DRIVER {
                 shield(e);
                 set_off(e, r.vel, me);
@@ -899,6 +912,7 @@ impl FriendCar {
     }
 
     pub fn alone(&mut self) {
+        self.got_out = true;
         self.along = Along::default();
         self.as_it_is();
     }
@@ -994,6 +1008,7 @@ struct Known {
     vel: [f32; 3],
     at: f64,
     sent: u8,
+    told: f64,
     empty: theirs::Empty,
     preset: crate::presets::Known,
 }
@@ -1014,6 +1029,12 @@ impl Sender {
 
     pub fn id_of(&self, e: Entity) -> u16 {
         self.ids.get(&e).map_or(0, |k| k.id)
+    }
+
+    /// The number the others know it by, of the street's or of the police's: that under which it was told last.
+    pub fn number_of(&self, police: &Sender, e: Entity) -> u16 {
+        let told = |s: &Sender| s.ids.get(&e).map_or(f64::MIN, |k| k.told);
+        (if told(police) > told(self) { police } else { self }).id_of(e)
     }
 
     pub fn look(&mut self, now: f64, me: [f32; 3], friends: &[Listener], not: &[Entity], people: &[Entity]) -> Vec<(Id, Vec<Traffic>)> {
@@ -1052,8 +1073,8 @@ impl Sender {
             }
             if !self.ids.contains_key(&e) {
                 let ids = &self.ids;
-                let id = sides::next_number(self.me, &mut self.next, |n| ids.values().any(|k| k.id == n));
-                self.ids.insert(e, Known { id, pos, vel: [0.0; 3], at: now, sent: 0, empty: Default::default(), preset: Default::default() });
+                let id = sides::next_number(self.me, &mut self.next, |n| sides::of_police(n) != self.police_only || ids.values().any(|k| k.id == n));
+                self.ids.insert(e, Known { id, pos, vel: [0.0; 3], at: now, sent: 0, told: f64::MIN, empty: Default::default(), preset: Default::default() });
             }
             let k = self.ids.get_mut(&e).expect("just put there");
             let dt = ((now - k.at) / 1000.0) as f32;
@@ -1092,7 +1113,11 @@ impl Sender {
             lists.push((f.id, near));
         }
         for (e, ..) in &all {
-            self.ids.get_mut(e).expect("just seen").sent = sent.get(e).copied().unwrap_or(0);
+            let k = self.ids.get_mut(e).expect("just seen");
+            k.sent = sent.get(e).copied().unwrap_or(0);
+            if k.sent != 0 {
+                k.told = now;
+            }
         }
         (self.sent, self.moving) = (sent.len(), all.iter().filter(|c| c.6 && sent.contains_key(&c.0)).count());
         let mut cars: HashMap<Entity, Car> = HashMap::new();
@@ -1217,6 +1242,8 @@ struct Shown {
     twin: Option<(Entity, [f32; 3])>,
     beside: Option<Entity>,
     rests: Option<Rests>,
+    /// The player here was at its wheel.
+    drove: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1708,7 +1735,7 @@ impl Fleet {
                 Some(_) => {}
                 None if !room => {}
                 None => {
-                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, came, change: Change::default(), heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None };
+                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, came, change: Change::default(), heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None, drove: false };
                     self.cars.insert(shown.car.id, shown);
                 }
             }
@@ -1877,6 +1904,7 @@ impl Fleet {
             let riding = mine.is_some() && s.wheels.entity == mine || s.wheels.entity.is_some_and(|e| self.pulled.contains(&e) && game::alive(e));
             if let Some(e) = s.wheels.entity.filter(|_| riding) {
                 s.wheels.steering = Default::default();
+                s.drove = s.drove || mine == Some(e) && game::in_seat(e, DRIVER) == Some(me);
                 (s.correction, s.change, s.came) = ([0.0; 3], Change::default(), now);
                 (s.heard, s.car.pos, s.car.rot, s.car.vel) = (now, game::position(e), game::rotation(e), [0.0; 3]);
             }
@@ -1900,6 +1928,14 @@ impl Fleet {
                 }
                 bin.let_go(e, d, distance(s.car.vel, [0.0; 3]));
                 return false;
+            }
+            // The player here drove it to where the other game has no more of it: it stays there as this game's own.
+            if let Some(e) = s.wheels.entity.filter(|e| s.drove && !moving && s.driver.is_none() && game::alive(*e) && !game::dead(*e)) {
+                if letting.may(now, AWAY_MS) {
+                    game::let_go(e, None, 0.0);
+                    return false;
+                }
+                return true;
             }
             s.driver.into_iter().for_each(|d| bin.add(d, false));
             s.wheels.entity.into_iter().for_each(|e| {
@@ -2091,12 +2127,12 @@ impl Shown {
 
     /// How far it moved, how fast it goes and how far it turned since it was told.
     fn goes(&self, now: f64) -> ([f32; 3], [f32; 3], f32) {
-        let on = ((now - self.came).clamp(-60.0, 250.0) + crate::lag::of(self.from)).max(0.0) / 1000.0;
+        let on = ((now - self.came).clamp(-60.0, GOES_ON_MS) + crate::lag::of(self.from)).max(0.0) / 1000.0;
         self.change.after(self.car.vel, on as f32)
     }
 
     fn velocity(&self, now: f64) -> [f32; 3] {
-        if now - self.heard >= 250.0 { [0.0; 3] } else { self.goes(now).1 }
+        if now - self.heard >= GOES_ON_MS { [0.0; 3] } else { self.goes(now).1 }
     }
 
     fn faces(&self, now: f64) -> [f32; 3] {
@@ -2601,8 +2637,8 @@ mod tests {
         f.hear(split[0].clone(), 5.0);
         assert!(!f.cars.contains_key(&1));
         let s = &f.cars[&2];
-        assert_eq!(s.due(901.0), [5.0, 0.0, 0.0]);
-        assert_eq!(s.velocity(901.0), [0.0; 3]);
+        assert_eq!(s.due(901.0), [8.0, 0.0, 0.0]);
+        assert_eq!((s.velocity(901.0), s.velocity(390.0)), ([0.0; 3], [20.0, 0.0, 0.0]));
         assert_eq!(s.velocity(100.0), [20.0, 0.0, 0.0]);
         f.stop();
         assert!(!f.active(10.0));

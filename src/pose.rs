@@ -225,7 +225,8 @@ fn bones_of(rig: Rig) -> Arc<Bones> {
     if let Some((_, b)) = all.iter().find(|b| b.0 == rig) {
         return b.clone();
     }
-    if all.len() >= 32 { all.remove(0); }
+    // With people in the street in it as well, there are many: one's own is not to be among those forgotten.
+    if all.len() >= 256 { all.remove(0); }
     let b = Arc::new(Bones::new(rig.shared.into()));
     all.push((rig, b.clone()));
     b
@@ -422,8 +423,10 @@ fn hooked() -> bool {
 }
 
 fn skeleton_of(e: Entity) -> Option<usize> {
-    let (base, object) = (world::base()?, world::place_of(e)?);
+    let base = world::base()?;
+    // Both in one: whoever is taken away in between would be looked up where nobody is any more.
     crate::safely::locked(|| {
+        let object = world::place_of(e)?;
         // SAFETY: the game's own look-up, checked in `hooked`, for something it just gave; it only reads.
         unsafe { crate::safely::call("the look-up of a skeleton", base + SKELETON, [object as u64]) }
     })?.map(|s| s as usize).filter(|s| *s != 0)
@@ -577,7 +580,6 @@ pub struct Poses {
     soft: HashMap<Who, Soft>,
     street: HashMap<Entity, Walker>,
     ran: f64,
-    first: Option<f64>,
     /// Kept a while, so that nothing is ever freed on one of the game's threads that still had it.
     old: VecDeque<(Instant, Arc<Known>)>,
 }
@@ -694,15 +696,13 @@ impl Poses {
             if game::model(a.body) != t.rig.model { continue }
             let Some(s) = skeleton_of(a.body) else { continue };
             // The same model with other bones isn't written to.
-            // SAFETY: just given by the game, on its own script thread.
-            if unsafe { shape(s) }.is_none_or(|s| s.1 != usize::from(t.rig.shared)) { continue }
+            if world::read::<1>(s + 0x1D0).is_none_or(|n| n[0] != u32::from(t.rig.shared)) { continue }
             let bones = bones_of(t.rig);
             let target = (*weight > 0.0).then(|| Target { from: t.from.clone(), to: t.to.clone(), began: t.at, gap: t.gap, weight: *weight, bones: bones.clone(), drawn: soft.drawn.clone() });
             known.insert(s, (bones, target));
         }
         ANY.store(!known.is_empty(), Relaxed);
         self.now(Some((Instant::now(), Arc::new(known))));
-        if self.first.is_none() && SHOWN.load(Relaxed) > 0 { self.first = Some(now) }
         out
     }
 
@@ -728,9 +728,6 @@ impl Poses {
         self.soft.get(&id).is_some_and(|s| s.weight >= 1.0 && now - s.drawn_at < DRAWN_MS)
     }
 
-    /// When the first body was shown this way.
-    pub fn since(&self) -> Option<f64> { self.first }
-
     pub fn clear(&mut self) {
         if ANY.swap(false, Relaxed) {
             self.now(None);
@@ -750,10 +747,10 @@ impl Poses {
 /// Twice in a row the game ended soon after the first body was shown: then they are switched off. Kept in a small file
 /// that is there only for the first minutes.
 /// The same for the icons on the map.
-pub struct Trial(std::path::PathBuf, bool);
+pub struct Trial(std::path::PathBuf, bool, Option<f64>);
 impl Trial {
     const LONG_MS: f64 = 120_000.0;
-    pub fn new(dir: &std::path::Path, what: &str) -> Trial { Trial(dir.join(format!("{what}-tried.txt")), false) }
+    pub fn new(dir: &std::path::Path, what: &str) -> Trial { Trial(dir.join(format!("{what}-tried.txt")), false, None) }
     fn times(&self) -> u32 { std::fs::read_to_string(&self.0).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0) }
     /// At the start: whether they went wrong twice. It is forgotten then, so they can be switched on again.
     pub fn failed(&self) -> bool {
@@ -761,8 +758,10 @@ impl Trial {
         if failed { let _ = std::fs::remove_file(&self.0); }
         failed
     }
-    pub fn watch(&mut self, now: f64, since: Option<f64>) {
-        match since {
+    /// `begins`: it is done for the first time right after this, so the file is there before anything can go wrong.
+    pub fn watch(&mut self, now: f64, begins: bool) {
+        if begins { self.2.get_or_insert(now); }
+        match self.2 {
             Some(t) if !self.1 && now - t < Self::LONG_MS => {
                 let _ = std::fs::write(&self.0, (self.times() + 1).to_string());
                 self.1 = true;
@@ -975,10 +974,14 @@ mod tests {
         let ends = |good: bool| {
             let mut t = Trial::new(&dir, "poses");
             let failed = t.failed();
-            t.watch(1000.0, None);
-            t.watch(2000.0, Some(2000.0));
-            t.watch(3000.0, Some(2000.0));
-            if good { t.watch(200_000.0, Some(2000.0)) }
+            let noted = |t: &Trial| t.0.exists();
+            let before = noted(&t);
+            t.watch(1000.0, false);
+            assert_eq!(noted(&t), before, "nothing was tried yet");
+            t.watch(2000.0, true);
+            assert!(noted(&t), "it is down before the first one is shown");
+            t.watch(3000.0, true);
+            if good { t.watch(200_000.0, false) }
             failed
         };
         assert_eq!([ends(false), ends(true), ends(false), ends(false), ends(true), ends(false)], [false, false, false, false, true, false]);

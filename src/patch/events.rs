@@ -268,7 +268,8 @@ mod tests {
         })).collect();
         let (mut most, mut changes) = (std::time::Duration::ZERO, 0);
         let began = std::time::Instant::now();
-        while began.elapsed().as_millis() < 300 {
+        // The shortest sleep of Windows is 16 ms while nothing asks for a finer clock.
+        while began.elapsed().as_millis() < 300 || changes <= 20 && began.elapsed().as_secs() < 10 {
             let (turn, waited) = step::take(Some(changing(data)), 7, std::time::Duration::from_secs(5), || {
                 gave_up(data).store(0, SeqCst);
                 at_them(data, TURNS).load(SeqCst) > 0

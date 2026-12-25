@@ -67,6 +67,21 @@ pub fn line() -> String {
     format!("{} calls waited for it (most {:.1} ms), {} went ahead", WAITED.load(Relaxed), LONGEST.load(Relaxed) as f32 / 1000.0, AHEAD.load(Relaxed))
 }
 
+/// In which frame it was last waited for in vain, and in how many without one that went well between them.
+static STUCK: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+const FOR_GOOD: u32 = 30;
+/// Whether somebody counted as busy never comes out again: their thread broke off in there. In a crowd some are busy
+/// for longer than one waits, and to forget those would let things be moved under their hands.
+fn stuck(was: &[AtomicU32; 2], frame: u32, clear: bool, in_vain: bool) -> bool {
+    if clear {
+        was[1].store(0, Relaxed);
+    } else if in_vain && was[0].swap(frame, Relaxed) != frame && was[1].fetch_add(1, Relaxed) + 1 >= FOR_GOOD {
+        was[1].store(0, Relaxed);
+        return true;
+    }
+    false
+}
+
 pub struct Turn {
     word: Option<&'static AtomicU32>,
     pub clear: bool,
@@ -104,7 +119,7 @@ fn turn_with(steps: bool) -> Turn {
     // SAFETY: a plain question.
     let me = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     let (turn, waited) = take(word, me, left, at_it, || steps && crate::world::physics_at_work());
-    if !turn.clear && waited.is_some_and(|w| w >= BUDGET / 2) && super::events::at_work(true) {
+    if stuck(&STUCK, frame, turn.clear, waited.is_some_and(|w| w >= BUDGET / 2) && super::events::at_work(true)) {
         super::events::forget();
     }
     if let Some(waited) = waited {
@@ -160,6 +175,18 @@ mod tests {
         // SAFETY: a page `made` handed over, kept.
         unsafe { &*((data + CHANGING) as *const AtomicU32) }
     }
+    #[test]
+    fn only_who_never_comes_out_again_is_forgotten() {
+        let was = [const { AtomicU32::new(0) }; 2];
+        // A crowd: waited for in vain in most frames, but now and then nobody is in there.
+        assert!(!(1..500).any(|f| stuck(&was, f, f % 20 == 0, true)));
+        // Several calls in one frame are one, and one that goes ahead without waiting says nothing.
+        assert!(!(0..100).any(|_| stuck(&was, 500, false, true)) && !(600..700).any(|f| stuck(&was, f, false, false)));
+        assert!(!stuck(&was, 699, true, true));
+        let all: Vec<u32> = (700..740).filter(|f| stuck(&was, *f, false, true)).collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+    }
+
     fn physics() -> Vec<u64> {
         std::hint::black_box(vec![0u64; 0x2_0C40 / 8])
     }

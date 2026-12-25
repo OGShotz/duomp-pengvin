@@ -214,11 +214,16 @@ impl Swings {
         works().then(|| self.shove.look(now, me, body, &mut self.mine.count)).flatten()
     }
 
-    pub fn fall(&mut self, now: f64, me: Entity) {
+    /// Whether the friend knocked the player over and it hasn't been shown yet.
+    pub fn to_fall(&mut self, now: f64) -> bool {
         if self.fallen.take_if(|t| now - *t > FRESH_MS).is_some() {
             crate::arms::told("own fall left out", "the player was busy");
         }
-        if self.fallen.is_some() && self.fell.is_none_or(|t| now - t >= FALLS_MS) && free(me) {
+        self.fallen.is_some()
+    }
+
+    pub fn fall(&mut self, now: f64, me: Entity) {
+        if self.to_fall(now) && self.fell.is_none_or(|t| now - t >= FALLS_MS) && free(me) {
             (self.fallen, self.fell) = (None, Some(now));
             crate::moves::fall_over(me, false);
             crate::arms::told("own fall by the friend", "as they saw it");

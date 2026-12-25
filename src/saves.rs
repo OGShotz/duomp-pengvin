@@ -186,6 +186,13 @@ fn flushed(path: &Path, data: &[u8]) -> io::Result<()> {
     f.sync_all()
 }
 
+/// The whole of it or what was there before, also when the power goes in the middle.
+pub fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    flushed(Path::new(&new), data).and_then(|()| rename(Path::new(&new), path))
+}
+
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -297,9 +304,11 @@ pub fn plan_friends(folder: &Path, packed: &[u8]) -> Result<()> {
 }
 
 pub fn plan_host(folder: &Path, packed: &[u8], host: &str) -> Result<()> {
-    plan_friends(folder, packed)?;
+    Save::unpack(packed)?;
+    // Whose it is comes first: without the save itself it means nothing, and a save without it would be asked for again.
     let text = format!("{}\n{host}\n", blake3::hash(packed).to_hex());
-    fs::write(folder.join(HOST_PLANNED), text).context("can't write the save down")
+    write_whole(&folder.join(HOST_PLANNED), text.as_bytes()).context("can't write the save down")?;
+    put_job(folder, packed)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -336,6 +345,17 @@ pub fn planned(folder: &Path) -> bool {
     folder.join(JOB).exists()
 }
 
+/// Whether the next start is to put the player's own saves back.
+pub fn going_back(folder: &Path) -> bool {
+    fs::read(folder.join(JOB)).is_ok_and(|job| job == GO_BACK)
+}
+
+/// Of which day the saves are that would be put back.
+pub fn own_from(title: &Path) -> Option<String> {
+    let newest = names(title).ok()?.iter().filter_map(|n| taken(n).map(str::to_owned)).max()?;
+    newest.get(..10).map(str::to_owned)
+}
+
 pub fn forget_plan(folder: &Path) {
     let _ = fs::remove_file(folder.join(JOB));
     let _ = fs::remove_file(folder.join(HOST_PLANNED));
@@ -366,7 +386,8 @@ pub fn at_start(folder: &Path, title: Result<PathBuf>, started: &dyn Fn() -> boo
             let _ = fs::write(folder.join(REJOIN), host);
         }
         _ if changed => {
-            let _ = fs::remove_file(folder.join(HOST_IN));
+            // One the host sent by hand is theirs as well: joining again, it isn't to be asked for once more.
+            let _ = if back { fs::remove_file(folder.join(HOST_IN)) } else { write_whole(&folder.join(HOST_IN), format!("{}\n\n", blake3::hash(&job).to_hex()).as_bytes()) };
             let _ = fs::remove_file(folder.join(REJOIN));
         }
         _ => {}
@@ -516,7 +537,11 @@ fn put_back(title: &Path, started: &dyn Fn() -> bool) -> Result<Option<String>> 
         return Err(e).context("can't put your own saves in place");
     }
     let _ = clear(&staging);
-    Ok(Some("Your own saves are back. The story with your friend is kept as a backup".into()))
+    let day = taken(&own.file_name().unwrap_or_default().to_string_lossy()).and_then(|t| t.get(..10)).unwrap_or("before").to_owned();
+    Ok(Some(match aside.file_name().filter(|_| there) {
+        Some(kept) => format!("Your own saves from {day} are back. All that was saved since then, also on your own, is in the folder {}", kept.to_string_lossy()),
+        None => format!("Your own saves from {day} are back"),
+    }))
 }
 
 #[cfg(test)]
@@ -741,6 +766,40 @@ pub mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn a_save_sent_by_hand_is_known_when_the_host_offers_it_again() {
+        let (t, f) = (Temp::new(), Temp::new());
+        put(&t.0, 1, &save("SARC0001", "mine"));
+        let theirs = save("SARC0015", "their chapter 5").pack().unwrap();
+        plan_friends(&f.0, &theirs).unwrap();
+        at_start(&f.0, Ok(t.0.clone()), NO);
+        let k = known(&f.0);
+        assert_eq!((k.installed, k.planned), (Some(*blake3::hash(&theirs).as_bytes()), None));
+        assert_eq!(crate::joinsave::choose(true, &k, blake3::hash(&theirs).as_bytes()), crate::joinsave::Choice::Have);
+        assert_eq!(rejoin(&f.0), None, "nobody asked to join by itself");
+        next_second();
+        plan_own(&f.0).unwrap();
+        assert!(going_back(&f.0) && own_from(&t.0).is_some_and(|d| d.len() == 10 && d.starts_with("20")));
+        at_start(&f.0, Ok(t.0.clone()), NO);
+        let said = result(&f.0).unwrap();
+        assert!(said.contains(&own_from(&t.0).unwrap()) && said.contains(FRIENDS), "{said}");
+        assert!(!going_back(&f.0) && known(&f.0).installed.is_none());
+    }
+
+    #[test]
+    fn a_file_is_written_whole_or_not_at_all() {
+        let t = Temp::new();
+        let at = t.0.join("online.ini");
+        write_whole(&at, b"first").unwrap();
+        write_whole(&at, b"second").unwrap();
+        assert_eq!((fs::read(&at).unwrap(), fs::read_dir(&t.0).unwrap().count()), (b"second".to_vec(), 1));
+        // Half of a new one, left from when the power went, is neither read nor in the way.
+        fs::write(t.0.join("online.ini.new"), "hal").unwrap();
+        assert_eq!(fs::read(&at).unwrap(), b"second");
+        write_whole(&at, b"third").unwrap();
+        assert_eq!((fs::read(&at).unwrap(), fs::read_dir(&t.0).unwrap().count()), (b"third".to_vec(), 1));
+    }
+
     #[test]
     fn no_backup_no_change() {
         use std::os::windows::fs::OpenOptionsExt;

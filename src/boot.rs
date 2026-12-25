@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HMODULE, INVALID_HANDLE_VALUE,
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
     Thread32Next};
 use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryExW};
+    GET_MODULE_HANDLE_EX_FLAG_PIN, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW, GetProcAddress, LoadLibraryExW};
 use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBaseNameW, GetModuleInformation, MODULEINFO};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetThreadDescription, OpenThread,
     THREAD_QUERY_LIMITED_INFORMATION};
@@ -20,6 +20,13 @@ struct TitleInfo {
     image_base: *mut c_void,
     image_size: u64,
     exe_path: *const u16,
+}
+
+/// Keeps this file loaded until the game ends.
+pub fn stay() {
+    let mut module = std::ptr::null_mut();
+    // SAFETY: an address in this module; it only counts it as in use for good.
+    unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, stay as *const u16, &mut module) };
 }
 
 pub fn this_file() -> Option<PathBuf> {
