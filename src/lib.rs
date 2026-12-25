@@ -96,6 +96,10 @@ mod wine;
 #[cfg(windows)]
 mod world;
 #[cfg(windows)]
+mod guns;
+#[cfg(windows)]
+mod drivers;
+#[cfg(windows)]
 mod orders;
 #[cfg(windows)]
 mod room;

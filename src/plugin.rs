@@ -218,7 +218,8 @@ const MOST_GUARDS: usize = 64;
 
 fn old_news(p: &[u8]) -> bool {
     match p.first() {
-        Some(&people::TAG) => !matches!(p.get(1), Some(&(people::HITS | crate::carry::KIND | crate::things::KIND))),
+        // What somebody holds and how often they shot is old news as well: the next one says it again.
+        Some(&people::TAG) => !matches!(p.get(1), Some(&(people::HITS | crate::carry::KIND | crate::things::KIND | crate::drivers::KIND))),
         Some(&police::TAG) => p.get(1) != Some(&police::HITS),
         Some(&crate::moves::TAG) => true,
         _ => Message::decode(p).is_some(),
@@ -354,6 +355,8 @@ struct App {
     tow: cars::Tow,
     aboard: cars::Aboard,
     cops_at: f64,
+    fighters_at: f64,
+    real_drivers: crate::drivers::Real,
     check: Option<(Wheels, u64)>,
     ambience: Ambience,
     arms: crate::arms::Arms,
@@ -480,7 +483,7 @@ impl App {
             exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, leap: Leap::default(), slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
             cops: (people::Sender::default().police(), cars::Sender::default().police()),
-            cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, check: None,
+            cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, fighters_at: 0.0, real_drivers: Default::default(), check: None,
             ambience: Ambience::default(), arms: Default::default(), signals: Signals::default(), doors: Default::default(), chosen: Chosen::default(), driving: false, reader, emotes: Emotes::default(), feed: Feed::default(), paint: Paint::default(), cant_told: Default::default(), outfits: Default::default(), share_outfits, gaps: Default::default(), gaps_at: 0.0, vitals: Vitals::default(), damage: Damage::default(), weather: Weather::default(), map: Map::default(), race: Default::default(), was_me: None, called: false, called_by: None, maybe_another: None, joined: None,
             load: Default::default(),
             things: Default::default(),
@@ -1231,14 +1234,46 @@ impl App {
         }
     }
 
+    /// Who of this game's own story fights a player here, while somebody else's street is shown: only this game has
+    /// them, so the friend saw this player fight nobody. They go the way of this player's police.
+    fn own_fighters(&mut self, now: f64, me: Entity, connected: bool) {
+        const AROUND: f32 = 80.0;
+        const STAY_MS: f64 = 60_000.0;
+        if self.hosting || !connected || !self.set.share_people || self.stage < PEOPLE {
+            return self.cops.0.also.clear();
+        }
+        if now - self.fighters_at < 500.0 {
+            return;
+        }
+        self.fighters_at = now;
+        let here = game::position(me);
+        self.cops.0.also.retain(|e, since| now - *since < STAY_MS && game::alive(*e));
+        let not: Vec<Entity> = self.figures().into_iter().chain(self.walkers.made()).chain(self.cop_walkers.made()).chain(self.bin.people()).collect();
+        for e in cars::places::people_near(here, AROUND) {
+            if e != me && !not.contains(&e) && !game::dead(e) && game::fights(e, me) && game::in_story(e) && !game::is_player(e) && self.cops.0.also.len() < 40 {
+                if self.cops.0.also.insert(e, now).is_none() {
+                    crate::arms::told("a fight of this game's own story", "the friend is told of them");
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn police_copies(&mut self, now: f64, me: Entity, pos: [f32; 3], mine: Option<(Entity, i32)>, connected: bool, most: u32, ahead: [f32; 3]) {
         let on = !self.set.no_police && self.set.share_people;
         let sharing = on && connected && self.stars.0 > 0;
+        self.own_fighters(now, me, connected);
+        let fights = !self.cops.0.also.is_empty();
+        self.cops.0.only_also = !sharing;
         self.crowd.skip_police = self.hosting && sharing;
         self.sender.skip_police = sharing;
         let near = self.sides.for_police();
-        if sharing && now - self.cops_at >= 150.0 && !near.is_empty() && self.link.is_some() {
+        if (sharing || fights) && !near.is_empty() && self.link.is_some() && (self.set.extras || self.set.people_acts) {
+            for (id, t) in self.cops.0.armed(now, me, &near) {
+                self.tell(id, t.encode());
+            }
+        }
+        if (sharing || fights) && now - self.cops_at >= 150.0 && !near.is_empty() && self.link.is_some() {
             self.cops_at = now;
             let not: Vec<Entity> = self.figures().into_iter().chain(self.walkers.made()).chain(self.cop_walkers.made()).chain(self.bin.people()).collect();
             for (id, crowd) in self.cops.0.look(now, me, &near, &not, self.set.extras || self.set.people_acts) {
@@ -1247,6 +1282,8 @@ impl App {
             if let Some(k) = self.cops.0.looks(now, looks::POLICE) {
                 self.tell_all(k.encode());
             }
+        }
+        if sharing && self.cops_at == now && !near.is_empty() && self.link.is_some() {
             let copies = self.fleet.here().into_iter().chain(self.cop_fleet.here()).map(|c| c.1);
             let theirs = self.cars_in_use();
             let not: Vec<Entity> = mine.map(|m| m.0).into_iter().chain(copies).chain(self.bin.vehicles()).chain(theirs).collect();
@@ -1826,6 +1863,7 @@ impl App {
                 (self.log)(&format!("lobby: player {} came (serial {}), {count} in the game", s.id, s.serial));
                 self.crowd.new_player(s.id);
                 self.cops.0.new_player(s.id);
+                self.real_drivers.new_player(s.id);
             }
             for s in self.seats.iter().filter(|s| s.id != status.me && !seats.iter().any(|n| n.id == s.id && n.serial == s.serial)) {
                 let name = if Some(s.id) == partner { self.joined.clone() } else { self.mate_name(s.id).or_else(|| self.others.name_of(s.id)) };
@@ -1978,6 +2016,22 @@ impl App {
                 }
             } else if p.get(1) == Some(&swing::KIND) {
                 self.swings.hear(p, now);
+            } else if p.get(1) == Some(&crate::drivers::KIND) {
+                match crate::drivers::Told::decode(p).filter(|_| self.set.extras && self.stage >= TRAFFIC) {
+                    Some(crate::drivers::Told::Harm(h)) => self.real_drivers.hit(from, &h, now),
+                    Some(crate::drivers::Told::Dead(all)) => {
+                        self.fleet.hear_dead(from, &all, now);
+                        self.cop_fleet.hear_dead(from, &all, now);
+                    }
+                    None => {}
+                }
+            } else if p.get(1) == Some(&crate::guns::KIND) {
+                let shown = self.stage >= PEOPLE && (self.set.extras || self.set.people_acts);
+                match crate::guns::Told::decode(p).filter(|_| shown) {
+                    Some(t) if t.police => self.cop_walkers.hear_guns(from, &t, now),
+                    Some(t) if !self.hosting && self.set.share_people && self.sides.takes_people(from) => self.walkers.hear_guns(from, &t, now),
+                    _ => {}
+                }
             } else if self.hosting {
                 if self.set.extras {
                     Hits::decode(p).into_iter().for_each(|h| self.crowd.hit(from, &h, now));
@@ -2284,7 +2338,7 @@ impl App {
     fn street_due(&self, now: f64, status: &Status) -> bool {
         status.connected && ((self.hosting || !self.together || !self.used.is_empty()) && self.set.share_traffic && now - self.traffic_at >= TRAFFIC_MS
             || self.hosting && self.set.share_people && now - self.crowd_at >= CROWD_MS
-            || self.stars.0 > 0 && self.set.share_people && !self.set.no_police && now - self.cops_at >= 150.0)
+            || (self.stars.0 > 0 && self.set.share_people && !self.set.no_police || !self.cops.0.also.is_empty()) && now - self.cops_at >= 150.0)
     }
 
     fn play(&mut self, me: Entity, status: &Status) {
@@ -2499,10 +2553,24 @@ impl App {
             }
         }
         self.tell_doings(now, me, friend.as_ref(), status);
+        if self.hosting && self.set.share_people && status.connected && self.crowd.sent > 0 && (self.set.extras || self.set.people_acts) {
+            let near = self.sides.for_people();
+            for (id, t) in self.crowd.armed(now, me, &near) {
+                self.tell(id, t.encode());
+            }
+        }
         if status.connected {
             self.crowd.settle(now, me);
             self.cops.0.friends = self.figures_by_id();
             self.cops.0.settle(now, me);
+            if self.set.extras {
+                let (mut real, not) = (std::mem::take(&mut self.real_drivers), self.figures());
+                real.settle(now, me, |id| self.my_numbered(id), &not, |id| self.crowd.friends.iter().chain(&self.cops.0.friends).find(|f| f.0 == id).map(|f| f.1));
+                if let Some(t) = real.dead(now, self.sender.shown().chain(self.cops.1.shown()), &not) {
+                    self.tell_all(t.encode());
+                }
+                self.real_drivers = real;
+            }
             if let Some(k) = self.crowd.looks_in_turn(now, looks::STREET) {
                 self.tell_all(k.encode());
             }
@@ -2556,6 +2624,9 @@ impl App {
         }
         for (id, h) in self.cop_walkers.hits(now) {
             self.tell(id, Police::Hits(h).encode());
+        }
+        for (id, h) in self.fleet.harm.due(now).into_iter().chain(self.cop_fleet.harm.due(now)) {
+            self.tell(id, crate::drivers::Told::Harm(h).encode());
         }
         spent::on(Part::Cars);
         self.check_cars(now, me, pos);

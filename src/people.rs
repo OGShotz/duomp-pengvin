@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::cars::sides::{Hearers, PLAYERS, next_number};
 use crate::cars::{Bin, Listener};
 use crate::game::{self, Created, Creating, Entity};
+use crate::guns::{self, At};
 use crate::link::{HOST_ID, Id};
 use crate::looks;
 use crate::motion::{Beat, Change, LOST, Move, decide, distance, wrap};
@@ -38,6 +39,13 @@ const MOST_SLOW: usize = 3;
 /// So many people are told of with their whole body, for each friend, when they are this near.
 const BODIES: usize = 6;
 const BODIES_NEAR: f32 = 25.0;
+/// Those who fight come before others, as if they were so much nearer, and so many of them are told of on top.
+const FIGHTER: f32 = 0.4;
+const MORE_BODIES: usize = 3;
+const GUNS_LOOK_MS: f64 = 300.0;
+const GUNS_AT_ONCE: usize = 8;
+/// Without a word for this long, a copy puts its weapon away.
+const GUNS_MS: f64 = 1200.0;
 const REPEATS: u8 = 4;
 const ASK_AROUND: f32 = 100.0;
 /// Those a friend stands beside are looked at this much more often.
@@ -236,6 +244,11 @@ pub struct Sender {
     pub left_out: [usize; 3],
     pub bodies: usize,
     close: HashSet<Entity>,
+    /// Others than the police who are told of too, by one who only tells of the police: those of this player's own
+    /// story who fight a player.
+    pub also: HashMap<Entity, f64>,
+    pub only_also: bool,
+    guns_pace: guns::Pace,
 }
 
 #[derive(Default)]
@@ -255,9 +268,12 @@ struct Known {
     fell: Option<[f32; 3]>,
     killed: (f64, u8),
     look: looks::Telling,
+    gun: guns::Real,
 }
 
 const HURT_AROUND: f32 = 60.0;
+/// The story's own people don't lie there at once as others do, so nobody has to come near for them to die.
+const STORY_AROUND: f32 = 100.0;
 
 impl Sender {
     pub fn police(mut self) -> Self {
@@ -299,7 +315,7 @@ impl Sender {
             let rides = k.human && game::in_vehicle(e);
             self.left_out[0] += usize::from(rides);
             self.left_out[1] += usize::from(!k.human);
-            if k.human && k.model != 0 && !rides && (if self.police_only { game::police(e) } else { !self.skip_police || !game::police(e) }) {
+            if k.human && k.model != 0 && !rides && (if self.police_only { self.also.contains_key(&e) || !self.only_also && game::police(e) } else { !self.skip_police || !game::police(e) }) {
                 lists.iter_mut().zip(ranks).for_each(|(l, r)| l.extend(r.map(|r| (r, e))));
             }
         }
@@ -395,10 +411,11 @@ impl Sender {
             let bit = Hearers::mask(f.id);
             let near = self.ids.iter().filter(|(_, k)| k.sent & bit != 0 && !k.dead && !k.limp && k.fell.is_none() && !k.act.lying())
                 // One of them already stays so for a little longer, or two would take turns.
-                .map(|(e, k)| (distance(k.pos, f.at) * if self.close.contains(e) { 0.8 } else { 1.0 }, k.id, *e));
+                .map(|(e, k)| (distance(k.pos, f.at) * if self.close.contains(e) { 0.8 } else { 1.0 } * if k.fights() { FIGHTER } else { 1.0 }, k.id, *e));
             let mut near: Vec<(f32, u16, Entity)> = near.filter(|n| n.0 < BODIES_NEAR).collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, id, e) in near.into_iter().take(BODIES).filter(|n| game::alive(n.2)) {
+            let most = BODIES + near.iter().filter(|n| self.ids[&n.2].fights()).count().min(MORE_BODIES);
+            for (_, id, e) in near.into_iter().take(most).filter(|n| game::alive(n.2)) {
                 match out.iter_mut().find(|o| o.1 == e) {
                     Some(o) => o.2 |= bit,
                     None => out.push((id, e, bit)),
@@ -407,6 +424,51 @@ impl Sender {
         }
         self.close = out.iter().map(|o| o.1).collect();
         out
+    }
+
+    /// What those near a friend hold, whom they aim at and when they shoot. Every frame, as a shot is only seen in one.
+    pub fn armed(&mut self, now: f64, me: Entity, friends: &[Listener]) -> Vec<(Id, guns::Told)> {
+        let near = |k: &Known, f: &Listener| k.sent & Hearers::mask(f.id) != 0 && !k.dead && k.fell.is_none() && distance(k.pos, f.at) < guns::NEAR;
+        let any_near = |k: &Known| friends.iter().any(|f| near(k, f));
+        let mut due: Vec<(f64, Entity)> = self.ids.iter().filter(|(_, k)| now - k.gun.looked_at >= GUNS_LOOK_MS && any_near(k)).map(|(e, k)| (k.gun.looked_at, *e)).collect();
+        due.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, e) in due.into_iter().take(GUNS_AT_ONCE) {
+            let g = &mut self.ids.get_mut(&e).expect("just seen").gun;
+            g.looked_at = now;
+            let there = game::alive(e) && !game::dead(e) && !game::limp(e);
+            let weapon = if there { crate::moves::held(e) } else { 0 };
+            if weapon != std::mem::replace(&mut g.weapon, weapon) {
+                g.gun = weapon != 0 && crate::moves::fires(weapon);
+            }
+            let players = [(self.me, me)].into_iter().chain(self.friends.iter().copied());
+            g.fights = if weapon == 0 { None } else { players.into_iter().find(|p| game::fights(e, p.1)).map(|p| p.0) };
+        }
+        let (mut any, mut shot) = (false, false);
+        for (e, k) in self.ids.iter_mut().filter(|(_, k)| k.gun.weapon != 0) {
+            if any_near(k) {
+                any = true;
+                shot |= k.gun.gun && game::alive(*e) && k.gun.shot(now, game::shooting(*e));
+            } else {
+                k.gun = k.gun.gone();
+            }
+        }
+        if !self.guns_pace.due(now, any, shot) {
+            return Vec::new();
+        }
+        friends.iter().map(|f| {
+            let mut all: Vec<(f32, &Known)> = self.ids.values().filter(|k| k.gun.weapon != 0 && near(k, f)).map(|k| (distance(k.pos, f.at) * if k.fights() { FIGHTER } else { 1.0 }, k)).collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let all = all.into_iter().take(guns::MOST).map(|(_, k)| {
+                let at = match k.gun.fights.filter(|_| k.gun.aims(now, k.vel[0].hypot(k.vel[1]))) {
+                    None => At::Nobody,
+                    Some(id) if id == f.id => At::You,
+                    Some(id) if id == self.me => At::Me,
+                    Some(id) => At::Another(id),
+                };
+                guns::Armed { id: k.id, weapon: k.gun.weapon, at, shots: k.gun.shots }
+            }).collect();
+            (f.id, guns::Told { time: now as u32, police: self.police_only, all })
+        }).collect()
     }
 
     pub fn id_of(&self, e: Entity) -> Option<u16> {
@@ -466,31 +528,39 @@ impl Sender {
                 k.fell = None;
                 continue;
             }
-            if distance(game::position(*e), here) > HURT_AROUND {
+            let far = distance(game::position(*e), here);
+            if far > HURT_AROUND && (k.fell.is_some() || far > STORY_AROUND) {
                 if h.dead {
                     k.killed.0 = now;
                 }
                 continue;
             }
-            if game::in_story(*e) || !game::hurtable(*e) || !game::still(*e) {
+            let story = game::in_story(*e);
+            if far > HURT_AROUND && !story || story && !game::no_friend(*e, me) || !game::hurtable(*e) || !game::still(*e) {
                 continue;
             }
             let more = k.owes(by, h.lost);
             self.hurt += 1;
             let before = game::health(*e);
-            if h.dead {
+            let friend = self.friends.iter().find(|f| f.0 == by).map(|f| f.1);
+            let gap = friend.filter(|f| game::alive(*f)).map(|f| distance(game::position(f), game::position(*e)));
+            let harm = |by: u16, reach: f32| match friend.filter(|_| gap.is_some_and(|g| g < reach)) {
+                Some(f) if !game::in_vehicle(f) => game::hurt_by(*e, by, f),
+                _ => game::hurt(*e, by),
+            };
+            if h.dead && story {
+                // The story counts who fell and by whom, so it is harm that ends them, as a shot would.
+                harm(before.max(1000), STORY_AROUND);
+                k.killed = (now, k.killed.1 + 1);
+                crate::arms::told("the story's own, killed by the friend", &format!("id {}, {far:.0} m off, hp {before} -> {}", h.id, game::health(*e)));
+            } else if h.dead {
                 game::kill(*e);
                 k.killed = (now, k.killed.1 + 1);
                 if k.fell.is_some() {
                     return;
                 }
             } else {
-                let friend = self.friends.iter().find(|f| f.0 == by).map(|f| f.1);
-                let gap = friend.filter(|f| game::alive(*f)).map(|f| distance(game::position(f), game::position(*e)));
-                match friend.filter(|_| gap.is_some_and(|g| g < 40.0)) {
-                    Some(f) if !game::in_vehicle(f) => game::hurt_by(*e, more, f),
-                    _ => game::hurt(*e, more),
-                }
+                harm(more, 40.0);
                 self.last_hit = format!("id {} hp {before} -> {} (-{more}), friend {gap:.1?} m away", h.id, game::health(*e));
             }
             self.owed.swap_remove(i);
@@ -500,6 +570,10 @@ impl Sender {
 }
 
 impl Known {
+    fn fights(&self) -> bool {
+        self.gun.fights.is_some() || self.act.fight()
+    }
+
     fn step(&mut self, pos: [f32; 3], now: f64) {
         let dt = ((now - self.at) / 1000.0) as f32;
         if dt > 0.01 {
@@ -613,14 +687,14 @@ fn rival(act: Act, other: Option<Entity>, busy: bool, player: Entity) -> Option<
 }
 
 #[derive(Default)]
-struct Health {
+pub struct Health {
     last: Option<u16>,
-    lost: u16,
-    dead: bool,
+    pub lost: u16,
+    pub dead: bool,
 }
 
 impl Health {
-    fn see(&mut self, hp: u16, most: u16, dead: bool) -> bool {
+    pub fn see(&mut self, hp: u16, most: u16, dead: bool) -> bool {
         let before = match self.last {
             Some(0) => most,
             Some(v) => v,
@@ -634,20 +708,30 @@ impl Health {
         less > 0 || died
     }
 
-    fn start_over(&mut self) {
+    /// The same of one who lies there: only what this player does counts then, not what the fall did.
+    fn lies(&mut self, hp: u16, by_player: bool, died: bool) -> bool {
+        let less = self.last.filter(|_| by_player && hp > 0).map_or(0, |v| v.saturating_sub(hp));
+        self.last = Some(hp).filter(|h| *h > 0);
+        self.lost = self.lost.saturating_add(less);
+        let news = died && !self.dead;
+        self.dead |= died;
+        less > 0 || news
+    }
+
+    pub fn start_over(&mut self) {
         (self.last, self.dead) = (None, false);
     }
 }
 
 #[derive(Default)]
-struct Reports(HashMap<u16, (Id, Hit, u8, f64)>);
+pub struct Reports(HashMap<u16, (Id, Hit, u8, f64)>);
 
 impl Reports {
-    fn add(&mut self, to: Id, h: Hit) {
+    pub fn add(&mut self, to: Id, h: Hit) {
         self.0.insert(h.id, (to, h, REPEATS, 0.0));
     }
 
-    fn due(&mut self, now: f64) -> Vec<(Id, Hits)> {
+    pub fn due(&mut self, now: f64) -> Vec<(Id, Hits)> {
         let mut out: Vec<(Id, Hits)> = Vec::new();
         self.0.retain(|_, (to, h, left, next)| {
             let i = out.iter().position(|o| o.0 == *to).unwrap_or(out.len());
@@ -671,6 +755,7 @@ enum Doing {
     Standing,
     Lying,
     Posing,
+    Aiming,
 }
 
 #[derive(Default)]
@@ -714,6 +799,8 @@ struct Shown {
     wrong_since: Option<f64>,
     health: Health,
     unseen: bool,
+    guns: Option<(guns::Armed, f64)>,
+    gunner: crate::moves::Gunner,
 }
 
 struct Making {
@@ -788,6 +875,7 @@ pub struct Walkers {
     pub quiet: bool,
     pub silent: u8,
     ran: f64,
+    guns_at: [u32; PLAYERS],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -837,6 +925,19 @@ impl Walkers {
                     s.health.lost = self.dealt.get(&id).filter(|d| now - d.1 < DEALT_MS).map_or(0, |d| d.0);
                     self.people.insert(id, s);
                 }
+            }
+        }
+    }
+
+    pub fn hear_guns(&mut self, from: Id, t: &guns::Told, now: f64) {
+        let Some(last) = self.guns_at.get_mut(usize::from(from)) else { return };
+        if t.time < *last && *last - t.time < 5000 {
+            return;
+        }
+        *last = t.time;
+        for a in &t.all {
+            if let Some(s) = self.people.get_mut(&a.id).filter(|s| s.from == from) {
+                s.guns = Some((*a, now));
             }
         }
     }
@@ -1069,6 +1170,7 @@ impl Walkers {
         let ready = |s: &Shown| !looks::on() || looks.ready(s.who.id, s.who.model, s.since, now);
         let can_lie = |s: &Shown| !s.who.act.lying() || distance(s.who.pos, is) < LAID_AROUND;
         let wanting = self.people.values_mut().filter(|s| s.entity.is_none() && now >= s.retry_at && can_lie(s) && ready(s) && !making.iter().any(|m| m.id == s.who.id));
+        let far = |s: &Shown| far(s) * if s.guns.is_some_and(|g| g.0.at != At::Nobody) || s.who.act.fight() { FIGHTER } else { 1.0 };
         let Some(s) = wanting.min_by(|a, b| far(a).total_cmp(&far(b))) else { return };
         if !game::person_model(s.who.model) {
             s.retry_at = now + 60_000.0;
@@ -1214,6 +1316,8 @@ impl Shown {
             lost: false,
             health: Health::default(),
             unseen: false,
+            guns: None,
+            gunner: Default::default(),
         }
     }
 
@@ -1228,6 +1332,28 @@ impl Shown {
         (self.doing, self.lying, self.wrong_since, self.posed) = (Doing::Nothing, (false, false), None, Posed::default());
         self.lie = Lie::default();
         self.health.start_over();
+        self.gunner = Default::default();
+    }
+
+    /// The weapon goes into the hand or away. Whom it is aimed at, if anybody.
+    fn arm(&mut self, now: f64, e: Entity, player: Entity, figures: Figures) -> Option<(guns::Armed, Option<[f32; 3]>)> {
+        let (a, heard) = self.guns?;
+        if now - heard > GUNS_MS {
+            self.gunner.hold(now, e, 0);
+            self.gunner.lower();
+            if now - heard > 4.0 * GUNS_MS {
+                self.guns = None;
+            }
+            return None;
+        }
+        self.gunner.hold(now, e, a.weapon);
+        let who = match a.at {
+            At::Nobody => None,
+            At::You => Some(player),
+            At::Me => figures(self.from),
+            At::Another(id) => figures(id),
+        };
+        Some((a, who.filter(|w| game::alive(*w)).map(game::position)))
     }
 
     fn drive(&mut self, now: f64, player: Entity, me: [f32; 3], figures: Figures, fells: &mut crate::cars::Every, bin: &mut Bin) -> bool {
@@ -1244,7 +1370,7 @@ impl Shown {
             (self.entity, self.retry_at) = (None, now + 2000.0);
             return false;
         }
-        let news = self.look(now, e);
+        let news = self.look(now, e, player);
         let here = game::position(e);
         if self.who.act.lying() {
             let since = *self.lie.since.get_or_insert_with(|| {
@@ -1281,15 +1407,19 @@ impl Shown {
             return news;
         }
         self.wrong_since = None;
+        let armed = self.arm(now, e, player, figures);
         if self.pose(now, e, player, here, me, figures) {
             self.doing = Doing::Posing;
             return news;
         }
-        self.walk(now, e, here, me);
+        if let Some((a, at)) = armed {
+            self.gunner.shoot(now, e, here, a.weapon, a.shots, at);
+        }
+        self.walk(now, e, here, me, armed.and_then(|(a, at)| at.map(|at| (a.weapon, at))));
         news
     }
 
-    fn look(&mut self, now: f64, e: Entity) -> bool {
+    fn look(&mut self, now: f64, e: Entity, player: Entity) -> bool {
         if now - self.looked_at < 200.0 {
             return false;
         }
@@ -1297,11 +1427,11 @@ impl Shown {
         let dead = game::dead(e);
         self.lying = (dead || game::limp(e) || game::knocked_out(e), dead);
         if self.who.act.lying() || self.doing == Doing::Lying {
-            let told = self.health.dead;
-            let killed = dead && self.who.act != Act::Dead && !self.lie.dead;
-            self.health.start_over();
-            self.health.dead = told || killed;
-            return killed && !told;
+            if self.who.act == Act::Dead || self.lie.dead {
+                self.health.last = None;
+                return false;
+            }
+            return self.health.lies(game::health(e), game::harmed(e, player), dead);
         }
         self.health.see(game::health(e), game::max_health(e), dead)
     }
@@ -1430,14 +1560,24 @@ impl Shown {
         !matches!((p.act, p.tries), (Act::Scene(_), 3..))
     }
 
-    fn walk(&mut self, now: f64, e: Entity, here: [f32; 3], me: [f32; 3]) {
+    fn walk(&mut self, now: f64, e: Entity, here: [f32; 3], me: [f32; 3], aims: Option<(u32, [f32; 3])>) {
         let w = &self.who;
         let age = ((now - self.came).clamp(-60.0, 400.0) + crate::lag::of(self.from)).max(0.0) / 1000.0;
         let (moved, vel, turned) = self.change.after([w.vel[0], w.vel[1], 0.0], age as f32);
         let pos = [w.pos[0] + moved[0], w.pos[1] + moved[1], w.pos[2]];
         let speed = vel[0].hypot(vel[1]);
         let goal = State { pos, vel, heading: if turned == 0.0 { w.heading } else { wrap(w.heading + turned) }, ..State::default() };
-        match decide(here, &goal) {
+        let way = decide(here, &goal);
+        if way != Move::Jump
+            && let Some((weapon, at)) = aims
+            && self.gunner.aim(now, e, here, pos, vel, weapon, at)
+        {
+            self.doing = Doing::Aiming;
+            self.lost |= !self.nudge(now, e, here, pos, vel, me);
+            return;
+        }
+        self.gunner.lower();
+        match way {
             Move::Jump => {
                 self.lost = true;
                 return;
@@ -2068,6 +2208,127 @@ mod tests {
         assert_eq!(said, usize::from(REPEATS));
         s.goes_on(10_000.0, 1, Act::Dead, THERE, |_| false);
         assert!(s.w.people[&1].entity == Some(all[0]) && s.w.hits(s.now).is_empty());
+        assert_eq!(odd(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_this_player_does_to_one_who_lies_there_counts_and_the_fall_does_not() {
+        let _game = pretend::start();
+        let (mut s, all) = Street::with(1..=1);
+        s.goes_on(1000.0, 1, Act::Down, THERE, |_| false);
+        let harm = |by: u16, player: bool| pretend::with(|w| {
+            let t = w.all.get_mut(&all[0]).unwrap();
+            (t.hp, t.harmed) = (t.hp - by, player);
+        });
+        harm(30, false);
+        s.goes_on(500.0, 1, Act::Down, THERE, |_| false);
+        assert!(s.w.hits(s.now).is_empty());
+        harm(45, true);
+        s.goes_on(500.0, 1, Act::Down, THERE, |_| false);
+        assert_eq!(s.w.hits(s.now), [(0, Hits(vec![Hit { id: 1, lost: 45, dead: false }]))]);
+        // Up again, nothing more is counted.
+        s.goes_on(3000.0, 1, Act::Up, THERE, |_| false);
+        assert_eq!(s.w.people[&1].health.lost, 45);
+        assert_eq!(odd(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn those_of_the_story_die_by_a_friends_hand_too_but_not_the_players_own_side() {
+        for (stands, off, dies) in [(0, 10.0, true), (5, 80.0, true), (5, 101.0, false), (3, 10.0, true), (2, 10.0, false), (1, 10.0, false)] {
+            let _game = pretend::start();
+            let me = pretend::with(|w| { w.humans = true; w.me });
+            let pos = [off, 0.0, 0.0];
+            let e = pretend::add(Thing { pos, model: 7, hp: 1500, most: 1500, story: true, stands, ..Thing::default() });
+            let mut host = Sender::default();
+            let mut now = pretend::time().unwrap().1;
+            host.tell_one(now, me, pos);
+            let id = host.ids[&e].id;
+            host.hit(1, &Hits(vec![Hit { id, lost: 40, dead: false }]), now);
+            for _ in 0..10 {
+                pretend::step(16.0);
+                now += 16.0;
+                host.settle(now, me);
+            }
+            assert_eq!(body(e).hp, if dies { 1460 } else { 1500 }, "{stands} {off}");
+            host.hit(1, &Hits(vec![Hit { id, lost: 200, dead: true }]), now);
+            for i in 0..400 {
+                pretend::step(16.0);
+                now += 16.0;
+                // Nobody of the story is said to be dead before they are.
+                if i % 6 == 0 { assert_eq!(host.tell_one(now, me, pos).people[0].act == Act::Dead, body(e).dead) }
+                host.settle(now, me);
+            }
+            assert_eq!((body(e).dead, pretend::often("SET_ENTITY_HEALTH")), (dies, 0), "{stands} {off}");
+            assert!(host.owed.is_empty());
+        }
+    }
+
+    const RIFLE: u32 = 0x5DD5_E66D;
+
+    #[test]
+    fn an_armed_enemy_is_told_of_with_whom_they_fight_and_each_shot() {
+        let _game = pretend::start();
+        let me = pretend::with(|w| { w.humans = true; w.me });
+        let friend = pretend::add(Thing { pos: [5.0, 0.0, 0.0], model: 70, ..Thing::default() });
+        let one = |x: f32, foe, weapon| pretend::add(Thing { pos: [x, 0.0, 0.0], model: 7, hp: 100, most: 100, foe, weapon, ..Thing::default() });
+        let (a, b, _calm, far) = (one(10.0, friend, RIFLE), one(12.0, me, RIFLE), one(14.0, Entity::default(), 0), one(110.0, friend, RIFLE));
+        let mut host = Sender { friends: vec![(1, friend)], ..Sender::default() };
+        let near = [Listener { id: 1, at: [5.0, 0.0, 0.0], beside: true }];
+        let (mut said, mut shots) = (Vec::new(), 0u8);
+        for i in 0..200 {
+            pretend::step(16.0);
+            let now = pretend::time().unwrap().1;
+            if i % 5 == 0 { host.look(now, me, &near, &[friend], true); }
+            // A single shot is seen in one frame only.
+            let fires = i > 60 && i % 40 == 0;
+            shots += u8::from(fires);
+            pretend::with(|w| w.all.get_mut(&a).unwrap().fires = fires);
+            said.extend(host.armed(now, me, &near));
+        }
+        let ids = [a, b, far].map(|e| host.ids[&e].id);
+        let last = &said.last().unwrap().1;
+        let of = |id: u16| last.all.iter().find(|x| x.id == id).copied();
+        assert_eq!(of(ids[0]), Some(guns::Armed { id: ids[0], weapon: RIFLE, at: At::You, shots }));
+        assert_eq!(of(ids[1]).map(|x| x.at), Some(At::Me));
+        assert_eq!((of(ids[2]), last.all.len(), last.police), (None, 2, false));
+        assert!((20..30).contains(&said.len()), "{} messages in 3.2 s", said.len());
+        // They come first of those whose whole body is told, although others stand nearer.
+        for x in 0..12 { one(8.5 + x as f32 * 0.1, Entity::default(), 0); }
+        host.look(pretend::time().unwrap().1, me, &near, &[friend], true);
+        let bodies = host.closest(&near);
+        assert!(bodies.len() == BODIES + 2 && [a, b].iter().all(|e| bodies.iter().any(|o| o.1 == *e)));
+        // Without anything in their hands any more: said twice, then nothing.
+        pretend::with(|w| for e in [a, b] { w.all.get_mut(&e).unwrap().weapon = 0 });
+        let mut empty = 0;
+        for _ in 0..100 {
+            pretend::step(16.0);
+            empty += host.armed(pretend::time().unwrap().1, me, &near).iter().filter(|t| t.1.all.is_empty()).count();
+        }
+        assert_eq!(empty, 2);
+    }
+
+    #[test]
+    fn a_copy_takes_the_weapon_aims_and_shoots_and_puts_it_away_after() {
+        let _game = pretend::start();
+        let (mut s, all) = Street::with(1..=2);
+        let gun = pretend::add(Thing { model: 9, ..Thing::default() });
+        pretend::with(|w| { let t = w.all.get_mut(&all[0]).unwrap(); (t.has, t.arm) = (vec![RIFLE], gun) });
+        let tell = |s: &mut Street, shots: u8| s.w.hear_guns(0, &guns::Told { time: s.now as u32, police: false, all: vec![guns::Armed { id: 1, weapon: RIFLE, at: At::You, shots }] }, s.now);
+        for i in 0..20 {
+            tell(&mut s, 250u8.wrapping_add(i));
+            s.goes_on(150.0, 2, Act::Up, THERE, |_| false);
+        }
+        assert_eq!((body(all[0]).weapon, body(all[1]).weapon), (RIFLE, 0));
+        assert!(s.w.people[&1].doing == Doing::Aiming && s.w.people[&2].doing != Doing::Aiming);
+        assert_eq!(pretend::often("SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY"), 19);
+        let aimed = pretend::often("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD");
+        assert!((1..=3).contains(&aimed), "{aimed} orders in 3 s");
+        // One who says nothing more of it.
+        s.goes_on(4.5 * GUNS_MS, 2, Act::Up, THERE, |_| false);
+        assert!(body(all[0]).weapon == 0 && s.w.people[&1].guns.is_none() && s.w.people[&1].doing != Doing::Aiming);
+        // From somebody else, or of somebody who isn't there.
+        s.w.hear_guns(3, &guns::Told { time: s.now as u32 + 9, police: false, all: vec![guns::Armed { id: 1, weapon: RIFLE, at: At::You, shots: 0 }, guns::Armed { id: 99, weapon: RIFLE, ..guns::Armed::default() }] }, s.now);
+        assert!(s.w.people.values().all(|p| p.guns.is_none()));
         assert_eq!(odd(), Vec::<String>::new());
     }
 

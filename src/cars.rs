@@ -1244,6 +1244,7 @@ struct Shown {
     rests: Option<Rests>,
     /// The player here was at its wheel.
     drove: bool,
+    pilot: crate::drivers::Copy,
 }
 
 #[derive(Clone, Copy)]
@@ -1678,9 +1679,45 @@ pub struct Fleet {
     pub pulled: Vec<Entity>,
     pub quiet: bool,
     pub silent: u8,
+    /// What the player here did to drivers, for those who have the real ones, and to whom how much in all.
+    pub harm: crate::people::Reports,
+    dealt: HashMap<u16, (u16, f64)>,
+    /// Whose driver is dead over there, and when that was last said.
+    dead_there: HashMap<u16, f64>,
 }
 
+const DEALT_MS: f64 = 60_000.0;
+
 impl Fleet {
+    pub fn hear_dead(&mut self, from: Id, all: &[u16], now: f64) {
+        let cars = &self.cars;
+        self.dead_there.retain(|id, _| all.contains(id) || cars.get(id).is_some_and(|s| s.from != from));
+        for id in all {
+            if self.cars.get(id).is_some_and(|s| s.from == from) {
+                self.dead_there.insert(*id, now);
+            }
+        }
+    }
+
+    fn look_at_drivers(&mut self, now: f64, bin: &mut Bin) {
+        for s in self.cars.values_mut() {
+            let Some(d) = s.driver.filter(|d| s.seen && game::alive(*d)) else { continue };
+            match s.pilot.look(now, d, self.dead_there.get(&s.car.id).copied().unwrap_or(f64::MIN)) {
+                crate::drivers::Now::Same => {}
+                crate::drivers::Now::Harmed { lost, dead } => {
+                    self.harm.add(s.from, crate::people::Hit { id: s.car.id, lost, dead });
+                    self.dealt.retain(|_, t| now - t.1 < DEALT_MS);
+                    self.dealt.insert(s.car.id, (lost, now));
+                }
+                crate::drivers::Now::Replace => {
+                    bin.add(d, false);
+                    (s.driver, s.seen, s.sit_at, s.driver_retry) = (None, false, None, now + 500.0);
+                    s.pilot.anew();
+                }
+            }
+        }
+    }
+
     pub fn slept(&mut self, ms: f64) {
         self.sources.iter_mut().for_each(|s| s.heard += ms);
         self.cars.values_mut().for_each(|s| (s.heard, s.came) = (s.heard + ms, s.came + ms));
@@ -1735,7 +1772,9 @@ impl Fleet {
                 Some(_) => {}
                 None if !room => {}
                 None => {
-                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, came, change: Change::default(), heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None, drove: false };
+                    let car_id = car.id;
+                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, came, change: Change::default(), heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None, drove: false,
+                        pilot: crate::drivers::Copy::after(self.dealt.get(&car_id).filter(|t| now - t.1 < DEALT_MS).map_or(0, |t| t.0)) };
                     self.cars.insert(shown.car.id, shown);
                 }
             }
@@ -1918,7 +1957,7 @@ impl Fleet {
             // The other game no longer has it, near enough to be seen: it drives on as this game's own,
             // not taken away and made again (as ReVIved-MP hands cars over, 2026-12-20).
             if let (Some(e), Some(d)) = (s.wheels.entity, s.driver)
-                && moving && apart
+                && moving && apart && !s.pilot.dead()
                 && game::alive(e)
                 && game::in_seat(e, DRIVER) == Some(d)
                 && distance(game::position(e), here) < 220.0
@@ -1993,6 +2032,7 @@ impl Fleet {
                 }
                 s.wheels = Wheels { entity: Some(e), model: s.car.model, ..Wheels::default() };
                 (s.driver, s.seen, s.sit_at) = (d, d.is_some(), None);
+                s.pilot.anew();
                 ADOPTED.fetch_add(1, Relaxed);
                 game::note(&format!("traffic: took over this game's own {:016X} as car {}, {off:.1} m from where it is", s.car.model, s.car.id));
                 next = None;
@@ -2047,6 +2087,7 @@ impl Fleet {
             let mine = s.wheels.entity.filter(|e| self.pulled.contains(e)).or(mine);
             s.run(now, me, player_pos, mine, next == Some(s.car.id));
         }
+        self.look_at_drivers(now, bin);
         for s in self.cars.values_mut() {
             if let Some(e) = s.wheels.entity.filter(|e| Some(*e) != mine && air::flies(*e) && air::no_use(*e)) {
                 s.driver.take().into_iter().for_each(|d| bin.add(d, false));
@@ -2167,6 +2208,7 @@ impl Shown {
                     game::tame(d, me);
                     game::visible(d, false);
                     (self.driver, self.sit_at, self.seen) = (Some(d), Some(now + REST_MS), false);
+                    self.pilot.anew();
                 }
             }
         }
@@ -2218,7 +2260,8 @@ impl Shown {
                 self.sat += 1;
             }
         }
-        if let Some(d) = self.driver.filter(|_| self.seen)
+        // One who died there may slide off the seat, and lies where they fell.
+        if let Some(d) = self.driver.filter(|_| self.seen && !self.pilot.dead())
             && game::in_seat(e, DRIVER) != Some(d)
         {
             game::visible(d, false);

@@ -1012,20 +1012,12 @@ impl Player {
     fn aim(&mut self, now: f64, e: Entity, here: [f32; 3], friend: &State, m: &Moves) {
         let at = target(friend, m);
         let yaw = (here[0] - at[0]).atan2(at[1] - here[1]);
-        let speed = friend.vel[0].hypot(friend.vel[1]);
-        let (go, pace) = if speed > 0.4 {
-            let lead = (speed * 0.75).max(1.5);
-            let on = |i: usize| friend.pos[i] + friend.vel[i] / speed * lead;
-            ([on(0), on(1), friend.pos[2]], if speed < 2.6 { 1.0 } else if speed < 5.5 { 2.0 } else { 3.0 })
-        } else {
-            ([friend.pos[0], friend.pos[1], friend.pos[2] + OVERHEAD], 0.0)
-        };
+        let (go, pace) = aims_to(friend.pos, friend.vel);
         if !self.armed(e, m.weapon) {
             self.aimed = None;
         } else if aim_again(self.aimed, now, here, pace, at) {
             self.aimed = Some((now, pace, at));
-            order_to("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD", e,
-                &[xy(go), float(go[2]), xy(at), float(at[2]), float(pace.max(1.0)), float(if pace > 0.0 { 0.25 } else { 0.0 }), 1, 16, 0, 0, 0]);
+            aim_at(e, go, at, pace);
         }
         if wrap(game::heading(e) - yaw).abs() > 0.02 {
             game::face(e, yaw);
@@ -1033,38 +1025,11 @@ impl Player {
     }
 
     fn armed(&self, e: Entity, weapon: u32) -> bool {
-        let held = held(e);
-        (held == weapon || self.gun.want == weapon && self.gun.tries > 9) && group(held).is_some_and(bullets) && gun(e).is_some()
+        armed(&self.gun, e, weapon)
     }
 
     fn hold(&mut self, now: f64, e: Entity, weapon: u32) {
-        if !exists("GET_CURRENT_PED_WEAPON") || now < self.gun.again && weapon == self.gun.want {
-            return;
-        }
-        let draw = |w: u32| order_to("SET_CURRENT_PED_WEAPON", e, &[w.into(), 1, 0, 0, 0, 4]);
-        let put_away = || draw(UNARMED);
-        match self.gun.step(now, weapon, held(e)) {
-            Hand::Keep => {}
-            Hand::PutAway => put_away(),
-            Hand::Give if exists("HAS_PED_GOT_WEAPON") && yes(call("HAS_PED_GOT_WEAPON", &[e.lo, e.hi, weapon.into(), 0, 0])) => draw(weapon),
-            Hand::Give if group(weapon).is_some() => crate::arms::give(e, weapon),
-            Hand::Give => {}
-            Hand::GiveSet => match group(weapon).and_then(|g| set_with(weapon, g)) {
-                Some(set) => order_to("_GIVE_WEAPON_COLLECTION_TO_PED", e, &[set.into(), name("loadout").into()]),
-                None => {
-                    put_away();
-                    self.gun.again = f64::INFINITY;
-                }
-            },
-            Hand::Draw => draw(weapon),
-            Hand::DrawBest if exists("GET_BEST_PED_WEAPON") => {
-                let best = call("GET_BEST_PED_WEAPON", &[e.lo, e.hi, 0, 1])[0] as u32;
-                if weapon_or_none(best) != 0 {
-                    draw(best);
-                }
-            }
-            Hand::DrawBest => {}
-        }
+        hold(&mut self.gun, now, e, weapon);
     }
 
     fn shoot(&mut self, now: f64, e: Entity, here: [f32; 3], friend: &State, m: &Moves, new: u8) {
@@ -1090,11 +1055,128 @@ impl Player {
             order_to("_REFILL_AMMO_IN_CURRENT_PED_WEAPON", e, &[]);
             order_to("_SHOOT_TRIGGER_AT_COORDS", e, &[xy(at), float(at[2]), 1, 0, 0, 0]);
         }
-        if exists("SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY") {
-            FIRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            call("SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY",
-                &[xy(from), float(from[2]), xy(at), float(at[2]), 0, 1, m.weapon.into(), 0, 0, (!own).into(), float(-1.0), 0, 0, 0, 0, 0]);
+        bullet(from, at, m.weapon, !own);
+    }
+}
+
+/// A shot that does no harm. `heard`: with its own sound and flash.
+fn bullet(from: [f32; 3], at: [f32; 3], weapon: u32, heard: bool) {
+    if exists("SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY") {
+        FIRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        call("SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY",
+            &[xy(from), float(from[2]), xy(at), float(at[2]), 0, 1, weapon.into(), 0, 0, heard.into(), float(-1.0), 0, 0, 0, 0, 0]);
+    }
+}
+
+fn armed(gun_of: &Gun, e: Entity, weapon: u32) -> bool {
+    let held = held(e);
+    (held == weapon || gun_of.want == weapon && gun_of.tries > 9) && group(held).is_some_and(bullets) && gun(e).is_some()
+}
+
+fn hold(gun: &mut Gun, now: f64, e: Entity, weapon: u32) {
+    if !exists("GET_CURRENT_PED_WEAPON") || now < gun.again && weapon == gun.want {
+        return;
+    }
+    let draw = |w: u32| order_to("SET_CURRENT_PED_WEAPON", e, &[w.into(), 1, 0, 0, 0, 4]);
+    let put_away = || draw(UNARMED);
+    match gun.step(now, weapon, held(e)) {
+        Hand::Keep => {}
+        Hand::PutAway => put_away(),
+        Hand::Give if exists("HAS_PED_GOT_WEAPON") && yes(call("HAS_PED_GOT_WEAPON", &[e.lo, e.hi, weapon.into(), 0, 0])) => draw(weapon),
+        Hand::Give if group(weapon).is_some() => crate::arms::give(e, weapon),
+        Hand::Give => {}
+        Hand::GiveSet => match group(weapon).and_then(|g| set_with(weapon, g)) {
+            Some(set) => order_to("_GIVE_WEAPON_COLLECTION_TO_PED", e, &[set.into(), name("loadout").into()]),
+            None => {
+                put_away();
+                gun.again = f64::INFINITY;
+            }
+        },
+        Hand::Draw => draw(weapon),
+        Hand::DrawBest if exists("GET_BEST_PED_WEAPON") => {
+            let best = call("GET_BEST_PED_WEAPON", &[e.lo, e.hi, 0, 1])[0] as u32;
+            if weapon_or_none(best) != 0 {
+                draw(best);
+            }
         }
+        Hand::DrawBest => {}
+    }
+}
+
+/// Goes to `go` with the gun on `at`; at a `pace` of 0 it stays there.
+fn aim_at(e: Entity, go: [f32; 3], at: [f32; 3], pace: f32) {
+    order_to("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD", e,
+        &[xy(go), float(go[2]), xy(at), float(at[2]), float(pace.max(1.0)), float(if pace > 0.0 { 0.25 } else { 0.0 }), 1, 16, 0, 0, 0]);
+}
+/// Where somebody goes who aims and is on the way to `pos`, and how fast.
+fn aims_to(pos: [f32; 3], vel: [f32; 3]) -> ([f32; 3], f32) {
+    let speed = vel[0].hypot(vel[1]);
+    if speed > 0.4 {
+        let lead = (speed * 0.75).max(1.5);
+        let on = |i: usize| pos[i] + vel[i] / speed * lead;
+        ([on(0), on(1), pos[2]], if speed < 2.6 { 1.0 } else if speed < 5.5 { 2.0 } else { 3.0 })
+    } else {
+        ([pos[0], pos[1], pos[2] + OVERHEAD], 0.0)
+    }
+}
+
+/// Whether it fires bullets.
+pub fn fires(weapon: u32) -> bool {
+    group(weapon).is_some_and(bullets)
+}
+
+/// What the copy of somebody in the street does with a weapon, by the same orders as a friend's character.
+#[derive(Default)]
+pub struct Gunner {
+    gun: Gun,
+    aimed: Option<Aimed>,
+    shots: Option<u8>,
+    pending: u8,
+    fired_at: f64,
+}
+
+impl Gunner {
+    pub fn hold(&mut self, now: f64, e: Entity, weapon: u32) {
+        hold(&mut self.gun, now, e, weapon);
+    }
+
+    /// Nothing to aim at any more.
+    pub fn lower(&mut self) {
+        self.aimed = None;
+    }
+
+    /// Aims while going to `pos`. False without a gun in the hand yet.
+    pub fn aim(&mut self, now: f64, e: Entity, here: [f32; 3], pos: [f32; 3], vel: [f32; 3], weapon: u32, at: [f32; 3]) -> bool {
+        let (go, pace) = aims_to(pos, vel);
+        if aim_again(self.aimed, now, here, pace, at) {
+            if !armed(&self.gun, e, weapon) {
+                self.aimed = None;
+                return false;
+            }
+            self.aimed = Some((now, pace, at));
+            aim_at(e, go, at, pace);
+        }
+        let yaw = (here[0] - at[0]).atan2(at[1] - here[1]);
+        if wrap(game::heading(e) - yaw).abs() > 0.05 {
+            game::face(e, yaw);
+        }
+        true
+    }
+
+    /// `shots`: how many there were in all, over there.
+    pub fn shoot(&mut self, now: f64, e: Entity, here: [f32; 3], weapon: u32, shots: u8, at: Option<[f32; 3]>) {
+        self.pending = self.pending.saturating_add(fresh(&mut self.shots, shots)).min(6);
+        if self.pending == 0 || now - self.fired_at < 60.0 {
+            return;
+        }
+        (self.pending, self.fired_at) = (self.pending - 1, now);
+        let at = at.unwrap_or_else(|| ahead([here[0], here[1], here[2] + 0.5], [0.0, 0.0, game::heading(e)], 30.0));
+        if !fires(weapon) {
+            return;
+        }
+        let far = distance(at, here).max(0.1);
+        let chest = std::array::from_fn(|i| here[i] + (at[i] - here[i]) / far * 0.5 + if i == 2 { 0.45 } else { 0.0 });
+        bullet(muzzle(e).unwrap_or(chest), crate::guns::past(here, at, shots), weapon, true);
     }
 }
 
