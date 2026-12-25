@@ -800,6 +800,7 @@ pub mod tests {
         assert_eq!((fs::read(&at).unwrap(), fs::read_dir(&t.0).unwrap().count()), (b"third".to_vec(), 1));
     }
 
+    #[cfg(windows)]
     #[test]
     fn no_backup_no_change() {
         use std::os::windows::fs::OpenOptionsExt;

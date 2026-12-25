@@ -24,7 +24,6 @@ const LOAD_PART: &str = "_0x813BB26FB97959B2"; // PRELOAD_MOD_ITEM_ASSET
 const GIVE: &str = "VI_GIVE_ITEM_TO_PED_ASYNC";
 const LAUNCHED: &str = "_0x45C31B9F8782A497"; // GET_PROJECTILE_LAUNCHED_BY_PED
 
-const ID_BOX: u64 = 0x8000_0004;
 /// The places a weapon is carried at: 0 is the hand, a rifle on the back was seen at 9 (FasterMP).
 const PLACES: u64 = 25;
 const MOST: usize = 16;
@@ -228,7 +227,7 @@ struct Theirs {
     is: Flying,
     heard: f64,
     since: f64,
-    asked: Option<([f32; 3], f64)>,
+    asked: Option<(game::Creating, f64)>,
     e: Option<Entity>,
     at: [f32; 3],
     vel: [f32; 3],
@@ -509,29 +508,22 @@ impl Theirs {
         if let Some(e) = self.e {
             return game::alive(e) && if self.over { self.end(now, e, owns) } else { self.follow(now, e, who) };
         }
-        let Some((spot, since)) = self.asked else {
+        let Some((order, since)) = &self.asked else {
             let near = me.is_some_and(|me| distance(game::position(me), self.is.pos) < 150.0);
-            let can = || ["VI_CREATE_OBJECT_ASYNC", "GET_CLOSEST_OBJECT_OF_TYPE", "DELETE_OBJECT"].iter().all(|n| exists(n));
-            if !self.over && near && owns && can() && game::object_model(self.is.model) && game::model_ready(self.is.model) {
-                let p = self.is.pos;
-                call("VI_CREATE_OBJECT_ASYNC", &[self.is.model, xy(p), f(p[2]), 0, 0, 0, 0, 0, 0, 0, ID_BOX]);
-                self.asked = Some((p, now));
+            if !self.over && near && owns && exists("DELETE_OBJECT") && game::object_model(self.is.model) && game::model_ready(self.is.model) {
+                self.asked = game::create_object(self.is.model, self.is.pos).map(|o| (o, now));
             }
             return !self.over;
         };
-        if owns {
-            let r = call("GET_CLOSEST_OBJECT_OF_TYPE", &[xy(spot), f(spot[2]), f(2.0), self.is.model, 0, 0, 0]);
-            let e = Entity { lo: r[0], hi: r[1] }.some().filter(|e| game::alive(*e) && game::model(*e) == self.is.model && game::belongs_here(*e) && claim(*e));
-            if let Some(e) = e {
-                call("SET_ENTITY_COLLISION", &[e.lo, e.hi, 0, 0, 0]);
-                call("SET_ENTITY_INVINCIBLE", &[e.lo, e.hi, 1]);
-                if exists("FREEZE_ENTITY_POSITION") {
-                    call("FREEZE_ENTITY_POSITION", &[e.lo, e.hi, 1]);
-                }
-                (self.e, self.at) = (Some(e), self.is.pos);
-                told("thrown by them", &format!("model {:016X} shown after {:.0} ms", self.is.model, now - self.since));
-                return true;
+        if owns && let Some(e) = made(order) {
+            call("SET_ENTITY_COLLISION", &[e.lo, e.hi, 0, 0, 0]);
+            call("SET_ENTITY_INVINCIBLE", &[e.lo, e.hi, 1]);
+            if exists("FREEZE_ENTITY_POSITION") {
+                call("FREEZE_ENTITY_POSITION", &[e.lo, e.hi, 1]);
             }
+            (self.e, self.at, self.asked) = (Some(e), self.is.pos, None);
+            told("thrown by them", &format!("model {:016X} shown after {:.0} ms", self.is.model, now - self.since));
+            return true;
         }
         if now - since > 10_000.0 {
             told("thrown by them", &format!("model {:016X} never came", self.is.model));
@@ -677,7 +669,17 @@ pub fn forget_claims() {
     CLAIMED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
+/// The object that was ordered, once it is there and this script may change it.
+pub fn made(order: &game::Creating) -> Option<Entity> {
+    match order.poll() {
+        game::Created::Done(e) if game::belongs_here(e) && claim(e) => Some(e),
+        _ => None,
+    }
+}
+
 static WAITING: Mutex<Vec<(Entity, u32)>> = Mutex::new(Vec::new());
+/// The orders for weapons, held on to until each is done: the game writes the outcome into them.
+static GIVEN: Mutex<Vec<(game::Creating, std::time::Instant)>> = Mutex::new(Vec::new());
 static GAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
 pub fn give(e: Entity, weapon: u32) {
@@ -693,9 +695,11 @@ pub fn keep(e: Entity) {
 
 /// One a round, and only in rounds of a script that may own things (larp-coop's finding).
 fn give_waiting() {
+    let mut given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    given.retain(|g| !g.0.over() && g.1.elapsed().as_secs() < 60);
     let mut all = WAITING.lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|g| game::alive(g.0) && !game::scene_has(g.0));
-    if all.is_empty() || !exists(GIVE) || !game::owns_things() {
+    if all.is_empty() || given.len() >= 40 || !exists(GIVE) || !game::owns_things() {
         return;
     }
     use std::sync::atomic::Ordering::Relaxed;
@@ -705,7 +709,7 @@ fn give_waiting() {
     }
     let (e, w) = all.remove(0);
     if !has(e, w) {
-        call(GIVE, &[e.lo, e.hi, 0, 0, w.into(), 0, 0, 0, 0, ID_BOX]);
+        given.extend(game::give_weapon(e, w).map(|o| (o, std::time::Instant::now())));
         told("weapon given", &format!("{w:08X}"));
     }
 }

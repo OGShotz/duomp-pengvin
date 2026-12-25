@@ -84,12 +84,18 @@ pub struct Trip {
     look_at: f64,
     steady: Option<(f32, f64)>,
     water: Option<f32>,
+    /// Along with a friend whose game moved them: there at once, and held there until the ground is.
+    pub along: bool,
 }
 
 impl Trip {
+    pub fn along(now: f64, me: Entity, from: [f32; 3], to: [f32; 3]) -> Option<Trip> {
+        Trip::new(now, me, from, to, false).map(|t| Trip { blind: true, along: true, ..t })
+    }
+
     pub fn new(now: f64, me: Entity, from: [f32; 3], to: [f32; 3], racing: bool) -> Option<Trip> {
         let far = distance(from, to) > NEAR;
-        somewhere(to).then_some(Trip { me, racing, from, to, began: now, far, blind: false, taken: false, again: false, stage: Stage::Loading, look_at: 0.0, steady: None, water: None })
+        somewhere(to).then_some(Trip { me, racing, from, to, began: now, far, blind: false, taken: false, again: false, stage: Stage::Loading, look_at: 0.0, steady: None, water: None, along: false })
     }
 
     pub fn loading(&self) -> bool {
@@ -254,12 +260,25 @@ fn ours(at: [f32; 3], now: Option<(u32, [f32; 3])>) -> bool {
     now.is_none_or(|(kind, p)| kind == 2 && distance(p, at) < 1.0)
 }
 
-fn take(me: Entity, at: [f32; 3]) {
-    let mut t = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+fn hold(t: &mut Taken, me: Entity) {
     if t.held.is_none() && !(game::exists("_IS_ENTITY_FROZEN") && game::yes(game::call("_IS_ENTITY_FROZEN", &[me.lo, me.hi]))) {
         t.held = Some(me);
         game::call(FREEZE, &[me.lo, me.hi, 1]);
     }
+}
+
+/// The player stays where they were put until the ground is there, or [`let_go`] is told that it must be now.
+pub fn stay(me: Entity) {
+    if game::exists(FREEZE) {
+        let mut t = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+        hold(&mut t, me);
+        (t.since, t.next) = (None, None);
+    }
+}
+
+fn take(me: Entity, at: [f32; 3]) {
+    let mut t = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    hold(&mut t, me);
     (t.focus, t.since, t.next) = (Some(at), None, None);
     game::call(SET_FOCUS, &[game::xy(at), game::f(at[2]), 0, 0]);
     drop(t);
@@ -306,6 +325,15 @@ mod tests {
     }
     fn run(t: &mut Trip, from: f64, mut s: impl FnMut(f64) -> Seen) -> (f64, Step) {
         (0..100).map(|i| from + f64::from(i) * 100.0).map(|now| (now, t.step(now, &s(now)))).find(|r| r.1 != Step::Wait).unwrap_or((f64::MAX, Step::Wait))
+    }
+
+    #[test]
+    fn along_with_a_friend_the_player_goes_as_soon_as_they_are_out_of_the_vehicle() {
+        let mut t = Trip::along(0.0, Entity { lo: 1, hi: 0 }, HOME, THERE).unwrap();
+        let sits = |ready| Seen { friend: (THERE, true), ready, ground: None, ..seen(None) };
+        assert_eq!(t.step(0.0, &sits(false)), Step::Wait);
+        assert_eq!(t.step(100.0, &sits(true)), Step::Go([2002.5, 500.0, 11.6], true));
+        assert!(Trip::along(0.0, Entity::default(), HOME, [0.0; 3]).is_none());
     }
 
     #[test]

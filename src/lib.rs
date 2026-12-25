@@ -96,6 +96,10 @@ mod wine;
 #[cfg(windows)]
 mod world;
 #[cfg(windows)]
+mod orders;
+#[cfg(windows)]
+mod room;
+#[cfg(windows)]
 mod screen;
 #[cfg(windows)]
 mod seats;

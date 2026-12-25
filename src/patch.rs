@@ -779,7 +779,7 @@ fn comes_back(code: &[u8]) -> bool {
     })
 }
 
-fn holds(at: usize, code: &[u8]) -> bool {
+pub(crate) fn holds(at: usize, code: &[u8]) -> bool {
     let mut now = [0u8; 64];
     // SAFETY: a checked copy of our own process's memory into our own, which has the room.
     code.len() <= now.len()

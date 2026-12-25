@@ -1404,17 +1404,31 @@ pub fn make_asked() {
     if asked.is_empty() || !owns_things() {
         return;
     }
-    for a in asked.drain(..).filter_map(|a| a.upgrade()) {
-        let mut a = a.lock().unwrap_or_else(|e| e.into_inner());
+    let mut later = Vec::new();
+    for one in asked.drain(..).filter_map(|a| a.upgrade()) {
+        let mut a = one.lock().unwrap_or_else(|e| e.into_inner());
         if let Asked::Waiting { wrapper, with } = &*a {
+            if not_now(*wrapper) {
+                later.push(std::sync::Arc::downgrade(&one));
+                continue;
+            }
             *a = request(*wrapper, with).map_or(Asked::Refused, |(task, pin)| Asked::Running { task, pin });
         }
     }
+    asked.append(&mut later);
+}
+
+/// Whether the script at work in this round doesn't know that order, but another one may.
+fn not_now(wrapper: u32) -> bool {
+    wrapper == GIVES && matches!(crate::orders::gives(), Ok(None))
 }
 
 fn ask_for(wrapper: u32, model: u64, with: [u64; 13]) -> Option<Creating> {
     let one = std::sync::Arc::new(std::sync::Mutex::new(Asked::Waiting { wrapper, with }));
     ASKED.lock().unwrap_or_else(|e| e.into_inner()).push(std::sync::Arc::downgrade(&one));
+    if wrapper == GIVES {
+        return Some(Creating(one, 0));
+    }
     MODELS.lock().unwrap_or_else(|e| e.into_inner()).entry(model).or_insert((0, std::time::Instant::now())).0 += 1;
     Some(Creating(one, model))
 }
@@ -1528,14 +1542,56 @@ pub fn create_vehicle(model: u64, at: [f32; 3], heading: f32, preset: Option<u32
     if room_to_make(std::panic::Location::caller(), Need::Street).is_err() || crate::world::drawables_left().is_some_and(|n| n <= 20) {
         return None;
     }
-    ask_for(0xFFFF_FF01, model, vehicle_cells(model, at, heading, preset))
+    ask_for(MAKES_CARS, model, vehicle_cells(model, at, heading, preset))
 }
 
+/// An object with nothing special about it, asked for as the game's scripts do; ScriptHook VI's trainer does it so too.
+pub fn create_object(model: u64, at: [f32; 3]) -> Option<Creating> {
+    if blind() || crate::world::unfinished().is_some_and(|l| l[0].0 >= MOST_UNFINISHED) {
+        return None;
+    }
+    let mut a = [0u64; 13];
+    (a[0], a[1], a[2]) = (model, xy(at), f(at[2]));
+    ask_for(MAKES_OBJECTS, model, a)
+}
+
+/// A weapon for somebody, without rounds. It is theirs a little later.
+pub fn give_weapon(e: Entity, weapon: u32) -> Option<Creating> {
+    let mut a = [0u64; 13];
+    (a[0], a[1], a[4]) = (e.lo, e.hi, weapon.into());
+    ask_for(GIVES, 0, a)
+}
+
+/// The script hook's own wrapper for vehicles, and ours for weapons ([`crate::orders`]).
+const MAKES_CARS: u32 = 0xFFFF_FF01;
+pub(crate) const GIVES: u32 = 0xFFFF_FF02;
+/// The function for objects that the game's scripts have.
+pub(crate) const MAKES_OBJECTS: u32 = 0x1_BE38;
+
 fn request(wrapper: u32, a: &[u64; 13]) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    if wrapper == GIVES {
+        // Its last cell says what kind of order that is; the function puts its own behind the cells it knows of.
+        let mut a = *a;
+        a[9] = crate::orders::KIND.into();
+        return request_now(crate::orders::gives().ok()??, &a);
+    }
+    #[cfg(windows)]
+    if wrapper == MAKES_CARS {
+        let before = crate::room::before(api().script_function_call as *const () as usize);
+        let made = request_now(wrapper, a);
+        crate::room::after(before, made.is_some());
+        return made;
+    }
+    request_now(wrapper, a)
+}
+
+fn request_now(wrapper: u32, a: &[u64; 13]) -> Option<(u64, u64)> {
     let (mut task, mut pin) = (0, 0);
-    // SAFETY: both wrappers take 13 cells in this build; the pin keeps the returned task alive.
+    let cells = if wrapper == MAKES_OBJECTS { 10 } else { 13 };
+    // SAFETY: that is how many cells each wrapper takes in this build; the pin keeps the returned task alive.
     unsafe {
-        let with = [0x4839_1B87, wrapper.into(), a.as_ptr() as u64, 13, &raw mut task as u64, 1];
+        let with = [crate::orders::SCRIPT.into(), wrapper.into(), a.as_ptr() as u64, cells, &raw mut task as u64, 1];
         if crate::safely::call(MAKE, api().script_function_call as usize, with)? as i32 != 0 || task == 0 {
             return None;
         }
@@ -1559,11 +1615,22 @@ fn look(task: u64) -> Option<(bool, Option<Entity>)> {
 }
 
 impl Creating {
+    /// Whether that order came to an end, whatever the outcome.
+    pub fn over(&self) -> bool {
+        match *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            #[cfg(test)]
+            Asked::Waiting { .. } if pretend::exists().is_some() => true,
+            Asked::Waiting { .. } => false,
+            Asked::Refused => true,
+            Asked::Running { task, .. } => look(task).is_none_or(|t| t.0),
+        }
+    }
+
     pub fn poll(&self) -> Created {
         let task = match *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
             #[cfg(test)]
             Asked::Waiting { wrapper, with } if pretend::exists().is_some() => {
-                let car = wrapper != 0x18247;
+                let car = !matches!(wrapper, 0x18247 | MAKES_OBJECTS);
                 let (at, z, heading) = if car { (with[4], with[5], with[6]) } else { (with[1], with[2], with[3]) };
                 let made = pretend::make(std::sync::Arc::as_ptr(&self.0) as usize, car, self.1, [unf(at), unf(at >> 32), unf(z)], unf(heading));
                 return made.map_or(Created::Waiting, Created::Done);
