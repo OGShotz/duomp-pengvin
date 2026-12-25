@@ -1175,7 +1175,9 @@ impl Gunner {
             return;
         }
         let far = distance(at, here).max(0.1);
-        let chest = std::array::from_fn(|i| here[i] + (at[i] - here[i]) / far * 0.5 + if i == 2 { 0.45 } else { 0.0 });
+        // Out of a car it begins outside of it.
+        let out = if game::in_vehicle(e) { 1.3 } else { 0.5 };
+        let chest = std::array::from_fn(|i| here[i] + (at[i] - here[i]) / far * out + if i == 2 { 0.45 } else { 0.0 });
         bullet(muzzle(e).unwrap_or(chest), crate::guns::past(here, at, shots), weapon, true);
     }
 }
