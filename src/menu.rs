@@ -36,6 +36,7 @@ const DOWN: u32 = 0x28;
 #[allow(dead_code)]
 pub enum Act {
     Create,
+    HostAtStart,
     Join,
     Rejoin,
     CopyCode,
@@ -155,6 +156,8 @@ pub struct Facts {
     pub look: u8,
     pub auto_update: Option<bool>,
     pub log: bool,
+    /// Whether a game is created by itself when this game starts.
+    pub host_at_start: bool,
     pub others: Vec<(crate::link::Seat, String)>,
     pub asked: Option<Act>,
 }
@@ -204,6 +207,7 @@ fn more(s: &Facts) -> Vec<(Act, String)> {
     v.push((Act::VoiceKey, format!("Key to talk: {}", s.voice_key)));
     v.push((Act::VoiceVolume, format!("How loud voices are: {}%", s.voice_volume)));
     v.push((Act::VoiceFar, format!("Voices are heard: {}", if s.voice_far { "Everywhere" } else { "Nearby" })));
+    v.push((Act::HostAtStart, format!("Host by itself when the game starts: {}", if s.host_at_start { "on" } else { "off" })));
     v.push((Act::HostCars, format!("Cars in the streets when I host: {}%", s.streets[0])));
     v.push((Act::HostPeople, format!("People in the streets when I host: {}%", s.streets[1])));
     v.extend(s.extra.iter().cloned());
