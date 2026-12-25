@@ -349,13 +349,21 @@ pub struct Vitals {
     dealt: u32,
     hurt: u32,
     ignored: u32,
+    /// When the friend last hurt the player, and the player them, and whether they lay dead at the last look.
+    hurt_at: f64,
+    dealt_at: f64,
+    lay: Option<bool>,
 }
+
+/// A death this long after a blow is still put down to it.
+const BY_MS: f64 = 5000.0;
 
 impl Default for Vitals {
     fn default() -> Self {
         Vitals {
             talk: Exchange::new(RandomState::new().build_hasher().finish() as u32), mine: Life::default(), dead: false, sent: None,
             owed: (0.0, 0), attacked_at: f64::MIN, drove: None, blame: Blame::default(), stand: Stand::default(), hurting: Hurt::default(), started: 0, testing: false, dealt: 0, hurt: 0, ignored: 0,
+            hurt_at: f64::MIN, dealt_at: f64::MIN, lay: None,
         }
     }
 }
@@ -403,6 +411,16 @@ impl Vitals {
             }
         }
         true
+    }
+
+    /// Whether the friend has just died, and by the player.
+    pub fn died(&mut self, now: f64, dead: bool) -> Option<bool> {
+        let was = self.lay.replace(dead);
+        (dead && was == Some(false)).then(|| now - self.dealt_at < BY_MS)
+    }
+    /// How long ago they hurt the player, if that is what killed them now.
+    pub fn killed_me(&self, now: f64) -> Option<f64> {
+        Some(now - self.hurt_at).filter(|t| *t < BY_MS)
     }
 
     fn owed_at(&self, now: f64) -> u16 {
@@ -500,6 +518,7 @@ impl Vitals {
             set_health(me, health.saturating_sub(damage));
             game::once_more(me);
             self.hurt += u32::from(damage);
+            self.hurt_at = now;
         }
     }
 
@@ -520,6 +539,7 @@ impl Vitals {
         }
         if told > 0 {
             self.dealt += u32::from(told.min(self.talk.theirs.most()));
+            self.dealt_at = now;
             if !self.testing {
                 self.talk.hit(told);
             }
@@ -581,14 +601,15 @@ impl Vitals {
         if open { s.expose(me, e, was != Some(true)) } else { s.protect(e) }
     }
 
-    pub fn draw_bar(&self, at: [f32; 3]) {
-        let Some(share) = self.talk.theirs.share() else { return };
+    pub fn draw_bar(&self, (at, alpha): ([f32; 3], f32)) {
+        let faded = |rgba| crate::tags::faded(rgba, alpha);
+        let Some(share) = self.talk.theirs.share().filter(|_| alpha > 0.03) else { return };
         let Some((x, y)) = game::on_screen([at[0], at[1], at[2] + 1.15]) else { return };
         let (w, h, y) = (0.05, 0.005, y + 0.028);
-        game::rect(x - w / 2.0 - 0.001, y - 0.0015, w + 0.002, h + 0.003, 0x0000_00B0);
+        game::rect(x - w / 2.0 - 0.001, y - 0.0015, w + 0.002, h + 0.003, faded(0x0000_00B0));
         let colour = if share > 0.5 { 0x6FD0_6FFF } else if share > 0.25 { 0xE8B8_48FF } else { 0xE050_48FF };
         if share > 0.0 {
-            game::rect(x - w / 2.0, y, w * share, h, colour);
+            game::rect(x - w / 2.0, y, w * share, h, faded(colour));
         }
     }
 
@@ -688,6 +709,18 @@ mod tests {
         let p = b.packet(UP);
         a.hear(0.0, &p, UP);
         (a, b)
+    }
+
+    #[test]
+    fn a_death_is_told_once_and_put_down_to_a_blow_just_before() {
+        let mut v = Vitals::default();
+        assert_eq!((v.died(0.0, true), v.killed_me(0.0)), (None, None), "dead when met is no news");
+        assert_eq!((v.died(100.0, false), v.died(200.0, true), v.died(300.0, true)), (None, Some(false), None));
+        v.died(400.0, false);
+        (v.dealt_at, v.hurt_at) = (1000.0, 1000.0);
+        assert_eq!((v.died(1200.0, true), v.killed_me(1500.0), v.killed_me(9000.0)), (Some(true), Some(500.0), None));
+        v.died(1300.0, false);
+        assert_eq!(v.died(9000.0, true), Some(false));
     }
 
     #[test]

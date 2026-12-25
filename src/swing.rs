@@ -278,6 +278,10 @@ impl Swings {
         true
     }
 
+    pub fn at_work(&self) -> bool {
+        self.going.is_some()
+    }
+
     pub fn stuck(&self, now: f64) -> Option<Entity> {
         self.going.as_ref().filter(|g| g.ended.is_some_and(|e| now - e.0 > STUCK_MS)).map(|g| g.who)
     }

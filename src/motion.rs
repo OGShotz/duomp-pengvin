@@ -11,6 +11,11 @@ const GUESS_MS: f64 = 250.0;
 const LEAD_CAR_MS: f64 = 185.0;
 const LEAD_FOOT_MS: f64 = 110.0;
 const LEAD_LEAST_MS: f64 = 35.0;
+/// How soon a changed guess of someone on foot is made good, and from how far off they are put there at once.
+const CARRY_MS: f64 = 90.0;
+const CARRIED: f32 = 1.5;
+/// A turn is made good sooner: it is seen at once when it lags.
+const TURN_MS: f64 = 25.0;
 
 // Adapted from FasterMP puppets.rs offset_of/steady and carry (GPL-3.0-or-later).
 // See COOP-SOURCES.md. Keep milliseconds throughout and allocate nothing per packet.
@@ -50,16 +55,38 @@ pub struct Track {
     shown: f64,
     moved_at: f64,
     lead: f64,
+    /// Where someone on foot was shown as the last message came, less where it says: it is taken back bit by bit.
+    carry: ([f32; 3], f64),
+    /// The same of the way they face.
+    turned: f32,
     pub trip: f64,
     pub rejected: u32,
 }
 
 impl Default for Track {
-    fn default() -> Self { Track { clock: Clock::default(), samples: VecDeque::with_capacity(81), offset: None, late: 100.0, shown: DELAY_MS, moved_at: 0.0, lead: 0.0, trip: 0.0, rejected: 0 } }
+    fn default() -> Self { Track { clock: Clock::default(), samples: VecDeque::with_capacity(81), offset: None, late: 100.0, shown: DELAY_MS, moved_at: 0.0, lead: 0.0, carry: ([0.0; 3], 0.0), turned: 0.0, trip: 0.0, rejected: 0 } }
 }
 
 impl Track {
     pub fn add(&mut self, s: State, now_ms: f64) -> bool {
+        // Each message changes the guess of where they are, and so the place they are walked to: seen as small hops,
+        // worst when messages come unevenly. The change is spread over the next moments instead.
+        let shown = if s.ride.is_none() { self.now(now_ms).filter(|w| w.ride.is_none() && w.model == s.model) } else { None };
+        let taken = self.take(s, now_ms);
+        if taken {
+            (self.carry, self.turned) = (([0.0; 3], now_ms), 0.0);
+            if let (Some(was), Some(is)) = (shown, self.now(now_ms)) {
+                let off: [f32; 3] = std::array::from_fn(|i| was.pos[i] - is.pos[i]);
+                if off[0].hypot(off[1]) < CARRIED && off[2].abs() < CARRIED {
+                    self.carry.0 = off;
+                    self.turned = Some(wrap(was.heading - is.heading)).filter(|t| t.abs() < 1.0).unwrap_or(0.0);
+                }
+            }
+        }
+        taken
+    }
+
+    fn take(&mut self, s: State, now_ms: f64) -> bool {
         if let Some(last) = self.latest() {
             if now_ms - self.moved_at >= 4000.0 || s.time < last.time && s.time.wrapping_sub(last.time) < 5000 {
                 *self = Track { trip: self.trip, ..Self::default() };
@@ -113,14 +140,16 @@ impl Track {
         s.pos = std::array::from_fn(|i| s.pos[i] + s.vel[i] * t);
         let t = (age.min(most) * 0.001) as f32;
         let fresh = [newest.pos[0] + newest.vel[0] * t, newest.pos[1] + newest.vel[1] * t];
-        let miss = (s.pos[0] - fresh[0]).hypot(s.pos[1] - fresh[1]);
-        if miss > 0.18 || newest.vel[0].hypot(newest.vel[1]) < 0.25
-            || s.vel[0] * newest.vel[0] + s.vel[1] * newest.vel[1] <= 0.0
-        {
-            s.pos[..2].copy_from_slice(&fresh);
-        }
+        // Even between two messages; what the next one changes about it is what `carry` spreads out.
+        s.pos[..2].copy_from_slice(&fresh);
+        let (off, since) = self.carry;
+        let left = (-(now_ms - since).max(0.0) / CARRY_MS).exp() as f32;
+        s.pos = std::array::from_fn(|i| s.pos[i] + off[i] * left);
         s.vel[..2].copy_from_slice(&newest.vel[..2]);
         s.heading = newest.heading;
+        if self.turned != 0.0 {
+            s.heading = wrap(s.heading + self.turned * (-(now_ms - since).max(0.0) / TURN_MS).exp() as f32);
+        }
         if age >= most {
             s.vel = [0.0; 3];
             s.flags &= !crate::state::JUMPING;
@@ -200,7 +229,8 @@ impl Track {
                     return Some(b.clone());
                 }
                 let mix = |x: [f32; 3], y: [f32; 3]| std::array::from_fn(|i| x[i] + (y[i] - x[i]) * f);
-                Some(State { pos: mix(a.pos, b.pos), vel: mix(a.vel, b.vel),
+                let pos = if a.ride.is_none() { curve(a, b, f) } else { mix(a.pos, b.pos) };
+                Some(State { pos, vel: mix(a.vel, b.vel),
                     heading: wrap(a.heading + wrap(b.heading - a.heading) * f),
                     ride: match (&a.ride, &b.ride) {
                         (Some(x), Some(y)) if x.model == y.model => Some(Ride { pos: mix(x.pos, y.pos), vel: mix(x.vel, y.vel),
@@ -217,6 +247,22 @@ impl Track {
             }
         }
     }
+}
+
+/// The way on foot between two messages, bent as they were walking at both ends. From FasterMP's walk.rs (hermite,
+/// GPL-3.0-or-later), which has it from GotTwoApples: a speed that doesn't fit the way between them isn't gone by.
+fn curve(a: &State, b: &State, f: f32) -> [f32; 3] {
+    let gap = (b.time - a.time) as f32 / 1000.0;
+    let way: [f32; 3] = std::array::from_fn(|i| b.pos[i] - a.pos[i]);
+    let chord = way.map(|w| w / gap.max(0.001));
+    let fits = |v: [f32; 3]| if distance(v, chord) <= 2.0 + 0.5 * distance(chord, [0.0; 3]) { v } else { chord }.map(|v| v * gap);
+    let (u, v) = (fits(a.vel), fits(b.vel));
+    let (f2, f3) = (f * f, f * f * f);
+    std::array::from_fn(|i| if i == 2 {
+        a.pos[2] + way[2] * f
+    } else {
+        a.pos[i] + (f3 - 2.0 * f2 + f) * u[i] + (3.0 * f2 - 2.0 * f3) * way[i] + (f3 - f2) * v[i]
+    })
 }
 
 pub fn trim(here: [f32; 3], to: [f32; 3], dt: f32) -> Option<[f32; 3]> {
@@ -617,6 +663,23 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_is_seen_without_steps_and_soon() {
+        // Half a turn a second, told of 20 times a second, looked at 100 times.
+        let (mut t, mut was, mut most, mut late) = (Track::default(), None::<f32>, 0.0f32, 0.0f32);
+        for ms in (0..2000u32).step_by(10) {
+            let is = ms as f32 / 1000.0 * PI - PI;
+            if ms % 50 == 0 { t.add(State { time: ms, heading: is, ..State::default() }, f64::from(ms)); }
+            let seen = t.now(f64::from(ms)).unwrap().heading;
+            if ms > 200 {
+                most = most.max(was.map_or(0.0, |w| wrap(seen - w).abs()));
+                late = late.max(wrap(is - seen).abs());
+            }
+            was = Some(seen);
+        }
+        assert!(most < 0.08 && late < 0.25, "steps {most}, behind {late}");
+    }
+
+    #[test]
     fn now_is_where_they_are_not_where_they_were() {
         let mut t = Track::default();
         for i in 0..400u32 {
@@ -664,6 +727,53 @@ mod tests {
             let (before, after) = (off(way, 0.0, 6.0, 0.0, false), off(way, way, 6.0, 0.0, false));
             assert!(after < before * 0.6 + 0.02, "on foot, {way} ms: {before} m, then {after} m");
         }
+    }
+
+    /// Someone who walks a winding way with stops, seen over a line that shakes and loses messages: how much their
+    /// speed changes from frame to frame at worst and on average, and how far off they are shown.
+    fn walked(hops: bool) -> (f32, f32, f32) {
+        let mut seed = 7u32;
+        let mut chance = move || { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 8) as f32 / (1u32 << 24) as f32 };
+        let speed = |t: f32| if t % 6.0 > 4.8 { 0.0 } else { 3.6 };
+        let (mut at, mut way) = ([0.0f32; 3], Vec::new());
+        for ms in 0..30_000u32 {
+            let t = ms as f32 / 1000.0;
+            let turn = (t * 1.3).sin() * 1.4;
+            let vel = [speed(t) * turn.cos(), speed(t) * turn.sin(), 0.0];
+            at = std::array::from_fn(|i| at[i] + vel[i] / 1000.0);
+            way.push((at, vel));
+        }
+        let mut coming: Vec<(f64, u32)> = (0..1800u32).map(|i| i * 16).filter_map(|t| {
+            let (lost, late) = (chance() < 0.08, chance());
+            (!lost).then(|| (f64::from(t) + 40.0 + f64::from(late * late * 45.0), t))
+        }).collect();
+        coming.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut t, mut next, mut last, mut all) = (Track { trip: 40.0, ..Track::default() }, 0, None::<([f32; 3], [f32; 3])>, Vec::new());
+        let mut off = 0.0;
+        for frame in 0..1700u32 {
+            let now = f64::from(frame) * 16.667;
+            while next < coming.len() && coming[next].0 <= now {
+                let (pos, vel) = way[coming[next].1 as usize];
+                t.add(State { time: coming[next].1, pos, vel, ..State::default() }, coming[next].0);
+                if hops { t.carry.0 = [0.0; 3] }
+                next += 1;
+            }
+            let Some(s) = t.now(now).filter(|_| frame > 200) else { continue };
+            off += distance(s.pos, way[(now as usize).min(way.len() - 1)].0);
+            let v = last.map_or([0.0; 3], |(p, _)| std::array::from_fn(|i| (s.pos[i] - p[i]) / 0.016_667));
+            if let Some((_, was)) = last { all.push(distance(v, was)) }
+            last = Some((s.pos, v));
+        }
+        all.remove(0);
+        (all.iter().copied().fold(0.0, f32::max), all.iter().sum::<f32>() / all.len() as f32, off / all.len() as f32)
+    }
+
+    #[test]
+    fn someone_on_foot_does_not_hop_with_each_message() {
+        let (before, after) = (walked(true), walked(false));
+        println!("changes of speed at worst, on average, and off by: {before:?}, then {after:?}");
+        assert!(after.0 < before.0 * 0.6 && after.1 < before.1 * 0.6, "{before:?}, then {after:?}");
+        assert!(after.2 < before.2 + 0.06, "{before:?}, then {after:?}");
     }
 
     #[test]
@@ -933,11 +1043,14 @@ mod tests {
         t.add(State { time: 220, pos: [0.0, 1.1, 0.0], vel: [0.0, -6.0, 0.0],
             heading: PI, ..State::default() }, 220.0);
         let reverse = t.now(230.0).unwrap();
-        assert!((reverse.pos[1] - 1.04).abs() < 0.001);
+        // Within a hand's width at once, and there a moment later.
+        assert!((reverse.pos[1] - 1.04).abs() < 0.21, "{:?}", reverse.pos);
         assert_eq!((reverse.vel[1], reverse.heading), (-6.0, PI));
         t.add(State { time: 240, pos: [0.0, 1.0, 0.0], ..State::default() }, 240.0);
         let stop = t.now(250.0).unwrap();
-        assert_eq!((stop.pos[1], stop.vel[1]), (1.0, 0.0));
+        assert!((stop.pos[1] - 1.0).abs() < 0.16 && stop.vel[1] == 0.0, "{:?}", stop.pos);
+        let later = t.now(650.0).unwrap();
+        assert!((later.pos[1] - 1.0).abs() < 0.005, "{:?}", later.pos);
     }
 
     #[test]

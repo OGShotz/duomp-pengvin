@@ -1,0 +1,825 @@
+//! The body as the other game draws it: how each bone is turned, put on the friend's character here.
+//!
+//! Every animation ends as pose data: how some 80 of a body's 560 bones are turned under the one before them. The game
+//! works out the rest from those (muscles, joints, clothes) and then builds the skeleton. The turns of a player's body
+//! are sent, and written into the pose data of their character before both steps, so its own game does the rest.
+//!
+//! All of it is from FasterMP (pose.rs, GPL-3.0-or-later): the places in the game, how the bones an animation moves are
+//! told from those that are worked out, and that the latter are never written, as bodies and shirts tear then. Ours
+//! only shows people on foot, goes in and out softly, and reads the player's own body by checked copies.
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
+
+use crate::game::{self, Entity};
+use crate::link::Id;
+use crate::world;
+
+pub const TAG: u8 = 62;
+const POSE: u8 = 1;
+const HEAD: usize = 2 + 4 + 8 + 2 + 4;
+/// All of one message; the line takes some 1200.
+const MOST: usize = 1000;
+/// Every other picture for one or two friends. The host passes on what goes to more, so then it is less.
+const EACH_MS: f64 = 30.0;
+const EACH_OF_MANY_MS: f64 = 45.0;
+/// So long after the game last drew a body this way it still counts as drawn so.
+const DRAWN_MS: f64 = 100.0;
+const OLD_MS: u128 = 400;
+const SOFT_MS: f64 = 200.0;
+const MOST_BONES: usize = 4095;
+/// Moved this much (metres) under its parent, a bone's place is sent too.
+const SHIFTED: f32 = 0.005;
+
+type Turn = [f32; 4];
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct Bone {
+    q: Turn,
+    t: [f32; 4],
+    s: [f32; 4],
+}
+
+fn mul(a: Turn, b: Turn) -> Turn {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+fn back(q: Turn) -> Turn { [-q[0], -q[1], -q[2], q[3]] }
+fn turned(q: Turn, v: [f32; 3]) -> [f32; 3] {
+    let r = mul(mul(q, [v[0], v[1], v[2], 0.0]), back(q));
+    [r[0], r[1], r[2]]
+}
+fn whole(q: Turn) -> Option<Turn> {
+    let n = q.iter().map(|v| v * v).sum::<f32>();
+    (0.8..1.2).contains(&n).then(|| q.map(|v| v / n.sqrt()))
+}
+fn between(a: Turn, b: Turn, t: f32) -> Turn {
+    let side = if (0..4).map(|k| a[k] * b[k]).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+    let mix: Turn = std::array::from_fn(|k| a[k] * side * (1.0 - t) + b[k] * t);
+    let n = mix.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if n > 0.001 { mix.map(|v| v / n) } else { b }
+}
+
+/// Three of the four numbers in 15 bits each; the largest follows from them.
+fn pack(q: Turn) -> [u8; 6] {
+    let big = (0..4).max_by(|&a, &b| q[a].abs().total_cmp(&q[b].abs())).unwrap_or(3);
+    let sign = if q[big] < 0.0 { -1.0 } else { 1.0 };
+    let mut bits = big as u64;
+    for (k, i) in (0..4).filter(|&i| i != big).enumerate() {
+        let v = (q[i] * sign * std::f32::consts::SQRT_2).clamp(-1.0, 1.0);
+        bits |= (((v + 1.0) * 16383.0).round() as u64) << (2 + 15 * k);
+    }
+    let b = bits.to_le_bytes();
+    [b[0], b[1], b[2], b[3], b[4], b[5]]
+}
+fn unpack(p: [u8; 6]) -> Turn {
+    let bits = u64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], p[5], 0, 0]);
+    let big = (bits & 3) as usize;
+    let (mut q, mut sum) = ([0.0f32; 4], 0.0);
+    for (k, i) in (0..4).filter(|&i| i != big).enumerate() {
+        q[i] = (((bits >> (2 + 15 * k)) & 0x7FFF) as f32 / 16383.0 - 1.0) / std::f32::consts::SQRT_2;
+        sum += q[i] * q[i];
+    }
+    q[big] = (1.0 - sum).max(0.0).sqrt();
+    q
+}
+
+/// Which body it is for: the model, how many bones everyone with it has, and a print of what hangs on what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Rig {
+    model: u64,
+    shared: u16,
+    print: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Pose {
+    turns: Vec<Option<Turn>>,
+    places: Vec<(u16, [f32; 3])>,
+}
+
+impl Pose {
+    fn encode(&self, time: u32, rig: Rig) -> Vec<u8> {
+        let mut b = Vec::with_capacity(MOST);
+        b.extend([TAG, POSE]);
+        b.extend(time.to_le_bytes());
+        b.extend(rig.model.to_le_bytes());
+        b.extend(rig.shared.to_le_bytes());
+        b.extend(rig.print.to_le_bytes());
+        let mut mask = vec![0u8; self.turns.len().div_ceil(8)];
+        self.turns.iter().enumerate().filter(|(_, q)| q.is_some()).for_each(|(i, _)| mask[i / 8] |= 1 << (i % 8));
+        b.extend(mask);
+        self.turns.iter().flatten().for_each(|q| b.extend(pack(*q)));
+        b.push(self.places.len() as u8);
+        for (i, p) in &self.places {
+            b.extend(i.to_le_bytes());
+            p.iter().for_each(|v| b.extend(((v * 1000.0).clamp(-32_000.0, 32_000.0).round() as i16).to_le_bytes()));
+        }
+        b
+    }
+
+    fn decode(b: &[u8]) -> Option<(u32, Rig, Pose)> {
+        let (head, rest) = b.split_at_checked(HEAD).filter(|_| b.len() <= MOST)?;
+        let long = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        let rig = Rig { model: u64::from(long(6)) | u64::from(long(10)) << 32, shared: u16::from_le_bytes([head[14], head[15]]), print: long(16) };
+        let shared = usize::from(rig.shared);
+        if head[..2] != [TAG, POSE] || !(4..=MOST_BONES).contains(&shared) {
+            return None;
+        }
+        let (mask, mut rest) = rest.split_at_checked(shared.div_ceil(8))?;
+        if shared % 8 != 0 && mask.last()? >> (shared % 8) != 0 {
+            return None;
+        }
+        let mut turns = vec![None; shared];
+        for (i, slot) in turns.iter_mut().enumerate().filter(|(i, _)| mask[i / 8] >> (i % 8) & 1 != 0) {
+            let (q, after) = rest.split_first_chunk::<6>()?;
+            rest = after;
+            let q6 = unpack(*q);
+            let odd = q6.iter().any(|v| v.abs() > q6[usize::from(q[0] & 3)].abs() + 0.01);
+            if odd && i < 4 { return None }
+            *slot = Some(q6).filter(|_| !odd);
+        }
+        let (n, rest) = rest.split_first()?;
+        if rest.len() != usize::from(*n) * 8 || *n > 6 {
+            return None;
+        }
+        let short = |c: &[u8], at: usize| i16::from_le_bytes([c[at], c[at + 1]]);
+        let places: Vec<(u16, [f32; 3])> = rest.chunks_exact(8)
+            .map(|c| (short(c, 0) as u16, std::array::from_fn(|k| f32::from(short(c, 2 + 2 * k)) / 1000.0))).collect();
+        places.iter().all(|p| p.0 < rig.shared).then_some((long(2), rig, Pose { turns, places }))
+    }
+
+    fn turn(&self, from: &Pose, i: usize, t: f32) -> Option<Turn> {
+        let to = (*self.turns.get(i)?)?;
+        Some(from.turns.get(i).copied().flatten().map_or(to, |was| between(was, to, t)))
+    }
+    fn place(&self, from: &Pose, i: u16, t: f32) -> Option<[f32; 3]> {
+        let find = |p: &Pose| p.places.iter().find(|p| p.0 == i).map(|p| p.1);
+        let to = find(self)?;
+        Some(find(from).map_or(to, |was| std::array::from_fn(|k| was[k] + (to[k] - was[k]) * t)))
+    }
+    fn mixed(&self, from: &Pose, t: f32) -> Pose {
+        Pose {
+            turns: (0..self.turns.len()).map(|i| self.turn(from, i, t)).collect(),
+            places: self.places.iter().filter_map(|p| Some((p.0, self.place(from, p.0, t)?))).collect(),
+        }
+    }
+}
+
+/// What the game's own steps have shown of a rig's bones.
+struct Bones {
+    /// Worked out by the game from the others: never sent, never written.
+    driven: Vec<AtomicBool>,
+    animated: Vec<AtomicBool>,
+    seen: AtomicUsize,
+}
+/// A body has some six of these steps a frame, each for other bones.
+const STEPS_TO_KNOW: usize = 60;
+
+impl Bones {
+    fn new(shared: usize) -> Bones {
+        let none = || (0..shared).map(|_| AtomicBool::new(false)).collect();
+        Bones { driven: none(), animated: none(), seen: AtomicUsize::new(0) }
+    }
+    fn known(&self) -> bool { self.seen.load(Relaxed) >= STEPS_TO_KNOW }
+    fn is(all: &[AtomicBool], i: usize) -> bool { all.get(i).is_some_and(|b| b.load(Relaxed)) }
+    fn moves(&self, i: usize) -> bool { !Self::is(&self.driven, i) && (i < 4 || Self::is(&self.animated, i)) }
+}
+
+static BONES: Mutex<Vec<(Rig, Arc<Bones>)>> = Mutex::new(Vec::new());
+fn bones_of(rig: Rig) -> Arc<Bones> {
+    let mut all = BONES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, b)) = all.iter().find(|b| b.0 == rig) {
+        return b.clone();
+    }
+    if all.len() >= 32 { all.remove(0); }
+    let b = Arc::new(Bones::new(rig.shared.into()));
+    all.push((rig, b.clone()));
+    b
+}
+
+#[derive(Clone)]
+struct Target {
+    from: Arc<Pose>,
+    to: Arc<Pose>,
+    began: Instant,
+    gap: f32,
+    weight: f32,
+    bones: Arc<Bones>,
+    drawn: Arc<AtomicBool>,
+}
+impl Target {
+    fn part(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.began).as_secs_f32() / self.gap.max(0.001)).clamp(0.0, 1.0)
+    }
+}
+
+type Known = HashMap<usize, (Arc<Bones>, Option<Target>)>;
+/// By the address of a skeleton: whose bones are learned, and what they are to show. Made anew each frame.
+static NOW: RwLock<Option<(Instant, Arc<Known>)>> = RwLock::new(None);
+static ANY: AtomicBool = AtomicBool::new(false);
+/// While the game's scripts stand still, bodies come and go without a word: nothing is written then.
+const HELD_MS: u128 = 250;
+static SHOWN: AtomicUsize = AtomicUsize::new(0);
+
+fn known_of(skeleton: usize) -> Option<(Arc<Bones>, Option<Target>)> {
+    if !ANY.load(Relaxed) {
+        return None;
+    }
+    // One of the game's threads never waits here.
+    let now = NOW.try_read().ok()?;
+    let (at, known) = now.as_ref()?;
+    known.get(&skeleton).filter(|_| at.elapsed().as_millis() < HELD_MS).cloned()
+}
+
+/// A skeleton's buffer, and how many bones it has in common with others of its model, and in all.
+///
+/// # Safety
+/// It is one the game is working on.
+unsafe fn shape(skeleton: usize) -> Option<(usize, usize, usize)> {
+    // SAFETY: by the caller; laid out as title+4FB4F10 reads it.
+    unsafe {
+        let buffer = *(skeleton as *const usize);
+        let shared = *((skeleton + 0x1D0) as *const u32) as usize;
+        let n = *((skeleton + 0x1D8) as *const u32) as usize;
+        (buffer != 0 && shared <= n && n < 4096).then_some((buffer, shared, n))
+    }
+}
+
+/// Where a bone's turn and place are in the pose data, for those it has room for.
+///
+/// # Safety
+/// `map` is the pose data's, and the skeleton has more than `i` bones.
+unsafe fn slots(frame: usize, map: usize, i: usize) -> [Option<*mut Turn>; 2] {
+    // SAFETY: by the caller; laid out as title+4DA5A80 reads it.
+    let [t, q] = unsafe { ((map + 12 * i) as *const [u16; 2]).read_unaligned() };
+    [q, t].map(|v| (v & 0x8000 == 0).then(|| (frame + 4 * usize::from(v)) as *mut Turn))
+}
+
+/// The first two carry the whole body and may be far off; of the others only a small shift is taken.
+fn near_enough(i: usize, is: Turn, to: [f32; 3]) -> bool {
+    if i < 2 {
+        return to.iter().map(|v| v * v).sum::<f32>() <= 1.6 * 1.6;
+    }
+    let long = is[..3].iter().map(|v| v * v).sum::<f32>();
+    let off = (0..3).map(|k| (to[k] - is[k]).powi(2)).sum::<f32>();
+    long.is_finite() && off <= (0.15 * 0.15 * long).max(SHIFTED * SHIFTED)
+}
+
+/// # Safety
+/// The skeleton, its pose data and its map are those the game is about to build it from.
+unsafe fn write(skeleton: usize, frame: usize, map: usize, t: &Target) {
+    let now = Instant::now();
+    let (part, weight) = (t.part(now), t.weight);
+    // SAFETY: by the caller.
+    unsafe {
+        let Some((_, shared, _)) = shape(skeleton).filter(|_| frame != 0 && map != 0) else { return };
+        // One that is worked out, written before it is known as such, would never be known.
+        if shared != t.to.turns.len() || shared != t.bones.driven.len() || !t.bones.known() || !(weight > 0.0) {
+            return;
+        }
+        for i in (0..shared).filter(|i| t.bones.moves(*i)) {
+            let (Some(q), Some(slot)) = (t.to.turn(&t.from, i, part), slots(frame, map, i)[0]) else { continue };
+            let is = slot.read_unaligned();
+            match whole(is) {
+                Some(is) if weight < 1.0 => slot.write_unaligned(between(is, q, weight)),
+                None if weight < 1.0 => {}
+                _ => slot.write_unaligned(q),
+            }
+        }
+        for (i, _) in &t.to.places {
+            let n = usize::from(*i);
+            let (true, Some(p), Some(slot)) = (t.bones.moves(n), t.to.place(&t.from, *i, part), slots(frame, map, n)[1]) else { continue };
+            let is = slot.read_unaligned();
+            if is[..3].iter().all(|v| v.is_finite()) && near_enough(n, is, p) {
+                let [x, y, z] = std::array::from_fn(|k| is[k] + (p[k] - is[k]) * weight.min(1.0));
+                slot.write_unaligned([x, y, z, 0.0]);
+            }
+        }
+    }
+    SHOWN.fetch_add(1, Relaxed);
+    t.drawn.store(true, Relaxed);
+}
+
+const ENTRY: usize = 19;
+/// Builds a skeleton from its pose data: `(skeleton, pose data, map, ..)`.
+const BUILDS: usize = 0x4DA_5740;
+const BUILDS_IS: [u8; ENTRY] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x28, 1, 0, 0];
+/// Works out muscles, joints and clothes: `(job)`, with the pose data at +28h, the skeleton at [[+40h]+40h] and each
+/// bone's places at [[+48h]]+20h.
+const DRIVES: usize = 0x48B_3530;
+const DRIVES_IS: [u8; ENTRY] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xC8, 0, 0, 0];
+const SKELETON: usize = 0x4E2_58A0;
+const SKELETON_IS: [u8; 8] = [0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE];
+static BUILD_ON: AtomicUsize = AtomicUsize::new(0);
+static DRIVE_ON: AtomicUsize = AtomicUsize::new(0);
+
+extern "win64" fn builds(skeleton: usize, frame: usize, map: usize, more: usize) -> usize {
+    if let Some((_, Some(t))) = known_of(skeleton) {
+        // Once more: for a body far off the step before is left out.
+        // SAFETY: what the game builds it from in a moment.
+        unsafe { write(skeleton, frame, map, &t) };
+    }
+    // SAFETY: the game's own function by way of its first bytes, set before this could be called.
+    let on: extern "win64" fn(usize, usize, usize, usize) -> usize = unsafe { std::mem::transmute(BUILD_ON.load(Acquire)) };
+    on(skeleton, frame, map, more)
+}
+
+extern "win64" fn drives(job: usize) -> usize {
+    // SAFETY: as above.
+    let on: extern "win64" fn(usize) -> usize = unsafe { std::mem::transmute(DRIVE_ON.load(Acquire)) };
+    if !ANY.load(Relaxed) {
+        return on(job);
+    }
+    // SAFETY: a job the game is running, read as it does itself.
+    let parts = unsafe {
+        let word = |at: usize| *(at as *const usize);
+        let (frame, who, map) = (word(job + 0x28), word(job + 0x40), word(job + 0x48));
+        if frame == 0 || who == 0 || map == 0 || word(map) == 0 { None } else { Some((word(who + 0x40), frame, word(map) + 0x20)) }
+    };
+    let Some((skeleton, frame, map)) = parts.filter(|p| p.0 != 0) else { return on(job) };
+    let Some((bones, target)) = known_of(skeleton) else { return on(job) };
+    if let Some(t) = &target {
+        // SAFETY: the job's own.
+        unsafe { write(skeleton, frame, map, t) };
+    }
+    // SAFETY: the job's own.
+    unsafe { learned(skeleton, frame, map, &bones, || on(job)) }
+}
+
+/// Lets the game work the others out and sees which those are: empty before, and not after.
+///
+/// # Safety
+/// As [`write`].
+unsafe fn learned(skeleton: usize, frame: usize, map: usize, bones: &Bones, run: impl FnOnce() -> usize) -> usize {
+    // SAFETY: by the caller.
+    let Some((_, shared, _)) = (unsafe { shape(skeleton) }).filter(|s| s.1 == bones.driven.len()) else { return run() };
+    // SAFETY: by the caller.
+    let set = |i: usize| unsafe { slots(frame, map, i)[0].map(|p| p.cast::<u32>().read_unaligned() != u32::MAX) };
+    // On the stack: this is one of the game's threads, which has nothing of ours.
+    let mut before = [0u64; MOST_BONES / 64 + 1];
+    (0..shared).filter(|i| set(*i) == Some(true)).for_each(|i| before[i / 64] |= 1 << (i % 64));
+    let result = run();
+    for i in (0..shared).filter(|i| set(*i) == Some(true)) {
+        let was = before[i / 64] >> (i % 64) & 1 != 0;
+        (if was { &bones.animated } else { &bones.driven })[i].store(true, Relaxed);
+    }
+    bones.seen.fetch_add(1, Relaxed);
+    result
+}
+
+/// Puts the two hooks in, once. Whatever keeps them out is told, and poses stay as they were.
+fn hooked() -> bool {
+    static DONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DONE.get_or_init(|| {
+        let put = || -> Result<(), &'static str> {
+            let base = world::base().ok_or("another build of the game")?;
+            if world::bytes(base + SKELETON, 8).is_none_or(|b| b != SKELETON_IS) { return Err("other code at the look-up of a skeleton") }
+            for (at, is, on, to) in [(DRIVES, &DRIVES_IS, &DRIVE_ON, drives as *const () as usize), (BUILDS, &BUILDS_IS, &BUILD_ON, builds as *const () as usize)] {
+                if world::bytes(base + at, ENTRY).is_none_or(|b| b != is) { return Err("other code where bodies are built") }
+                on.store(crate::patch::beginning(is, base + at + ENTRY).ok_or("no memory")?, Release);
+                crate::patch::hook(base + at, is, to)?;
+            }
+            Ok(())
+        };
+        let done = put();
+        crate::arms::told("body movements", done.err().unwrap_or("ready"));
+        done.is_ok()
+    })
+}
+
+fn skeleton_of(e: Entity) -> Option<usize> {
+    let (base, object) = (world::base()?, world::place_of(e)?);
+    crate::safely::locked(|| {
+        // SAFETY: the game's own look-up, checked in `hooked`, for something it just gave; it only reads.
+        unsafe { crate::safely::call("the look-up of a skeleton", base + SKELETON, [object as u64]) }
+    })?.map(|s| s as usize).filter(|s| *s != 0)
+}
+
+/// A body as it is drawn, by checked copies: how each bone hangs on its parent, and how far each reaches.
+struct Seen {
+    skeleton: usize,
+    shared: usize,
+    print: u32,
+    parts: Vec<(Option<Turn>, [f32; 3])>,
+    reach: Vec<f32>,
+}
+
+fn word(b: &[u8], at: usize) -> usize {
+    b[at..at + 8].iter().rev().fold(0, |n, v| n << 8 | usize::from(*v))
+}
+
+fn look(e: Entity) -> Option<Seen> {
+    let skeleton = skeleton_of(e)?;
+    let head = world::bytes(skeleton, 0x1DC)?;
+    let half = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as usize;
+    let (buffer, shared, n) = (word(&head, 0), half(0x1D0), half(0x1D8));
+    if buffer == 0 || !(4..=n).contains(&shared) || n >= 4096 {
+        return None;
+    }
+    let table = world::bytes(word(&head, 0x18).checked_add(0x40)?, 8).map(|b| word(&b, 0))?;
+    let parents: Vec<Option<usize>> = world::bytes(table, shared * 2)?.chunks_exact(2).enumerate()
+        .map(|(i, c)| usize::try_from(i16::from_le_bytes([c[0], c[1]])).ok().filter(|p| *p < i)).collect();
+    let bones: Vec<Bone> = world::bytes(buffer + 48 * (n + 1), 48 * shared)?.chunks_exact(48).map(|c| {
+        let f: [f32; 12] = std::array::from_fn(|i| f32::from_le_bytes([c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]]));
+        Bone { q: [f[0], f[1], f[2], f[3]], t: [f[4], f[5], f[6], f[7]], s: [f[8], f[9], f[10], f[11]] }
+    }).collect();
+    let (parts, reach) = hangs(&parents, &bones);
+    parts[..4].iter().all(|p| p.0.is_some()).then(|| Seen { skeleton, shared, print: print(&parents), parts, reach })
+}
+
+fn hangs(parents: &[Option<usize>], bones: &[Bone]) -> (Vec<(Option<Turn>, [f32; 3])>, Vec<f32>) {
+    let parts = parents.iter().zip(bones).map(|(p, b)| {
+        let Some(up) = p.map(|p| &bones[p]) else { return (whole(b.q), [b.t[0], b.t[1], b.t[2]]) };
+        let Some(q) = whole(up.q).map(back) else { return (None, [0.0; 3]) };
+        let at = turned(q, std::array::from_fn(|k| b.t[k] - up.t[k]));
+        (whole(mul(q, b.q)).filter(|_| at.iter().all(|v| v.is_finite())), at)
+    }).collect();
+    let mut reach = vec![0.0f32; bones.len()];
+    for (i, b) in bones.iter().enumerate() {
+        let mut up = parents[i];
+        for _ in 0..64 {
+            let Some(p) = up else { break };
+            let off = (0..3).map(|k| (b.t[k] - bones[p].t[k]).powi(2)).sum::<f32>().sqrt();
+            if off.is_finite() { reach[p] = reach[p].max(off) }
+            up = parents[p];
+        }
+    }
+    (parts, reach)
+}
+
+fn print(parents: &[Option<usize>]) -> u32 {
+    let all = (parents.len() as u32).to_le_bytes().into_iter().chain(parents.iter().flat_map(|p| p.map_or(u16::MAX, |p| p as u16).to_le_bytes()));
+    all.fold(0x811C_9DC5, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+/// What to send of a body: the turn of every bone an animation moves, as many as fit, those that move most of it
+/// first; and the places of the first two and of a few that shift.
+fn chosen(parts: &[(Option<Turn>, [f32; 3])], reach: &[f32], shifts: &[bool], bones: &Bones) -> Pose {
+    let mut places: Vec<usize> = (0..parts.len()).filter(|i| *i < 2 || shifts.get(*i) == Some(&true) && bones.moves(*i)).collect();
+    let first = places.len().min(2);
+    places[first..].sort_by(|a, b| reach[*b].total_cmp(&reach[*a]));
+    places.truncate(6);
+    let room = (MOST - HEAD - parts.len().div_ceil(8) - 1 - 8 * places.len()) / 6;
+    let mut turns: Vec<usize> = (0..parts.len()).filter(|i| parts[*i].0.is_some() && bones.moves(*i)).collect();
+    if turns.len() > room {
+        turns.sort_by(|a, b| (*b < 4).cmp(&(*a < 4)).then(reach[*b].total_cmp(&reach[*a])));
+        turns.truncate(room);
+    }
+    let mut all = vec![None; parts.len()];
+    turns.into_iter().for_each(|i| all[i] = parts[i].0);
+    Pose { turns: all, places: places.into_iter().map(|i| (i as u16, parts[i].1)).collect() }
+}
+
+struct Theirs {
+    time: u32,
+    rig: Rig,
+    from: Arc<Pose>,
+    to: Arc<Pose>,
+    at: Instant,
+    gap: f32,
+}
+
+/// Whose body this is here, and whether it may show what was sent for it now.
+pub struct Shown {
+    pub id: Id,
+    pub body: Entity,
+    pub may: bool,
+}
+
+struct Soft {
+    body: Entity,
+    weight: f32,
+    drawn: Arc<AtomicBool>,
+    drawn_at: f64,
+}
+
+#[derive(Default)]
+pub struct Poses {
+    sent_at: f64,
+    own: Option<(Entity, Rig)>,
+    rig_at: f64,
+    before: Vec<[f32; 3]>,
+    shifts: Vec<bool>,
+    theirs: HashMap<Id, Theirs>,
+    soft: HashMap<Id, Soft>,
+    ran: f64,
+    first: Option<f64>,
+    /// Kept a while, so that nothing is ever freed on one of the game's threads that still had it.
+    old: VecDeque<(Instant, Arc<Known>)>,
+}
+
+impl Poses {
+    pub fn hear(&mut self, from: Id, p: &[u8]) -> bool {
+        if p.first() != Some(&TAG) {
+            return false;
+        }
+        let Some((time, rig, pose)) = Pose::decode(p) else { return true };
+        let (now, to) = (Instant::now(), Arc::new(pose));
+        let new = match self.theirs.get(&from).filter(|t| t.rig == rig && now.duration_since(t.at).as_millis() < OLD_MS) {
+            Some(t) if time.wrapping_sub(t.time) as i32 <= 0 => return true,
+            // It goes on from what is shown right now, not from what was to be shown in the end.
+            Some(t) => {
+                let gap = now.duration_since(t.at).as_secs_f32();
+                let part = (gap / t.gap).clamp(0.0, 1.0);
+                let shown = if part >= 1.0 { t.to.clone() } else { Arc::new(t.to.mixed(&t.from, part)) };
+                Theirs { time, rig, from: shown, to, at: now, gap: gap.clamp(0.02, 0.15) }
+            }
+            None => Theirs { time, rig, from: to.clone(), to, at: now, gap: 0.05 },
+        };
+        self.theirs.insert(from, new);
+        true
+    }
+
+    /// Once per frame. `own`: the player's body, if somebody is near enough to see it, and it is on foot.
+    pub fn run(&mut self, now: f64, time: u32, own: Option<Entity>, all: &[Shown]) -> Option<Vec<u8>> {
+        if own.is_none() && all.is_empty() || !hooked() {
+            self.clear();
+            return None;
+        }
+        let gone = (now - std::mem::replace(&mut self.ran, now)).clamp(0.0, 100.0);
+        let each = if all.len() > 2 { EACH_OF_MANY_MS } else { EACH_MS };
+        let mut known = Known::new();
+        let mut out = None;
+        if let Some(me) = own {
+            if self.own.is_none_or(|o| o.0 != me) || now - self.rig_at > 2000.0 {
+                self.rig_at = now;
+                self.own = look(me).map(|s| (me, Rig { model: game::model(me), shared: s.shared as u16, print: s.print }));
+            }
+            if let Some((_, rig)) = self.own {
+                let bones = bones_of(rig);
+                if now - self.sent_at >= each && bones.known() && let Some(s) = look(me).filter(|s| (s.shared as u16, s.print) == (rig.shared, rig.print)) {
+                    self.sent_at = now;
+                    self.watch(&s);
+                    out = Some(chosen(&s.parts, &s.reach, &self.shifts, &bones).encode(time, rig));
+                }
+                if let Some(s) = skeleton_of(me) { known.insert(s, (bones, None)); }
+            }
+        }
+        self.soft.retain(|id, s| all.iter().any(|a| a.id == *id && a.body == s.body));
+        for a in all {
+            let Some(t) = self.theirs.get(&a.id).filter(|t| t.at.elapsed().as_millis() < OLD_MS) else {
+                self.soft.remove(&a.id);
+                continue;
+            };
+            let step = (gone / SOFT_MS) as f32;
+            let soft = self.soft.entry(a.id).or_insert_with(|| Soft { body: a.body, weight: 0.0, drawn: Arc::default(), drawn_at: f64::MIN });
+            if soft.drawn.swap(false, Relaxed) { soft.drawn_at = now }
+            let weight = &mut soft.weight;
+            let fresh = t.at.elapsed().as_millis() < OLD_MS / 2;
+            *weight = (*weight + if a.may && fresh { step } else { -step }).clamp(0.0, 1.0);
+            if game::model(a.body) != t.rig.model { continue }
+            let Some(s) = skeleton_of(a.body) else { continue };
+            // The same model with other bones isn't written to.
+            // SAFETY: just given by the game, on its own script thread.
+            if unsafe { shape(s) }.is_none_or(|s| s.1 != usize::from(t.rig.shared)) { continue }
+            let bones = bones_of(t.rig);
+            let target = (*weight > 0.0).then(|| Target { from: t.from.clone(), to: t.to.clone(), began: t.at, gap: t.gap, weight: *weight, bones: bones.clone(), drawn: soft.drawn.clone() });
+            known.insert(s, (bones, target));
+        }
+        ANY.store(!known.is_empty(), Relaxed);
+        self.now(Some((Instant::now(), Arc::new(known))));
+        if self.first.is_none() && SHOWN.load(Relaxed) > 0 { self.first = Some(now) }
+        out
+    }
+
+    fn now(&mut self, known: Option<(Instant, Arc<Known>)>) {
+        while self.old.front().is_some_and(|o| o.0.elapsed().as_secs() >= 2) { self.old.pop_front(); }
+        let was = std::mem::replace(&mut *NOW.write().unwrap_or_else(|e| e.into_inner()), known);
+        self.old.extend(was.map(|w| (Instant::now(), w.1)));
+    }
+
+    fn watch(&mut self, s: &Seen) {
+        if self.before.len() != s.parts.len() {
+            self.shifts = vec![false; s.parts.len()];
+        } else {
+            for (i, (was, is)) in self.before.iter().zip(&s.parts).enumerate() {
+                self.shifts[i] |= crate::motion::distance(*was, is.1) > SHIFTED;
+            }
+        }
+        self.before = s.parts.iter().map(|p| p.1).collect();
+    }
+
+    /// Whether the game draws them wholly as they are over there: then their legs go with the way they really went.
+    pub fn whole(&self, now: f64, id: Id) -> bool {
+        self.soft.get(&id).is_some_and(|s| s.weight >= 1.0 && now - s.drawn_at < DRAWN_MS)
+    }
+
+    /// When the first body was shown this way.
+    pub fn since(&self) -> Option<f64> { self.first }
+
+    pub fn clear(&mut self) {
+        if ANY.swap(false, Relaxed) {
+            self.now(None);
+        }
+        self.soft.clear();
+    }
+
+    pub fn line(&self) -> String {
+        let bones = self.own.map(|o| bones_of(o.1));
+        let count = |f: fn(&Bones) -> &Vec<AtomicBool>| bones.as_ref().map_or(0, |b| f(b).iter().filter(|b| b.load(Relaxed)).count());
+        format!("poses: own bones {} moved {} worked out {}, heard of {}, shown {}", self.own.map_or(0, |o| o.1.shared), count(|b| &b.animated), count(|b| &b.driven),
+            self.theirs.len(), SHOWN.load(Relaxed))
+    }
+}
+
+/// Twice in a row the game ended soon after the first body was shown: then they are switched off. Kept in a small file
+/// that is there only for the first minutes.
+pub struct Trial(std::path::PathBuf, bool);
+impl Trial {
+    const LONG_MS: f64 = 120_000.0;
+    pub fn new(dir: &std::path::Path) -> Trial { Trial(dir.join("poses-tried.txt"), false) }
+    fn times(&self) -> u32 { std::fs::read_to_string(&self.0).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0) }
+    /// At the start: whether they went wrong twice. It is forgotten then, so they can be switched on again.
+    pub fn failed(&self) -> bool {
+        let failed = self.times() >= 2;
+        if failed { let _ = std::fs::remove_file(&self.0); }
+        failed
+    }
+    pub fn watch(&mut self, now: f64, since: Option<f64>) {
+        match since {
+            Some(t) if !self.1 && now - t < Self::LONG_MS => {
+                let _ = std::fs::write(&self.0, (self.times() + 1).to_string());
+                self.1 = true;
+            }
+            Some(t) if self.1 && now - t >= Self::LONG_MS => self.fine(),
+            _ => {}
+        }
+    }
+    pub fn fine(&mut self) {
+        if std::mem::take(&mut self.1) { let _ = std::fs::remove_file(&self.0); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn about(axis: usize, angle: f32) -> Turn {
+        let mut q = [0.0, 0.0, 0.0, (angle / 2.0).cos()];
+        q[axis] = (angle / 2.0).sin();
+        q
+    }
+    fn alike(a: Turn, b: Turn) -> bool { (0..4).map(|k| a[k] * b[k]).sum::<f32>().abs() > 0.99999 }
+
+    #[test]
+    fn a_pose_survives_the_trip_and_bad_ones_are_refused() {
+        let rig = Rig { model: 0x0D7B_1140_0000_0001, shared: 563, print: 0xABCD_EF01 };
+        let turns: Vec<Option<Turn>> = (0..563).map(|i| (i < 4 || i % 7 == 0).then(|| about(i % 3, i as f32 * 0.37 - 3.0))).collect();
+        let pose = Pose { turns, places: vec![(0, [0.0, 0.1, -0.95]), (1, [0.0; 3]), (77, [0.034, -0.2, 0.001])] };
+        let b = pose.encode(9, rig);
+        assert!(b.len() < 700, "{}", b.len());
+        let (time, r, got) = Pose::decode(&b).unwrap();
+        assert_eq!((time, r, got.places.len()), (9, rig, 3));
+        assert!(pose.turns.iter().zip(&got.turns).all(|(a, b)| match (a, b) { (Some(a), Some(b)) => alike(*a, *b), (None, None) => true, _ => false }));
+        assert!(pose.places.iter().zip(&got.places).all(|(a, b)| a.0 == b.0 && crate::motion::distance(a.1, b.1) < 0.001));
+        assert!((0..b.len()).all(|n| Pose::decode(&b[..n]).is_none()) && Pose::decode(&[&b[..], &[0]].concat()).is_none());
+        let mut seed = 5u32;
+        for _ in 0..3000 {
+            let mut c = b.clone();
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let at = seed as usize / 7 % c.len();
+                c[at] = (seed >> 24) as u8;
+            }
+            if let Some((_, r, p)) = Pose::decode(&c) {
+                assert!(p.turns.len() == usize::from(r.shared) && p.turns.iter().flatten().all(|q| whole(*q).is_some()) && p.places.iter().all(|p| p.0 < r.shared));
+            }
+        }
+    }
+
+    #[test]
+    fn how_bones_hang_puts_them_together_again() {
+        let parents = [None, Some(0), Some(1), Some(1), Some(3)];
+        let own = [(about(2, 0.4), [0.0, 0.0, 1.0]), (about(0, 0.2), [0.0, 0.1, 0.0]), (about(1, -0.7), [0.2, 0.0, 0.3]), (about(1, 0.9), [-0.2, 0.0, 0.3]), (about(0, 1.5), [0.0, 0.0, -0.4])];
+        let mut bones: Vec<Bone> = Vec::new();
+        for (p, (q, t)) in parents.iter().zip(own) {
+            let (uq, ut) = p.map_or(([0.0, 0.0, 0.0, 1.0], [0.0; 4]), |p: usize| (bones[p].q, bones[p].t));
+            let at = turned(uq, t);
+            bones.push(Bone { q: mul(uq, q), t: [ut[0] + at[0], ut[1] + at[1], ut[2] + at[2], 0.0], s: [1.0; 4] });
+        }
+        let (parts, reach) = hangs(&parents, &bones);
+        for (p, (q, t)) in parts.iter().zip(own) {
+            assert!(alike(p.0.unwrap(), q) && crate::motion::distance(p.1, t) < 1e-5, "{p:?} {t:?}");
+        }
+        assert!(reach[0] > reach[3] && reach[3] > 0.39 && reach[4] == 0.0);
+        assert_ne!(print(&parents), print(&[None, Some(0), Some(1), Some(2), Some(3)]));
+    }
+
+    /// A body as the game has it while it builds one: five bones in its pose data, the last worked out by it.
+    struct Pretend {
+        skeleton: Vec<u64>,
+        frame: Vec<Turn>,
+        map: Vec<u16>,
+        _buffer: Vec<u64>,
+    }
+    fn pretend() -> Pretend {
+        let buffer = vec![0u64; 8];
+        let mut skeleton = vec![0u64; 0x200 / 8];
+        skeleton[0] = buffer.as_ptr() as u64;
+        (skeleton[0x1D0 / 8], skeleton[0x1D8 / 8]) = (5, 5);
+        // Turns in the even places, places in the odd ones; the third bone has room for none.
+        let map = (0..5u16).flat_map(|i| [(i * 2 + 1) * 4, i * 2 * 4, 0, 0, 0, 0].map(|v| if i == 2 { 0x8000 } else { v })).collect();
+        let mut frame = vec![[0.0, 0.0, 0.0, 1.0]; 10];
+        frame[8] = [f32::from_bits(u32::MAX); 4];
+        (0..5).for_each(|i| frame[i * 2 + 1] = [0.1, 0.0, 0.0, 0.0]);
+        Pretend { skeleton, frame, map, _buffer: buffer }
+    }
+
+    #[test]
+    fn only_what_an_animation_moves_is_written_and_only_once_that_is_known() {
+        let mut p = pretend();
+        let bones = Arc::new(Bones::new(5));
+        let (s, f, m) = (p.skeleton.as_ptr() as usize, p.frame.as_mut_ptr() as usize, p.map.as_ptr() as usize);
+        let to = Arc::new(Pose { turns: vec![Some(about(0, 1.0)); 5], places: vec![(0, [0.0, 0.2, -1.0]), (3, [9.0, 0.0, 0.0])] });
+        let t = |weight: f32| Target { from: to.clone(), to: to.clone(), began: Instant::now(), gap: 0.05, weight, bones: bones.clone(), drawn: Arc::default() };
+        let none = [0.0, 0.0, 0.0, 1.0];
+        let frame = |i: usize| unsafe { ((f + i * 16) as *const Turn).read_volatile() };
+        let reset = || unsafe { ((f + 8 * 16) as *mut Turn).write_volatile([f32::from_bits(u32::MAX); 4]) };
+        // SAFETY: the pretend body above.
+        unsafe {
+            write(s, f, m, &t(1.0));
+            assert_eq!(frame(0), none, "nothing before it is known");
+            for _ in 0..STEPS_TO_KNOW {
+                reset();
+                assert_eq!(learned(s, f, m, &bones, || { ((f + 8 * 16) as *mut Turn).write_volatile(none); 7 }), 7);
+            }
+            assert!(bones.known() && !bones.moves(4) && bones.moves(3));
+            write(s, f, m, &t(0.5));
+            assert!(alike(frame(0), about(0, 0.5)), "half way: {:?}", frame(0));
+            write(s, f, m, &t(1.0));
+        }
+        assert!(alike(frame(0), about(0, 1.0)) && alike(frame(6), about(0, 1.0)) && frame(8) == none, "the last is worked out");
+        assert_eq!((frame(1), frame(7)), ([0.0, 0.2, -1.0, 0.0], [0.1, 0.0, 0.0, 0.0]), "nine metres off is no place for a bone");
+        assert_eq!(frame(4), none, "one without room");
+        // Another body at the same address.
+        p.skeleton[0x1D0 / 8] = 4;
+        unsafe { write(p.skeleton.as_ptr() as usize, f, m, &Target { to: Arc::new(Pose { turns: vec![Some(none); 5], places: vec![] }), ..t(1.0) }) };
+        assert!(alike(frame(0), about(0, 1.0)));
+    }
+
+    #[test]
+    fn it_goes_on_from_what_is_shown_and_old_ones_are_dropped() {
+        let rig = Rig { model: 1, shared: 4, print: 2 };
+        let say = |time: u32, angle: f32| Pose { turns: vec![Some(about(2, angle)); 4], places: vec![(0, [0.0; 3])] }.encode(time, rig);
+        let mut p = Poses::default();
+        assert!(p.hear(1, &say(100, 0.0)) && p.hear(1, &say(90, 3.0)) && p.hear(1, &say(100, 3.0)) && !p.hear(1, &[1, 2]));
+        assert!(alike(p.theirs[&1].to.turns[0].unwrap(), about(2, 0.0)));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        p.hear(1, &say(130, 1.0));
+        p.hear(1, &say(135, 2.0));
+        let t = &p.theirs[&1];
+        assert!(alike(t.to.turns[0].unwrap(), about(2, 2.0)) && !alike(t.from.turns[0].unwrap(), about(2, 1.0)), "{:?}", t.from);
+        // After a restart of their game the clock begins anew.
+        p.theirs.get_mut(&1).unwrap().at = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap();
+        p.hear(1, &say(5, 0.5));
+        assert_eq!(p.theirs[&1].time, 5);
+    }
+
+    #[test]
+    fn a_body_counts_as_whole_only_while_the_game_draws_it_so() {
+        let (mut p, drawn) = (Poses::default(), Arc::new(AtomicBool::new(true)));
+        let mut soft = |weight: f32, drawn_at: f64| p.soft.insert(1, Soft { body: Entity::default(), weight, drawn: drawn.clone(), drawn_at });
+        soft(1.0, 1000.0);
+        assert!(p.whole(1050.0, 1) && !p.whole(1200.0, 1) && !p.whole(1050.0, 2));
+        let mut soft = |weight: f32, drawn_at: f64| p.soft.insert(1, Soft { body: Entity::default(), weight, drawn: drawn.clone(), drawn_at });
+        soft(0.9, 1000.0);
+        assert!(!p.whole(1050.0, 1));
+    }
+
+    #[test]
+    fn what_goes_over_fits_whatever_a_body_has() {
+        let bones = Bones::new(600);
+        bones.animated.iter().for_each(|b| b.store(true, Relaxed));
+        let parts = vec![(Some(about(1, 0.3)), [0.0, 0.0, 0.1]); 600];
+        let reach: Vec<f32> = (0..600).map(|i| if i % 50 == 0 { 1.0 } else { 0.01 }).collect();
+        let p = chosen(&parts, &reach, &[true; 600], &bones);
+        assert!(p.encode(0, Rig { model: 1, shared: 600, print: 1 }).len() <= MOST && p.places.len() == 6);
+        assert!((0..4).chain((0..600).step_by(50)).all(|i| p.turns[i].is_some()));
+        (100..600).for_each(|i| bones.driven[i].store(true, Relaxed));
+        assert_eq!(chosen(&parts, &reach, &[false; 600], &bones).turns.iter().flatten().count(), 100);
+    }
+
+    #[test]
+    fn after_two_bad_ends_they_are_off_and_a_good_run_forgets_the_first() {
+        let dir = std::env::temp_dir().join(format!("duomp-poses-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ends = |good: bool| {
+            let mut t = Trial::new(&dir);
+            let failed = t.failed();
+            t.watch(1000.0, None);
+            t.watch(2000.0, Some(2000.0));
+            t.watch(3000.0, Some(2000.0));
+            if good { t.watch(200_000.0, Some(2000.0)) }
+            failed
+        };
+        assert_eq!([ends(false), ends(true), ends(false), ends(false), ends(true), ends(false)], [false, false, false, false, true, false]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

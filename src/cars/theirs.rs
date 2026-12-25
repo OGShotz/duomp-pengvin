@@ -83,9 +83,11 @@ pub(super) fn kind(e: Entity) -> Option<(u8, u8)> {
     look(e)
 }
 
-const STEERING: u64 = 0x74D5_E091 << 32;
+pub(super) const STEERING: u64 = 0x74D5_E091 << 32;
 /// The gas pedal, 0 to 1 (carinput.rs of FasterMP, which has it from GotTwoApples; GPL-3.0-or-later).
-const THROTTLE: u64 = 0xEA01_51DC << 32;
+pub(super) const THROTTLE: u64 = 0xEA01_51DC << 32;
+pub(super) const BRAKE: u64 = 0x0E83_633C << 32;
+pub(super) const HANDBRAKE: u64 = 0x281E_61A5 << 32;
 const FORCED: u32 = 0x2_0000;
 
 #[repr(C, align(16))]
@@ -96,7 +98,11 @@ pub fn set_wheels(e: Entity, to: f32) -> bool {
 }
 
 pub fn set_gas(e: Entity, to: f32) -> bool {
-    control(e, THROTTLE, to, 0.0)
+    control(e, THROTTLE, to, -1.0)
+}
+
+pub fn set_brakes(e: Entity, brake: f32, hand: bool) -> bool {
+    control(e, BRAKE, brake, 0.0) && control(e, HANDBRAKE, u8::from(hand).into(), 0.0)
 }
 
 pub fn gas(ahead: f32, gains: f32) -> f32 {

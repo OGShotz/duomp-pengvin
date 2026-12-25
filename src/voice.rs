@@ -1,0 +1,253 @@
+//! Voice chat: hold a key and speak. Who is near hears it from where the speaker is, those in the same car always.
+//! The microphone is only opened for that, and closed again soon after; nothing of it is kept anywhere.
+//! Speaking to those nearby, and how the sound is made and sent, are from FasterMP (voice.rs, GPL-3.0-or-later).
+use std::collections::BTreeMap;
+
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+use crate::link::Id;
+use crate::motion::distance;
+
+mod says;
+pub use says::{News, Talk, To};
+#[cfg(windows)]
+mod audio;
+#[cfg(windows)]
+use audio::Audio;
+#[cfg(target_os = "linux")]
+use crate::linux::voice::Audio;
+
+pub const TAG: u8 = 61;
+const FRAME: u8 = 1;
+const MOST_BYTES: usize = 200;
+
+/// `voice` in online.ini.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    Off,
+    #[default]
+    Hold,
+    Open,
+}
+impl Mode {
+    const ALL: [(Mode, &str); 3] = [(Mode::Off, "off"), (Mode::Hold, "hold"), (Mode::Open, "open")];
+    pub fn read(word: Option<&str>) -> Mode {
+        Self::ALL.iter().find(|m| Some(m.1) == word).map_or(Mode::default(), |m| m.0)
+    }
+    pub fn word(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+    pub fn next(self) -> Mode {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()].0
+    }
+    pub fn label(self, key: u32) -> String {
+        match self {
+            Mode::Off => "Off".into(),
+            Mode::Hold => format!("Hold {} to talk", key_name(key)),
+            Mode::Open => "Open, whenever you speak".into(),
+        }
+    }
+}
+
+const N: u32 = 0x4E;
+/// A letter, a digit, or F1 to F24: `voice_key` in online.ini. N if it is none.
+pub fn key(name: Option<&str>) -> u32 {
+    let name = name.unwrap_or("").trim().to_ascii_uppercase();
+    match name.as_bytes() {
+        [c] if c.is_ascii_uppercase() || c.is_ascii_digit() => u32::from(*c),
+        [b'F', rest @ ..] if !rest.is_empty() => name[1..].parse().ok().filter(|n| (1..=24).contains(n)).map_or(N, |n: u32| 0x6F + n),
+        _ => N,
+    }
+}
+pub fn key_name(vk: u32) -> String {
+    if vk >= 0x70 { format!("F{}", vk - 0x6F) } else { char::from(vk as u8).to_string() }
+}
+
+#[derive(Clone, Copy)]
+pub struct Set {
+    pub mode: Mode,
+    pub key: u32,
+    /// Heard however far off they are.
+    pub far: bool,
+    /// In hundredths.
+    pub volume: u32,
+}
+
+pub struct Speaker {
+    pub id: Id,
+    pub at: [f32; 3],
+    pub beside: bool,
+}
+
+#[derive(Default)]
+pub struct Voice {
+    audio: Option<Audio>,
+    gone: bool,
+    held: bool,
+    number: u32,
+    told: Talk,
+    loud: BTreeMap<Id, [f32; 2]>,
+    loud_at: f64,
+    heard: BTreeMap<Id, f64>,
+    sent_at: f64,
+    said: [bool; 2],
+    no_mic: bool,
+}
+
+const SPEAKS_MS: f64 = 300.0;
+
+impl Voice {
+    /// The key went down in the game: not while a menu or the chat has the keyboard.
+    pub fn press(&mut self, vk: u32, set: &Set) -> bool {
+        let ours = set.mode == Mode::Hold && vk == set.key;
+        self.held |= ours;
+        ours
+    }
+
+    fn to(&mut self, order: To) {
+        if self.audio.is_none() && !self.gone {
+            self.audio = Audio::start();
+            self.gone = self.audio.is_none();
+            (self.told, self.loud) = (Talk::No, BTreeMap::new());
+        }
+        if self.audio.as_ref().is_some_and(|a| a.to.send(order).is_err()) {
+            (self.audio, self.gone) = (None, true);
+        }
+    }
+
+    /// Once per frame. What was said goes to everyone in the game; whoever is too far off doesn't hear it.
+    pub fn run(&mut self, now: f64, set: &Set, ears: ([f32; 3], Option<([f32; 3], [f32; 3])>), all: &[Speaker]) -> Vec<Vec<u8>> {
+        // SAFETY: a plain query of the live keyboard.
+        self.held &= set.mode == Mode::Hold && unsafe { GetAsyncKeyState(set.key as i32) } < 0;
+        let talk = match set.mode {
+            _ if all.is_empty() => Talk::No,
+            Mode::Hold if self.held => Talk::Yes,
+            Mode::Open => Talk::Open,
+            _ => Talk::No,
+        };
+        if talk != self.told {
+            self.to(To::Talk(talk));
+            self.told = talk;
+        }
+        if now - self.loud_at >= 50.0 && self.audio.is_some() {
+            self.loud_at = now;
+            for s in all {
+                let loud = if set.mode == Mode::Off { [0.0; 2] } else { sides(ears.0, ears.1, s, set) };
+                if self.loud.get(&s.id).is_none_or(|was| (0..2).any(|i| (was[i] - loud[i]).abs() > 0.01)) {
+                    self.loud.insert(s.id, loud);
+                    self.to(To::Loud(s.id, loud));
+                }
+            }
+        }
+        let news: Vec<News> = self.audio.iter().flat_map(|a| a.from.try_iter()).collect();
+        let mut out = Vec::new();
+        for n in news {
+            match n {
+                News::Frame(b) if !all.is_empty() && !b.is_empty() && b.len() <= MOST_BYTES => {
+                    self.number = self.number.wrapping_add(1);
+                    self.sent_at = now;
+                    self.no_mic = false;
+                    out.push([&[TAG, FRAME][..], &self.number.to_le_bytes(), &b].concat());
+                }
+                News::Frame(_) => {}
+                // It tries again now and then; that is told once.
+                News::NoMic => self.said[0] |= !std::mem::replace(&mut self.no_mic, true),
+                News::NoSpeakers => self.said[1] = true,
+            }
+        }
+        out
+    }
+
+    pub fn hear(&mut self, now: f64, from: Id, p: &[u8], set: &Set) -> bool {
+        if p.first() != Some(&TAG) {
+            return false;
+        }
+        if let Some((number, frame)) = p.strip_prefix(&[TAG, FRAME]).and_then(|r| r.split_first_chunk::<4>())
+            && !frame.is_empty() && frame.len() <= MOST_BYTES && set.mode != Mode::Off
+        {
+            // Told from where they are first, or the first word would be lost.
+            if !self.loud.contains_key(&from) { self.loud_at = f64::MIN }
+            self.heard.insert(from, now);
+            self.to(To::Frame(from, u32::from_le_bytes(*number), frame.to_vec()));
+        }
+        true
+    }
+
+    pub fn speaks(&self, now: f64, id: Id) -> bool {
+        self.heard.get(&id).is_some_and(|t| now - t < SPEAKS_MS) && self.loud.get(&id).is_some_and(|l| l[0] + l[1] > 0.02)
+    }
+    /// Whether the player's own voice goes out right now.
+    pub fn sends(&self, now: f64) -> bool {
+        self.sent_at > 0.0 && now - self.sent_at < SPEAKS_MS
+    }
+    pub fn news(&mut self) -> Option<&'static str> {
+        match std::mem::take(&mut self.said) {
+            [true, _] => Some("Voice chat: no microphone could be opened"),
+            [_, true] => Some("Voice chat: the sound can't be played here"),
+            _ => None,
+        }
+    }
+}
+
+const CLOSE: f32 = 5.0;
+const REACH: f32 = 45.0;
+const FAR: f32 = 0.45;
+
+fn sides(me: [f32; 3], view: Option<([f32; 3], [f32; 3])>, s: &Speaker, set: &Set) -> [f32; 2] {
+    let volume = set.volume.min(200) as f32 / 100.0;
+    if s.beside {
+        return [volume; 2];
+    }
+    let off = distance(me, s.at);
+    let near = ((REACH - off) / (REACH - CLOSE)).clamp(0.0, 1.0).powf(1.5);
+    let loud = volume * if set.far { near.max(FAR) } else { near };
+    let right = view.map_or(0.0, |(eye, to)| {
+        let (d, p) = ([to[0] - eye[0], to[1] - eye[1]], [s.at[0] - me[0], s.at[1] - me[1]]);
+        let l = d[0].hypot(d[1]) * p[0].hypot(p[1]);
+        if l > 0.01 { (p[0] * d[1] - p[1] * d[0]) / l * (off / 3.0).min(1.0) } else { 0.0 }
+    });
+    [loud * (1.0 - 0.6 * right.max(0.0)), loud * (1.0 - 0.6 * (-right).max(0.0))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_voice_comes_from_where_they_are_and_fades_with_the_way() {
+        let set = Set { mode: Mode::Hold, key: N, far: false, volume: 100 };
+        let north = Some(([0.0; 3], [0.0, 60.0, 0.0]));
+        let at = |x: f32, y: f32, set: &Set| sides([0.0; 3], north, &Speaker { id: 1, at: [x, y, 0.0], beside: false }, set);
+        let [l, r] = at(4.0, 0.0, &set);
+        assert!(r == 1.0 && (l - 0.4).abs() < 0.01, "{l} {r}");
+        let [l, r] = at(-20.0, 0.0, &set);
+        assert!(l > r * 2.0 && l < 0.6, "{l} {r}");
+        assert_eq!((at(0.0, 3.0, &set), at(0.0, 50.0, &set)), ([1.0; 2], [0.0; 2]));
+        let far = Set { far: true, volume: 200, ..set };
+        assert_eq!(at(0.0, 900.0, &far), [0.9; 2]);
+        assert_eq!(sides([0.0; 3], north, &Speaker { id: 1, at: [700.0; 3], beside: true }, &set), [1.0; 2]);
+    }
+
+    #[test]
+    fn the_key_and_the_choice_survive_the_file() {
+        assert_eq!([None, Some("n"), Some("B"), Some("7"), Some("F5"), Some("f24"), Some("F25"), Some("F"), Some("tab")].map(key),
+            [N, N, 0x42, 0x37, 0x74, 0x87, N, 0x46, N]);
+        assert!([0x42, 0x37, 0x74, 0x87, N].iter().all(|k| key(Some(&key_name(*k))) == *k));
+        let all = [Mode::Off, Mode::Hold, Mode::Open];
+        assert!(all.iter().all(|m| Mode::read(Some(m.word())) == *m) && Mode::read(None) == Mode::Hold);
+        assert_eq!(all.map(Mode::next), [Mode::Hold, Mode::Open, Mode::Off]);
+    }
+
+    #[test]
+    fn who_is_alone_never_opens_a_microphone_and_odd_messages_do_nothing() {
+        let set = Set { mode: Mode::Open, key: N, far: false, volume: 100 };
+        let mut v = Voice::default();
+        assert!(v.run(1.0, &set, ([0.0; 3], None), &[]).is_empty() && v.audio.is_none());
+        for p in [&[TAG][..], &[TAG, 2, 0, 0, 0, 0, 1], &[TAG, FRAME, 0, 0, 0, 0], &[&[TAG, FRAME, 0, 0, 0, 0][..], &[1; 201]].concat()] {
+            assert!(v.hear(1.0, 1, p, &set) && v.audio.is_none() && !v.speaks(1.0, 1), "{p:?}");
+        }
+        assert!(!v.hear(1.0, 1, &[1, 1], &set));
+        assert!(v.hear(1.0, 1, &[TAG, FRAME, 0, 0, 0, 0, 9], &Set { mode: Mode::Off, ..set }) && v.audio.is_none());
+        assert!(!v.press(N, &set) && v.press(N, &Set { mode: Mode::Hold, ..set }) && v.held);
+    }
+}

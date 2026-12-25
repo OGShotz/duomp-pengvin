@@ -171,6 +171,20 @@ impl Others {
     pub fn shown(&self, now: f64) -> Vec<State> {
         self.shown_as(now).into_iter().map(|o| o.1).collect()
     }
+    pub fn body_of(&self, id: Id) -> Option<Entity> {
+        self.players.get(&id).filter(|o| o.body.shown()).and_then(|o| o.body.entity)
+    }
+    pub fn posed(&self, now: f64) -> Vec<crate::pose::Shown> {
+        self.players.iter().filter_map(|(id, o)| {
+            let body = o.body.entity.filter(|e| o.body.shown() && game::alive(*e))?;
+            let on_foot = o.track.latest().is_some_and(|f| f.ride.is_none() && f.flags & (state::DEAD | state::IN_VEHICLE) == 0);
+            let may = on_foot && !o.track.stale(now) && !o.body.moves.untouchable() && !o.body.moves.lies() && !game::in_vehicle(body);
+            Some(crate::pose::Shown { id: *id, body, may })
+        }).collect()
+    }
+    pub fn set_posed(&mut self, whole: &[Id]) {
+        self.players.iter_mut().for_each(|(id, o)| o.body.posed = whole.contains(id));
+    }
     pub fn shown_as(&self, now: f64) -> Vec<(Id, State)> {
         self.players.iter().filter(|(_, o)| now - o.heard_at < 4000.0).filter_map(|(id, o)| Some((*id, o.track.now(now)?))).collect()
     }

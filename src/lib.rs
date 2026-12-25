@@ -103,6 +103,12 @@ mod signals;
 #[cfg(windows)]
 mod swing;
 #[cfg(windows)]
+mod tags;
+#[cfg(windows)]
+mod voice;
+#[cfg(windows)]
+mod pose;
+#[cfg(windows)]
 mod spent;
 #[cfg(windows)]
 mod turns;

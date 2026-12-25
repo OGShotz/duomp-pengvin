@@ -13,6 +13,7 @@ pub mod places;
 pub use places::{lately, moved};
 pub mod air;
 mod theirs;
+pub mod pedals;
 mod repaint;
 pub mod aboard;
 pub mod sides;
@@ -496,6 +497,7 @@ struct Turn {
     told: std::time::Instant,
     ahead: f32,
     gas: f32,
+    brakes: (f32, bool),
 }
 static TURN: std::sync::Mutex<Vec<Turn>> = std::sync::Mutex::new(Vec::new());
 
@@ -505,20 +507,26 @@ fn wheels(e: Entity, rot: [f32; 3], vel: [f32; 3]) {
     let ahead = vel[1] * yaw.cos() - vel[0] * yaw.sin();
     let mut turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let i = turn.iter().position(|t| t.e == e).unwrap_or_else(|| {
-        turn.push(Turn { e, yaw, bias: 0.0, at: now, road: theirs::on_road(e), two: ground::two_wheels(e), told: now, ahead, gas: 0.0 });
+        turn.push(Turn { e, yaw, bias: 0.0, at: now, road: theirs::on_road(e), two: ground::two_wheels(e), told: now, ahead, gas: 0.0, brakes: (0.0, false) });
         turn.len() - 1
     });
     let t = &mut turn[i];
     let dt = t.at.elapsed().as_secs_f32().max(0.002);
-    let want = steer(crate::motion::wrap(yaw - t.yaw) / dt, ahead);
-    t.bias += (want - t.bias) * (1.0 - (-dt * 10.0).exp());
+    let held = pedals::of(e).filter(|_| t.road);
+    let want = held.map_or_else(|| steer(crate::motion::wrap(yaw - t.yaw) / dt, ahead), |p| p.steer);
+    t.bias += (want - t.bias) * (1.0 - (-dt * if held.is_some() { 25.0 } else { 10.0 }).exp());
     if !t.bias.is_finite() { t.bias = 0.0 }
     (t.yaw, t.at) = (yaw, now);
     if t.road && theirs::shielded(e) {
         let was = t.gas;
-        t.gas += (theirs::gas(ahead, (ahead - t.ahead) / dt) - t.gas) * (1.0 - (-dt * 6.0).exp());
-        if !t.gas.is_finite() || t.gas < 0.02 { t.gas = 0.0 }
-        if t.gas > 0.0 || was > 0.0 {
+        t.gas = held.map_or_else(|| t.gas + (theirs::gas(ahead, (ahead - t.ahead) / dt) - t.gas) * (1.0 - (-dt * 6.0).exp()), |p| p.gas);
+        if !t.gas.is_finite() || t.gas.abs() < 0.02 { t.gas = 0.0 }
+        let brakes = held.map_or((0.0, false), |p| (p.brake, p.hand));
+        if brakes != (0.0, false) || t.brakes != (0.0, false) {
+            theirs::set_brakes(e, brakes.0, brakes.1);
+            t.brakes = brakes;
+        }
+        if t.gas != 0.0 || was != 0.0 {
             theirs::set_gas(e, t.gas);
             crate::arms::told("gas given to the friend's car", &format!("{:.2} at {ahead:.1} m/s", t.gas));
         }
@@ -537,7 +545,9 @@ fn wheels(e: Entity, rot: [f32; 3], vel: [f32; 3]) {
     // Whether motorbikes have it isn't known.
     if t.road && !t.two {
         game::call("SET_VEHICLE_BURNOUT", &[e.lo, e.hi, 0]);
-        game::call("SET_VEHICLE_HANDBRAKE", &[e.lo, e.hi, 0]);
+        if !t.brakes.1 {
+            game::call("SET_VEHICLE_HANDBRAKE", &[e.lo, e.hi, 0]);
+        }
     }
 }
 
@@ -547,8 +557,13 @@ fn straighten() {
         if gone && t.road && t.bias.abs() > 0.02 && game::alive(t.e) && !theirs::ours_drives(t.e) && game::in_seat(t.e, DRIVER).is_none() {
             theirs::set_wheels(t.e, 0.0);
         }
-        if gone && t.gas > 0.0 && game::alive(t.e) && !theirs::ours_drives(t.e) {
-            theirs::set_gas(t.e, 0.0);
+        if gone && game::alive(t.e) && !theirs::ours_drives(t.e) {
+            if t.gas != 0.0 {
+                theirs::set_gas(t.e, 0.0);
+            }
+            if t.brakes != (0.0, false) {
+                theirs::set_brakes(t.e, 0.0, false);
+            }
         }
         !gone
     });

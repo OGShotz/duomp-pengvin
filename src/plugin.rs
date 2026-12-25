@@ -62,6 +62,7 @@ static APP: Mutex<Option<App>> = Mutex::new(None);
 struct Settings {
     name: String,
     names: crate::menu::Names,
+    voice: crate::voice::Set,
     share_time: bool,
     share_traffic: bool,
     share_people: bool,
@@ -88,6 +89,8 @@ struct Settings {
     /// Traffic needs no limit: the car check made 130 in this game build without a freeze.
     cars_proven: bool,
     make_up_ping: bool,
+    pedals: bool,
+    poses: bool,
     pvp: bool,
     allow_bring: bool,
     debug: bool,
@@ -109,6 +112,12 @@ impl Settings {
         Settings {
             name: clean_name(get("name").unwrap_or_default()),
             names: crate::menu::Names::read(get("show_names")),
+            voice: crate::voice::Set {
+                mode: crate::voice::Mode::read(get("voice")),
+                key: crate::voice::key(get("voice_key")),
+                far: on("voice_far", false),
+                volume: get("voice_volume").and_then(|v| v.parse().ok()).unwrap_or(100).min(200),
+            },
             share_time: always("share_time", true),
             share_traffic: always("share_traffic", true),
             share_people: always("share_people", true),
@@ -134,6 +143,8 @@ impl Settings {
             outfits: always("share_outfits", true),
             cars_proven: on("cars_proven", true),
             make_up_ping: on("make_up_ping", true),
+            pedals: on("share_pedals", true),
+            poses: on("share_poses", true),
             pvp: on("pvp", false),
             allow_bring: always("allow_bring", true),
             debug: cfg!(feature = "dev") && on("debug", false),
@@ -145,6 +156,7 @@ impl Settings {
 
     fn save(&self, dir: &Path) {
         let mut text = format!("name={}\nlook={}\nshow_names={}\n", self.name, self.look, self.names.word());
+        text += &format!("voice={}\nvoice_key={}\nvoice_far={}\nvoice_volume={}\n", self.voice.mode.word(), crate::voice::key_name(self.voice.key), self.voice.far as u8, self.voice.volume);
         if saves::known_here() {
             text += &format!("join_save={}\n", self.join_save as u8);
         }
@@ -155,7 +167,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("share_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = fs::write(dir.join("online.ini"), text);
@@ -212,6 +224,11 @@ struct App {
     log: Log,
     menu: Menu,
     chat: Chat,
+    tags: crate::tags::Tags,
+    voice: crate::voice::Voice,
+    poses: crate::pose::Poses,
+    poses_tried: crate::pose::Trial,
+    was_dead: bool,
     set: Settings,
     link: Option<Link>,
     hosting: bool,
@@ -372,7 +389,13 @@ impl App {
                 }
             })
         };
-        let set = Settings::load(&dir);
+        let mut set = Settings::load(&dir);
+        let poses_tried = crate::pose::Trial::new(&dir);
+        let poses_off = set.poses && poses_tried.failed();
+        if poses_off {
+            set.poses = false;
+            set.save(&dir);
+        }
         let share_outfits = set.outfits;
         looks::ON.store(set.same_clothes, Relaxed);
         presets::ON.store(set.same_cars, Relaxed);
@@ -382,10 +405,10 @@ impl App {
         App {
             last_code, dead: [false; 2],
             update_said: None, update_at: 0.0, can_update: crate::update::can(&dir), asked: None, code_was: None,
-            saves_said: saves::result(&dir), saves_planned: saves::planned(&dir),
+            saves_said: saves::result(&dir).or_else(|| poses_off.then(|| "The game ended twice soon after body movements were first shown, so they are off now. The menu switches them on again".into())), saves_planned: saves::planned(&dir),
             friends_save: saves::title_dir().is_ok_and(|t| saves::friends_in_use(&t)),
             rejoin: saves::rejoin(&dir), rejoin_at: None, loading_hidden: false, loading_step: None,
-            dir, start, log, set, chat,
+            dir, start, log, set, chat, tags: Default::default(), voice: Default::default(), poses: Default::default(), poses_tried, was_dead: false,
             menu: Menu::default(), link: None, hosting: false, together: false, test: false, track: Track::default(), body: Body::default(),
             exact_tried: false, boarding: None, wish: Default::default(), barred: false, barred_at: f64::MIN, their_seat: None, has_mine: None, stop_at: 0.0, climbs: None, they_climb: None, kept_out: None, nearest: (false, f64::MIN), contest: Contest::default(), police_off: (false, 0.0), stars: (0, 0.0), wanted: Default::default(), shared: Default::default(), heat: Default::default(), chased: false, story: Story::default(), marks: Default::default(), go_asked: f64::MIN, follow_in: None, slow: Default::default(), offered: Default::default(), their_stars: 0, census_at: 0.0, scripts: (0.0, Default::default()), starts: Default::default(), starts_set: false, calmed: Vec::new(), guards: Vec::new(), pause: Default::default(), unpaused: Default::default(), theirs_only: None, carried: Default::default(), pilot: None, nearest_wheel: None, friend_car: FriendCar::default(), last_car: None, sender: Sender::default(), fleet: Fleet::default(), own_cars: cars::Own::default(), bin: Bin::default(),
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
@@ -461,6 +484,9 @@ impl App {
             test: self.test,
             name: self.set.name.clone(),
             names: self.set.names,
+            voice: self.set.voice.mode.label(self.set.voice.key),
+            voice_far: self.set.voice.far,
+            poses: self.set.poses,
             emote: self.emotes.label(),
             share_time: self.set.share_time,
             share_traffic: self.set.share_traffic,
@@ -721,6 +747,9 @@ impl App {
                 }
             }
             Act::Names => self.set.names = self.set.names.next(),
+            Act::Voice => self.set.voice.mode = self.set.voice.mode.next(),
+            Act::VoiceFar => self.set.voice.far ^= true,
+            Act::Poses => self.set.poses ^= true,
             Act::ShareTime => self.set.share_time ^= true,
             Act::ShareTraffic => {
                 self.set.share_traffic ^= true;
@@ -1034,9 +1063,25 @@ impl App {
         self.stars = (game::wanted(me), now);
         self.heat.run(now, self.stars.0);
         let dead = game::dead(me);
+        self.who_killed_me(now, dead);
         self.stars_with(now, me, mine, dead);
         for id in self.mate_ids() {
             self.with(id, |a| a.stars_with(now, me, mine, dead));
+        }
+    }
+
+    fn who_killed_me(&mut self, now: f64, dead: bool) {
+        if !dead || std::mem::replace(&mut self.was_dead, dead) {
+            self.was_dead = dead;
+            return;
+        }
+        let named = |a: &App| a.vitals.killed_me(now).zip(a.track.latest().map(|f| f.name.clone()).filter(|n| !n.is_empty()));
+        let mut by: Vec<(f64, String)> = named(self).into_iter().collect();
+        for id in self.mate_ids() {
+            by.extend(self.with(id, |a| named(a)));
+        }
+        if let Some((_, name)) = by.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
+            self.chat.say(&format!("{name} killed you"), now);
         }
     }
 
@@ -1717,6 +1762,9 @@ impl App {
             self.chat.hear(p, now);
             return;
         }
+        if self.voice.hear(now, from, p, &self.set.voice) || self.poses.hear(from, p) {
+            return;
+        }
         if self.race.hear(now, from, false, p) || self.doors.hear(now, from, p, self.set.share_doors) {
             return;
         }
@@ -1755,6 +1803,9 @@ impl App {
         }
         if p.first() == Some(&chat::TAG) {
             self.chat.hear(p, now);
+            return;
+        }
+        if self.voice.hear(now, from, p, &self.set.voice) || self.poses.hear(from, p) {
             return;
         }
         if let Some(r) = seats::hear_way_in(p) {
@@ -1981,6 +2032,11 @@ impl App {
                 if p.at.elapsed().as_millis() < 1000 {
                     self.wish.key(now);
                 }
+                continue;
+            }
+            if !p.alt && !self.menu.open && !self.chat.typing() && me.is_some() && p.at.elapsed().as_millis() < 1000
+                && self.voice.press(p.vk, &self.set.voice)
+            {
                 continue;
             }
             if (p.vk == F2 || p.vk == F3) && !p.repeat && !p.alt && self.set.keys && !self.menu.open && !self.chat.typing()
@@ -2254,6 +2310,7 @@ impl App {
             return self.wait(now, me, status);
         }
         self.tell_own(now, me, mine, status);
+        self.speak(now, pos, status);
         let mate::Shown { friend, seat } = self.pair(now, me, pos, mine, status);
         let mut seats: Vec<(Entity, i32)> = seat.into_iter().collect();
         for id in &mates {
@@ -2265,6 +2322,7 @@ impl App {
         }
         cars::after(now, &seats, mine);
         self.carried_by(now, me, mine);
+        self.move_bodies(now, me, pos, mine, status);
         let standing: Vec<_> = self.figures().into_iter().filter(|e| game::alive(*e) && !game::in_vehicle(*e)).map(|e| (e, game::position(e))).collect();
         crate::others::touching(&standing).into_iter().for_each(|(a, b)| game::pass_through(a, b));
         if self.set.extras {
@@ -2417,10 +2475,12 @@ impl App {
             place_tag(&if m.mine { "Your mark".to_string() } else { format!("{who}'s mark") }, m.at, pos, 0xE8B8_48FF);
         }
         if let Some(f) = friend.filter(|f| self.set.names.shown(distance(f.pos, pos))) {
-            name_tag(&f, pos);
-            self.vitals.draw_bar(f.pos);
+            self.name_of_friend(now, &f, pos);
         }
-        self.others.shown(now).iter().filter(|o| self.set.names.shown(distance(o.pos, pos))).for_each(|o| name_tag(o, pos));
+        for (id, o) in self.others.shown_as(now).iter().filter(|o| self.set.names.shown(distance(o.1.pos, pos))) {
+            let place = self.tags.place(now, *id, o.pos, o.vel, self.others.body_of(*id));
+            name_tag(o, pos, place, self.voice.speaks(now, *id));
+        }
     }
 
     fn pair_waits(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>) {
@@ -2448,6 +2508,11 @@ impl App {
             let (scene, before) = (self.body.moves.in_scene(), self.body.moves.before_scene());
             let theirs = self.body.entity.filter(|_| !scene || before);
             self.vitals.run(now, me, theirs, friend.as_ref().filter(|_| !scene), shown);
+            if let Some(f) = friend.as_ref().filter(|f| !f.name.is_empty())
+                && let Some(by_me) = self.vitals.died(now, f.flags & state::DEAD != 0)
+            {
+                self.chat.say(&if by_me { format!("You killed {}", f.name) } else { format!("{} died", f.name) }, now);
+            }
             if self.set.flinch {
                 self.vitals.flinch(now, self.body.entity.filter(|_| !scene), friend.as_ref(), shown);
             }
@@ -2506,10 +2571,16 @@ impl App {
                 place_tag(&format!("{}'s mark", f.name), m.at, pos, 0xE8B8_48FF);
             }
             if self.set.names.shown(distance(f.pos, pos)) {
-                name_tag(f, pos);
-                self.vitals.draw_bar(f.pos);
+                self.name_of_friend(now, f, pos);
             }
         }
+    }
+
+    fn name_of_friend(&mut self, now: f64, f: &State, pos: [f32; 3]) {
+        let who = self.whose.or(self.partner).unwrap_or(HOST_ID);
+        let place = self.tags.place(now, who, f.pos, f.vel, self.body.entity.filter(|_| self.body.shown()));
+        name_tag(f, pos, place, self.voice.speaks(now, who));
+        self.vitals.draw_bar(place);
     }
 
     fn tell_doings(&mut self, now: f64, me: Entity, friend: Option<&State>, status: &Status) {
@@ -2525,6 +2596,48 @@ impl App {
         }
     }
 
+    fn speak(&mut self, now: f64, pos: [f32; 3], status: &Status) {
+        let friend = self.partner.zip(self.track.now(now).filter(|_| status.connected && self.heard_lately()));
+        let others = if status.connected { [self.mates_shown(now), self.others.shown_as(now)].concat() } else { Vec::new() };
+        let all: Vec<crate::voice::Speaker> = friend.into_iter().chain(others)
+            .map(|(id, f)| crate::voice::Speaker { id, at: f.pos, beside: self.cars_of.along.contains(&id) }).collect();
+        for p in self.voice.run(now, &self.set.voice, (pos, moves::view()), &all) {
+            self.tell_all(p);
+        }
+        if let Some(news) = self.voice.news() {
+            self.say(news);
+        }
+        if self.voice.sends(now) && !crate::unpaused::page_up() {
+            game::text("Talking", 0.501, 0.9415, 0.32, 0x0000_00C0, Align::Centre);
+            game::text("Talking", 0.5, 0.94, 0.32, 0x6FD0_6FFF, Align::Centre);
+        }
+    }
+
+    /// The bodies as they are drawn, both ways; see [`crate::pose`].
+    fn move_bodies(&mut self, now: f64, me: Entity, pos: [f32; 3], mine: Option<(Entity, i32)>, status: &Status) {
+        const FAR: f32 = 150.0;
+        let mut all = Vec::new();
+        if self.set.poses && (status.connected || self.test) {
+            all = self.posed(now);
+            all.extend(self.others.posed(now));
+            all.retain(|s| distance(game::position(s.body), pos) < FAR);
+        }
+        let own = Some(me).filter(|e| !all.is_empty() && mine.is_none() && game::alive(*e) && !game::in_vehicle(*e));
+        if let Some(p) = self.poses.run(now, now as u32, own, &all) {
+            if self.test {
+                self.poses.hear(self.partner.unwrap_or(HOST_ID), &p);
+            }
+            if status.connected {
+                self.tell_all(p);
+            }
+        }
+        let whole: Vec<Id> = all.iter().map(|s| s.id).filter(|id| self.poses.whole(now, *id)).collect();
+        self.body.posed = whole.contains(&self.partner.unwrap_or(HOST_ID));
+        self.mates_posed(&whole);
+        self.others.set_posed(&whole);
+        self.poses_tried.watch(now, self.poses.since());
+    }
+
     fn tell_own(&mut self, now: f64, me: Entity, mine: Option<(Entity, i32)>, status: &Status) {
         let any = self.friend_here() || !self.mates.is_empty();
         let driving = mine.filter(|m| m.1 == DRIVER).map(|m| m.0);
@@ -2538,6 +2651,9 @@ impl App {
         }
         let lamps = driving.map(|c| self.my.signals.read(now, c, self.chosen));
         all.extend(self.my.signals.outgoing(now, lamps));
+        if self.set.pedals {
+            all.extend(driving.and_then(|c| self.my.signals.hold(now, c)));
+        }
         if self.share_outfits && (status.connected || self.test) {
             all.extend(self.my.outfits.tell(now, me, &self.log));
         }
@@ -2745,6 +2861,9 @@ impl App {
             && mine != Some((car, DRIVER))
         {
             self.signals.apply(now, car);
+            if self.set.pedals {
+                self.signals.held(now, car);
+            }
         } else {
             self.signals.undriven(now);
         }
@@ -2979,6 +3098,7 @@ impl App {
         let (cw, ch) = self.cop_walkers.count();
         v.push(format!("police: my stars {}, theirs {}  sent on foot {} cars {}  theirs shown on foot {cw} of {ch}, cars {}  accomplice/together {}  shared {}", self.stars.0, self.their_stars, self.cops.0.sent, self.cops.1.sent, self.cop_fleet.here().len(), self.wanted.made, self.set.share_stars && !self.set.no_police));
         v.extend(self.ambience.status(now));
+        v.push(self.poses.line());
         v.extend([self.arms.line(), self.paint.line(), self.signals.status(), self.doors.status(), self.damage.status(now), self.vitals.status(), self.weather.status(), self.map.status()]);
         let g = |i: usize| self.gaps[i].line();
         let here = game::player().map_or([0.0; 3], game::position);
@@ -3113,12 +3233,12 @@ fn place_tag(what: &str, at: [f32; 3], me: [f32; 3], colour: u32) {
     game::text(&tag, x, y, 0.42, colour, align);
 }
 
-fn name_tag(f: &State, me: [f32; 3]) {
+fn name_tag(f: &State, me: [f32; 3], (at, alpha): ([f32; 3], f32), speaks: bool) {
     if crate::unpaused::page_up() {
         return;
     }
     let far = distance(f.pos, me);
-    let Some((x, y)) = game::on_screen([f.pos[0], f.pos[1], f.pos[2] + 1.15]) else {
+    let Some((x, y)) = game::on_screen([at[0], at[1], at[2] + 1.15]) else {
         if far > 8.0
             && let Some(view) = moves::looking()
         {
@@ -3133,14 +3253,19 @@ fn name_tag(f: &State, me: [f32; 3]) {
     };
     let what = if f.flags & state::DEAD != 0 {
         " - down"
-    } else if f.flags & state::IN_VEHICLE != 0 {
+    } else if !speaks && f.flags & state::IN_VEHICLE != 0 {
         " - driving"
+    } else if speaks {
+        " - talking"
     } else {
         ""
     };
+    if alpha <= 0.03 {
+        return;
+    }
     let tag = if far > 30.0 { format!("{}{what}  {far:.0} m", f.name) } else { format!("{}{what}", f.name) };
-    game::text(&tag, x + 0.001, y + 0.0015, 0.32, 0x0000_00C0, Align::Centre);
-    game::text(&tag, x, y, 0.32, 0xFFB3_D1FF, Align::Centre);
+    game::text(&tag, x + 0.001, y + 0.0015, 0.32, crate::tags::faded(0x0000_00C0, alpha), Align::Centre);
+    game::text(&tag, x, y, 0.32, crate::tags::faded(0xFFB3_D1FF, alpha), Align::Centre);
 }
 
 fn clipboard() -> Option<String> {

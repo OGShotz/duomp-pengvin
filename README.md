@@ -72,6 +72,7 @@ Only keep one copy of the mod in there. If you've got an older one with a differ
 - **Enter** opens the chat.
 - **F2** marks a spot you both can see.
 - **F3** twice takes you to your friend. It loads the place first, then puts you there. If they're driving it puts you in their car.
+- Hold **N** to talk. Whoever is near you hears it from where you stand, and everyone in your car always does. F6 has it as **Voice chat**: hold the key, open, or off. The microphone is only open while you talk and about 20 seconds after
 - **Start a race** in the menu does three laps for everyone in the game. You each get your own car, all the same model.
 
 When you join, you go into the host's story. Their save gets sent over, you restart the game and load it. Your own saves get
@@ -94,6 +95,14 @@ backed up first, and **Put my own saves back** in F6 brings them back. Rather st
 - New in 0.4.1, not tried much yet: you see each other's punches and kicks when they're aimed at you or street people
 - New in 0.4.0, not tried much yet: helicopters and planes follow the pilot, trailers come along behind a friend's lorry, and motorbikes and bicycles stay upright. Trains and street helicopters are separate in each game
 - New, only tried with pretend players so far: the time messages take between you is made up for, so friends and their cars are shown where they are now and not where they were. `make_up_ping=0` in `mods\duomp\online.ini` turns it off for you
+- New too, and only tested by the mod's own tests so far, not in the game:
+  - A friend's body moves the way it does on their screen, not only the closest animation here. **Friends move their whole body** in F6 or `share_poses=0` turns it off. If the game ends twice soon after it was first used, it turns itself off
+  - Their car gets the real steering, gas and brake (`share_pedals=0` turns it off)
+  - Walking and name tags are smoother on an uneven connection, and names of friends within 60 m are hidden behind walls
+  - Voice chat. `voice_key=N`, `voice_volume=100` and `voice_far=1` (heard everywhere) in `online.ini`
+  - The chat says who killed you
+  - Two more crash guards, for a crash with many mission people around
+  - Both of you need this version for the body, the pedals and the voices. With an older one the rest works as before
 - Since 0.3.7: street people wear the same clothes for both of you, and police cars and taxis look like police cars and taxis for both of you
 
 Someone on 0.4.6 or older still works like before when there are more than two of you: only the host and the first friend share everything, the others are a name tag when they're in a car.
