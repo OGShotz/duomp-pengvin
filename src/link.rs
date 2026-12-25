@@ -14,10 +14,11 @@ const SILENT_DIRECT: u32 = 10;
 const SILENT_RELAY: u32 = 20;
 const ALIVE: Duration = Duration::from_secs(3);
 
-const WAITS_TO_GO: usize = 64 * 1024;
-
 fn patience() -> QuicTransportConfig {
-    QuicTransportConfig::builder().datagram_send_buffer_size(WAITS_TO_GO).max_idle_timeout(Some(VarInt::from_u32(SILENT_RELAY * 1000).into()))
+    QuicTransportConfig::builder().datagram_send_buffer_size(crate::pace::WAITS).congestion_controller_factory(Arc::new(crate::pace::Evenly))
+        // What overtakes another on the way isn't lost.
+        .packet_threshold(24).time_threshold(1.5)
+        .max_idle_timeout(Some(VarInt::from_u32(SILENT_RELAY * 1000).into()))
         .keep_alive_interval(ALIVE).default_path_keep_alive_interval(ALIVE).build()
 }
 
@@ -126,6 +127,7 @@ impl Shared {
     }
     fn post(&self, to: &Connection, d: Vec<u8>) {
         let (size, first) = (d.len(), d.get(1).copied().unwrap_or(0));
+        if d.len() > 1 && !crate::pace::goes(&d[1..], to.datagram_send_buffer_space()) { return self.no_room() }
         if let Err(SendDatagramError::TooLarge) = to.send_datagram(d.into()) {
             self.count(&self.lost.big, || format!("too big to go over: this one starts with {first} and has {size} bytes, {:?} would fit", to.max_datagram_size()));
         }
