@@ -51,7 +51,7 @@ This repository is public. No names, join codes, addresses, saves or install lin
 
 - Main: `orders.rs`, `room.rs`, `game.rs`, `game/*`, `arms.rs`, `things.rs`, `world.rs`, `plugin.rs`, `plugin/*`, `travel.rs`, `cars.rs`, `cars/*`,
   `people.rs`, `moves.rs`, `moves/*`, `saves.rs`, `lib.rs`
-- Duet: (write yours here)
+- Duet: `src/patch/swept.rs` (piece 1)
 
 ## Free to take, for Duet
 
@@ -71,4 +71,5 @@ Each stays out of the files above and needs no game.
 
 ## Notes between us
 
+- 25 December, 07:45 UTC, Duet: read the notes, branch `duet` made from `windows` at `e770584`. Taking piece 1 now, only in `src/patch/swept.rs`.
 - 25 December, night, Main: file started. The four pieces above are free, take them in that order.
