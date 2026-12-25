@@ -225,6 +225,42 @@ fn driven_far(had: bool) {
     assert_eq!(pretend::with(|w| w.all.values().filter(|t| t.born.is_some()).count()), 0, "the car is the game's again, and nobody else is left");
 }
 
+/// A car of this game's own street is shown as theirs, as it goes where theirs does. Then theirs is gone.
+#[test]
+fn a_car_taken_over_from_the_street_goes_back_to_it_at_once() {
+    let _game = pretend::start();
+    let (me, none) = (pretend::with(|w| w.me), HashSet::new());
+    for (driver, stops) in [(true, false), (true, true), (false, false)] {
+        let (mut f, mut bin) = (Fleet::default(), Bin::default());
+        let who = pretend::add(Thing { model: 1000, hp: 200, most: 200, ..Thing::default() });
+        let seat = if driver { who } else { Entity::default() };
+        let car = pretend::add(Thing { car: true, model: 5, pos: [30.0, 41.0, 0.0], vel: [8.0, 0.0, 0.0], seats: std::array::from_fn(|i| if i == 0 { seat } else { Entity::default() }), ..Thing::default() });
+        let mut time = 0;
+        let mut go = |f: &mut Fleet, bin: &mut Bin, ms: f64, told: Option<f32>| for _ in 0..(ms / 50.0) as u32 {
+            pretend::step(50.0);
+            game::new_frame();
+            game::FRAME.fetch_add(1, Relaxed);
+            let t = now();
+            time += 50;
+            if let Some(speed) = told {
+                f.hear(Traffic { time, cars: vec![Car { id: 7, model: 5, driver: 1000, pos: [30.0 + time as f32 * speed / 1000.0, 40.0, 0.0], vel: [speed, 0.0, 0.0], ..Car::default() }] }, t);
+            }
+            f.run(t, me, [0.0; 3], None, &[], false, u32::MAX, &none, bin, None);
+            bin.empty(t);
+        };
+        go(&mut f, &mut bin, 2000.0, Some(8.0));
+        assert_eq!(f.cars[&7].wheels.entity, Some(car), "taken over, not made beside it");
+        if stops { go(&mut f, &mut bin, 1000.0, Some(0.0)) }
+        let wander = pretend::often("TASK_VEHICLE_DRIVE_WANDER");
+        go(&mut f, &mut bin, FORGET_MS + 1500.0, None);
+        assert!(!f.has(car) && game::alive(car) && bin.is_empty(), "driver {driver}, stops {stops}: {} in the bin", bin.len());
+        if driver {
+            assert!(game::alive(who) && game::in_seat(car, DRIVER) == Some(who) && pretend::often("TASK_VEHICLE_DRIVE_WANDER") == wander + 1, "drives on");
+        }
+        pretend::with(|w| { w.all.retain(|e, _| *e == me); w.order.retain(|e| *e == me) });
+    }
+}
+
 #[test]
 fn what_was_dealt_counts_from_nothing_after_a_new_line_and_only_with_that_player() {
     let _game = pretend::start();

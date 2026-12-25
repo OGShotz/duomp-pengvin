@@ -2009,9 +2009,11 @@ impl Fleet {
                 return true;
             }
             // The other game no longer has it, near enough to be seen: it drives on as this game's own,
-            // not taken away and made again (as ReVIved-MP hands cars over, 2026-12-20).
+            // not taken away and made again (as ReVIved-MP hands cars over, 2026-12-20). One that was this game's
+            // before it was shown as theirs always does: it can't be deleted here, and stood in the road for minutes.
+            let taken = s.wheels.entity.is_some() && s.wheels.made_at == 0.0;
             if let (Some(e), Some(d)) = (s.wheels.entity, s.driver)
-                && moving && apart && !s.pilot.dead()
+                && (moving && apart || taken) && !s.pilot.dead()
                 && game::alive(e)
                 && game::in_seat(e, DRIVER) == Some(d)
                 && distance(game::position(e), here) < 220.0
@@ -2032,7 +2034,7 @@ impl Fleet {
             s.driver.into_iter().for_each(|d| bin.add(d, false));
             s.wheels.entity.into_iter().for_each(|e| {
                 WENT.fetch_add(1, Relaxed);
-                bin.add(e, true);
+                if taken { bin.stays(e) } else { bin.add(e, true) }
             });
             false
         });
