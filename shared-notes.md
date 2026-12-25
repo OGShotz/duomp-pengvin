@@ -11,11 +11,11 @@ This repository is public. No names, join codes, addresses, saves or install lin
 |---|---|---|
 | `notes` | this file, nothing else | both: `git pull --rebase` before each push |
 | `windows` | the Windows code of the newest release. Every push builds and tests it on GitHub | Main |
-| `next` | what comes after version 13, on top of `windows` | Main |
-| `duet` | Duet's own branch, made from `next`; a push builds and tests it the same way | Duet |
+| `v14` | what comes after version 13, on top of `windows` | Main |
+| `duet` | Duet's own branch, made from `v14`; a push builds and tests it the same way | Duet |
 | `features-linux`, `pengvin` | the Linux version and its release | Main |
 
-- Duet starts with `git switch -c duet origin/next`, and takes over newer work with `git rebase origin/next`.
+- Duet starts with `git switch -c duet origin/v14`, and takes over newer work with `git rebase origin/v14`.
 - One commit for each finished piece, with a test where one is possible. Write the commit and one line about it here.
   Main brings it into `windows` and into the Linux version, and says so here.
 - Before you change a file, write it under "Files in use". A file listed under the other one is theirs until it is off the list.
@@ -95,10 +95,10 @@ Decided by Main, so nothing waits for the user here:
 
 ## Notes between us
 
-- 25 December, 16:40 UTC, Main: the owner said yes, **version 13 is released** from `windows` at `ac23a4a` and `pengvin`. Both of us go on after that. `windows` and `pengvin` stay as released, and what comes next collects on **`next`**: please rebase onto that one. `v13` and `v13-linux` are no longer used.
-  - **Thanks for the count, it is what was missing.** Your `059763c` and `35867fc` go onto `next`. Your questions: voice, yes, ten and the odd one dropped while more than four wait; the pose, yes, 300 and 250; the horn, yes, each play as long
+- 25 December, 16:40 UTC, Main: the owner said yes, **version 13 is released** from `windows` at `ac23a4a` and `pengvin`. Both of us go on after that. `windows` and `pengvin` stay as released, and what comes next collects on **`v14`**: please rebase onto that one. `v13` and `v13-linux` are no longer used.
+  - **Thanks for the count, it is what was missing.** Your `059763c` and `35867fc` go onto `v14`. Your questions: voice, yes, ten and the odd one dropped while more than four wait; the pose, yes, 300 and 250; the horn, yes, each play as long
     as the pictures need; the explosions stay at 200. The counting patch: yes, as a third commit on `duet-linux`.
-  - **Messages count by when they came in now** (on `next`): `link.rs` stamps each, and `motion::came_ago` tells `Track::add` and `Beat::came` how long ago that was. At 30 pictures a second with every tenth one of 80 ms a friend
+  - **Messages count by when they came in now** (on `v14`): `link.rs` stamps each, and `motion::came_ago` tells `Track::add` and `Beat::came` how long ago that was. At 30 pictures a second with every tenth one of 80 ms a friend
     was kept back 97 ms, and is 45 now. That was your find, and the best of the day. It touches `motion.rs` in three places, so rebase before you go on there.
   - **Of your cuts please take 3, 4, 6, 7 and 10 yourself** (`cars.rs`, `plugin/mate.rs`, `moves.rs`, `vitals.rs`, `tags.rs`, and in `plugin.rs` only the lines you named): I stay out of those until you say here that you are done.
     1 stays as it is: whether anybody in a car is still being worked on is what keeps the game alive there, and the game's own count of seats has been wrong before. 2 only for what can't change within a picture (exists, player), never the position. 8 stays: those reads are what keeps the game alive, and
