@@ -287,6 +287,8 @@ enum Moved {
     /// By the friend's game, and by this one.
     Theirs,
     Own,
+    /// By the friend's, but it is too soon to go after them again: better to stand there than to be pushed across the map.
+    Wait,
 }
 
 impl Leap {
@@ -323,7 +325,11 @@ impl Leap {
             self.own = Some(car);
             return Moved::Own;
         }
-        if now >= self.barred && (far || !drives && now - since > 1500.0) { Moved::Theirs } else { Moved::No }
+        match now >= self.barred {
+            true if far || !drives && now - since > 1500.0 => Moved::Theirs,
+            false if far => Moved::Wait,
+            _ => Moved::No,
+        }
     }
 }
 
@@ -3227,17 +3233,18 @@ impl App {
         let own = self.leap.own;
         match self.leap.look(now, car, place, r.pos, distance(r.vel, [0.0; 3]).max(game::speed(car)), drives) {
             Moved::No => return false,
+            Moved::Wait => return true,
             Moved::Own => {
                 if own.is_none() {
                     (self.log)(&format!("seats: this game moved the player {off:.0} m with the vehicle, it stays there"));
                 }
                 return true;
             }
-            Moved::Theirs if !travel::somewhere(f.pos) => return false,
+            Moved::Theirs if !travel::somewhere(f.pos) => return off > LEAPT,
             Moved::Theirs => {}
         }
         if game::teleport_off() || self.race.placing() || self.trip.is_some() || self.boarding.is_some() || self.pause.on(now) {
-            return false;
+            return off > LEAPT;
         }
         (self.log)(&format!("seats: the friend's game moved them {off:.0} m, the player goes after them"));
         self.leap.out = Some(Out { car, own: drives && self.friend_car.entity() != Some(car), since: now, next: now + 250.0 });
@@ -3813,7 +3820,8 @@ mod tests {
         assert!(l.look(10_600.0, car, 60.0, 30.0));
         // Not once more right after it didn't work.
         l.0.barred = 20_000.0;
-        assert!(!l.look(12_000.0, car, 900.0, 0.0) && l.look(20_000.0, car, 900.0, 0.0));
+        assert_eq!(l.0.look(12_000.0, car, [5.0, 0.0, 0.0], [905.0, 0.0, 0.0], 0.0, false), Moved::Wait);
+        assert!(!l.look(12_100.0, car, 50.0, 0.0) && l.look(20_000.0, car, 900.0, 0.0));
         // Another vehicle starts anew.
         assert!(!l.look(20_100.0, Entity { lo: 8, hi: 0 }, 900.0, 0.0));
     }
