@@ -47,6 +47,8 @@ pub enum Act {
     VoiceVolume,
     /// One of the switches on the page for what is new (plugin/extra.rs).
     Switch(u8),
+    HostCars,
+    HostPeople,
     /// That page, and the way back.
     More,
     Back,
@@ -109,6 +111,8 @@ pub struct Facts {
     pub voice_key: String,
     pub voice_volume: u32,
     pub extra: Vec<(Act, String)>,
+    /// How many cars and people there are while this player hosts.
+    pub streets: [u8; 2],
     /// The page for what is new is open.
     pub page: bool,
     pub emote: Option<&'static str>,
@@ -194,6 +198,8 @@ fn more(s: &Facts) -> Vec<(Act, String)> {
     v.push((Act::VoiceKey, format!("Key to talk: {}", s.voice_key)));
     v.push((Act::VoiceVolume, format!("How loud voices are: {}%", s.voice_volume)));
     v.push((Act::VoiceFar, format!("Voices are heard: {}", if s.voice_far { "Everywhere" } else { "Nearby" })));
+    v.push((Act::HostCars, format!("Cars in the streets when I host: {}%", s.streets[0])));
+    v.push((Act::HostPeople, format!("People in the streets when I host: {}%", s.streets[1])));
     v.extend(s.extra.iter().cloned());
     v
 }

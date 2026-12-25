@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::game::{self, Created, Creating, DRIVER, Entity};
-use crate::motion::{Push, chase, distance, faces_otherwise, spin};
+use crate::motion::{Beat, Change, Push, chase, distance, faces_otherwise, spin};
 use crate::link::Id;
 use crate::paint::Copied;
 use crate::presets::Heard;
@@ -1200,6 +1200,9 @@ struct Shown {
     car: Car,
     from: Id,
     stamp: u32,
+    /// When it was told, by the even beat of its sender, and what had changed since the time before.
+    came: f64,
+    change: Change,
     correction: [f32; 3],
     heard: f64,
     since: f64,
@@ -1626,6 +1629,7 @@ struct Source {
     time: u32,
     received: u8,
     heard: f64,
+    beat: Beat,
 }
 
 #[derive(Default)]
@@ -1652,7 +1656,7 @@ pub struct Fleet {
 impl Fleet {
     pub fn slept(&mut self, ms: f64) {
         self.sources.iter_mut().for_each(|s| s.heard += ms);
-        self.cars.values_mut().for_each(|s| s.heard += ms);
+        self.cars.values_mut().for_each(|s| (s.heard, s.came) = (s.heard + ms, s.came + ms));
     }
 
     pub fn also(&mut self, from: Id, t: Traffic, now: f64) {
@@ -1686,26 +1690,25 @@ impl Fleet {
     }
 
     fn keep(&mut self, from: Id, t: Traffic, now: f64) {
+        let came = self.sources.get_mut(usize::from(from)).map_or(now, |s| s.beat.came(t.time, now));
         for car in t.cars {
             let room = self.cars.len() < MOST_KNOWN;
             match self.cars.get_mut(&car.id) {
                 Some(s) if s.from == from && s.car.model == car.model && (s.heard == f64::MIN || t.time > s.stamp) => {
                     let prior = s.due(now);
-                    let on = (crate::lag::of(from) / 1000.0) as f32;
-                    let fresh: [f32; 3] = std::array::from_fn(|i| car.pos[i] + car.vel[i] * on);
-                    let error = distance(prior, fresh);
-                    s.correction = if now - s.heard <= 500.0 && (0.03..4.0).contains(&error)
-                        && distance(car.vel, [0.0; 3]) > 0.5 && distance(s.car.vel, [0.0; 3]) > 0.5
-                        && (0..3).map(|i| s.car.vel[i] * car.vel[i]).sum::<f32>() > 0.0
-                    {
-                        std::array::from_fn(|i| prior[i] - fresh[i])
-                    } else { [0.0; 3] };
-                    (s.car, s.heard, s.stamp) = (car, now, t.time);
+                    let goes_on = now - s.heard <= 500.0 && distance(car.vel, [0.0; 3]) > 0.5 && distance(s.car.vel, [0.0; 3]) > 0.5
+                        && (0..3).map(|i| s.car.vel[i] * car.vel[i]).sum::<f32>() > 0.0;
+                    s.change.told((s.car.vel, s.car.rot[2]), (car.vel, car.rot[2]), t.time.saturating_sub(s.stamp) as f32 / 1000.0);
+                    (s.car, s.heard, s.stamp, s.came, s.correction) = (car, now, t.time, came, [0.0; 3]);
+                    let fresh = s.due(now);
+                    if goes_on && (0.03..4.0).contains(&distance(prior, fresh)) {
+                        s.correction = std::array::from_fn(|i| prior[i] - fresh[i]);
+                    }
                 }
                 Some(_) => {}
                 None if !room => {}
                 None => {
-                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None };
+                    let shown = Shown { car, from, correction: [0.0; 3], stamp: t.time, came, change: Change::default(), heard: now, since: now, wheels: Wheels::default(), driver: None, making: None, making_for: Wait::default(), driver_retry: 0.0, seen: false, sit_at: None, sat: 0, twin: None, beside: None, rests: None };
                     self.cars.insert(shown.car.id, shown);
                 }
             }
@@ -1874,7 +1877,7 @@ impl Fleet {
             let riding = mine.is_some() && s.wheels.entity == mine || s.wheels.entity.is_some_and(|e| self.pulled.contains(&e) && game::alive(e));
             if let Some(e) = s.wheels.entity.filter(|_| riding) {
                 s.wheels.steering = Default::default();
-                s.correction = [0.0; 3];
+                (s.correction, s.change, s.came) = ([0.0; 3], Change::default(), now);
                 (s.heard, s.car.pos, s.car.rot, s.car.vel) = (now, game::position(e), game::rotation(e), [0.0; 3]);
             }
             let moving = distance(s.car.vel, [0.0; 3]) > 0.5;
@@ -2080,14 +2083,25 @@ fn covered(standing: Vec<f32>, all: usize) -> f32 {
 
 impl Shown {
     fn due(&self, now: f64) -> [f32; 3] {
-        let age = ((now - self.heard) / 1000.0).clamp(0.0, 0.25) as f32;
-        let weight = (1.0 - age * 10.0).max(0.0);
-        let on = age + (crate::lag::of(self.from) / 1000.0) as f32;
-        std::array::from_fn(|i| self.car.pos[i] + self.car.vel[i] * on + self.correction[i] * weight)
+        // A guess that turned out wrong is made good over the next moments, not at once.
+        let weight = (1.0 - ((now - self.heard) / 1000.0) as f32 * 6.0).clamp(0.0, 1.0);
+        let moved = self.goes(now).0;
+        std::array::from_fn(|i| self.car.pos[i] + moved[i] + self.correction[i] * weight)
+    }
+
+    /// How far it moved, how fast it goes and how far it turned since it was told.
+    fn goes(&self, now: f64) -> ([f32; 3], [f32; 3], f32) {
+        let on = ((now - self.came).clamp(-60.0, 300.0) + crate::lag::of(self.from)).max(0.0) / 1000.0;
+        self.change.after(self.car.vel, on as f32)
     }
 
     fn velocity(&self, now: f64) -> [f32; 3] {
-        if now - self.heard >= 250.0 { [0.0; 3] } else { self.car.vel }
+        if now - self.heard >= 250.0 { [0.0; 3] } else { self.goes(now).1 }
+    }
+
+    fn faces(&self, now: f64) -> [f32; 3] {
+        let [x, y, z] = self.car.rot;
+        [x, y, if self.change == Change::default() { z } else { crate::motion::wrap(z + self.goes(now).2) }]
     }
 
     fn making(&self) -> bool {
@@ -2104,7 +2118,7 @@ impl Shown {
 
     fn run(&mut self, now: f64, me: Entity, player_pos: [f32; 3], mine: Option<Entity>, start: bool) {
         let c = &self.car;
-        let pos = self.due(now);
+        let (pos, rot) = (self.due(now), self.faces(now));
         if let Some(m) = self.making.take() {
             match m.poll() {
                 Created::Waiting if self.making_for.over(now) => {
@@ -2135,13 +2149,13 @@ impl Shown {
         if mine == Some(e) {
             return;
         }
-        if !self.wheels.settled(now, e, pos, c.rot) || crate::paint::busy(e) {
+        if !self.wheels.settled(now, e, pos, rot) || crate::paint::busy(e) {
             return;
         }
         if STEER.load(Relaxed) != 0 && (crate::damage::loose(e) || !self.rests.is_some_and(|r| r.on(now, c, player_pos))) {
             #[cfg(feature = "dev")]
             let before = (crate::dev::WATCH.load(Relaxed) != 0 && c.id % 5 == 0 && now - self.wheels.made_at < 5000.0).then(|| crate::dev::kind(e));
-            let rests = drive_from(e, pos, c.rot, self.velocity(now), player_pos, Some((&mut self.wheels.steering, now)));
+            let rests = drive_from(e, pos, rot, self.velocity(now), player_pos, Some((&mut self.wheels.steering, now)));
             self.rests = rests.then(|| Rests { until: now + REST_LOOK_MS - f64::from(c.id % 8) * 5.0, pos: c.pos, rot: c.rot });
             #[cfg(feature = "dev")]
             if let Some(k) = before {
