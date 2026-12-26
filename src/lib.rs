@@ -27,6 +27,8 @@ pub mod referee;
 #[cfg(windows)]
 mod lobby;
 #[cfg(windows)]
+mod rivals;
+#[cfg(windows)]
 #[cfg(windows)]
 mod cars;
 #[cfg(windows)]

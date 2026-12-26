@@ -31,7 +31,13 @@ pub const OVAL: [[f32; 3]; 6] = [
 pub const MOST_POINTS: usize = 32;
 /// From the middle of one car to the next one on the line.
 const BESIDE: f32 = 3.6;
-const HIT: f32 = 22.0;
+pub const HIT: f32 = 22.0;
+/// An opponent nobody plays has one of the places no player has, with a number no player's place ever gets to.
+const NPC: u16 = 0xFFF0;
+const NPC_NAMES: [&str; 5] = ["Rico (NPC)", "Vega (NPC)", "Duke (NPC)", "Nova (NPC)", "Blaze (NPC)"];
+pub fn npc(seat: Seat) -> bool {
+    seat.serial >= NPC
+}
 const LEAD_MS: f64 = 30_000.0;
 const LEAD_LEAST_MS: f64 = 20_000.0;
 const LATE_MOST_MS: f64 = 60_000.0;
@@ -403,7 +409,7 @@ impl Referee {
     }
 
     fn report(&mut self, i: usize, r: &Report, stamped: bool, at: f64, now: f64) {
-        let still = self.racers.iter().filter(|r| r.row.how != How::Out).count();
+        let still = self.racers.iter().filter(|r| r.row.how != How::Out && !npc(r.row.seat)).count();
         let total = self.track.total();
         let Some(them) = self.racers.get_mut(i).filter(|r| r.row.how != How::Out) else { return };
         them.heard = Some((at, stamped.then_some(r.stamp)));
@@ -426,12 +432,18 @@ impl Referee {
             let here = at - self.go_at;
             let ms = if (f64::from(ms) - here).abs() < 10_000.0 { ms } else { here as u32 };
             them.row.p = Progress { passed: total, done: Some(ms.max(1)) };
-            self.first_done = self.first_done.or(Some(now));
+            // Nobody is hurried by an opponent who is there already.
+            if !npc(them.row.seat) {
+                self.first_done = self.first_done.or(Some(now));
+            }
         }
     }
 
     fn step(&mut self, now: f64, who: &Who) {
         for (i, r) in self.racers.iter_mut().enumerate().filter(|r| r.1.row.how != How::Out) {
+            if npc(r.row.seat) {
+                continue; // the host's game says how they are
+            }
             r.row.how = if i != self.mine && who.name(r.row.seat).is_none() {
                 How::Out
             } else {
@@ -448,8 +460,9 @@ impl Referee {
             game::note("race: the first friend's game doesn't answer: told the old way too");
             self.old = first;
         }
-        let waiting = self.racers.iter().any(|r| r.row.how == How::In && r.row.p.done.is_none());
-        let nobody = self.racers.iter().all(|r| r.row.how == How::Out);
+        let mut players = self.racers.iter().filter(|r| !npc(r.row.seat));
+        let waiting = players.clone().any(|r| r.row.how == How::In && r.row.p.done.is_none());
+        let nobody = players.all(|r| r.row.how == How::Out);
         if nobody || now >= self.go_at && !waiting || self.first_done.is_some_and(|at| now - at > WAIT_MOST_MS) || now - self.go_at > RACE_MOST_MS {
             self.end(now, Over::Done);
         }
@@ -527,6 +540,7 @@ fn names(rows: &[Row], mine: usize, who: &Who, before: &[Row], had: &[String]) -
     rows.iter().enumerate().map(|(i, r)| match who.name(r.seat) {
         _ if i == mine => who.my_name.clone(),
         Some(n) => n.into(),
+        None if npc(r.seat) => NPC_NAMES[usize::from(r.seat.serial - NPC) % NPC_NAMES.len()].into(),
         None => before.iter().position(|b| b.seat == r.seat).and_then(|b| had.get(b)).cloned().unwrap_or_else(|| format!("Player {}", r.seat.id)),
     }).collect()
 }
@@ -585,19 +599,43 @@ impl Talk {
         }
     }
 
+    /// The opponents of the race that is judged here, each with their place on the line.
+    pub fn opponents(&self) -> Option<(u32, Vec<(Seat, u8)>)> {
+        let r = self.referee.as_ref().filter(|r| r.over == Over::No)?;
+        let all: Vec<(Seat, u8)> = r.racers.iter().enumerate().filter(|r| npc(r.1.row.seat)).map(|(i, r)| (r.row.seat, i as u8)).collect();
+        (!all.is_empty()).then_some((r.track.id, all))
+    }
+    /// How far one of them has got, or that they are out.
+    pub fn opponent(&mut self, now: f64, seat: Seat, p: Progress, out: bool) {
+        let Some(r) = &mut self.referee else { return };
+        if let Some(i) = r.racers.iter().position(|x| x.row.seat == seat) {
+            let word = Report { id: r.track.id, stamp: 0, p, what: if out { What::Out } else { What::Racing } };
+            r.report(i, &word, false, now, now);
+        }
+    }
+
     /// The race that runs here, or is only judged here.
     pub fn running(&self) -> Option<u32> {
         self.run.as_ref().map(|r| r.track.id).or(self.referee.as_ref().map(|r| r.track.id))
     }
 
     /// On the host's game: a race of those who said that they are ready (lobby.rs).
-    pub fn start(&mut self, now: f64, track: Track, by: Seat, mut seats: Vec<Seat>, who: &Who) {
+    pub fn start(&mut self, now: f64, track: Track, by: Seat, mut seats: Vec<Seat>, npcs: u8, who: &Who) {
         seats.sort_by_key(|s| (*s != by, s.id));
         // The host's own place is there also when they don't drive: they are out of it from the start.
         let drives = seats.contains(&who.me);
         if !drives {
             seats.truncate(MOST_PLAYERS - 1);
             seats.push(who.me);
+        }
+        // The host's game drives the opponents, so there are none where the host isn't.
+        if drives {
+            let there: Vec<Id> = who.everybody().iter().map(|s| s.id).collect();
+            let free = (0..MOST_PLAYERS as Id).filter(|i| !there.contains(i));
+            let room = usize::from(npcs).min(MOST_PLAYERS.saturating_sub(seats.len())).min(NPC_NAMES.len());
+            seats.extend(free.take(room).zip(NPC..).map(|(id, serial)| Seat { id, serial }));
+        } else if npcs > 0 {
+            self.said.push("No NPC opponents this time: they need the host in the race".into());
         }
         let id = track.id;
         if self.begin(track, by, seats, now, now + LEAD_MS, who) && !drives {
@@ -614,7 +652,7 @@ impl Talk {
         if run.over.is_some() {
             return self.end("results closed", What::Out);
         }
-        let still = run.rows.iter().filter(|r| r.how != How::Out).count();
+        let still = run.rows.iter().filter(|r| r.how != How::Out && !npc(r.seat)).count();
         if let Some(r) = self.referee.as_mut().filter(|_| run.local) {
             r.stop(now, r.mine);
         }
@@ -1548,10 +1586,34 @@ mod tests {
     fn a_race_without_the_host_is_judged_all_the_same() {
         let mut lan = Lan::new(3);
         let (who, now) = (lan.who(0), lan.now + lan.pcs[0].clock);
-        lan.pcs[0].talk.start(now, oval(77), Seat { id: 1, serial: who.seat_of(1).unwrap().serial }, vec![who.seat_of(1).unwrap(), who.seat_of(2).unwrap()], &who);
+        lan.pcs[0].talk.start(now, oval(77), Seat { id: 1, serial: who.seat_of(1).unwrap().serial }, vec![who.seat_of(1).unwrap(), who.seat_of(2).unwrap()], 3, &who);
         lan.finish();
         lan.raced(&[1, 2]);
         assert!(!lan.heard(0, "race goes") && lan.heard(1, "race goes"));
+        assert!(lan.heard(0, "need the host"));
+    }
+
+    #[test]
+    fn opponents_race_along_and_hold_nobody_up() {
+        let mut lan = Lan::new(2);
+        let (who, now) = (lan.who(0), lan.now + lan.pcs[0].clock);
+        lan.pcs[0].talk.start(now, oval(78), who.me, vec![who.me, who.seat_of(1).unwrap()], 5, &who);
+        let (id, all) = lan.pcs[0].talk.opponents().expect("some");
+        assert_eq!((id, all.len(), all[0].1), (78, 4, 2), "as many as there are places left, behind the players");
+        lan.run(35.0);
+        let first = Progress { passed: 18, done: Some(4000) };
+        lan.pcs[0].talk.opponent(now + 35_000.0, all[0].0, first, false);
+        lan.pcs[0].talk.opponent(now + 35_000.0, all[1].0, Progress { passed: 3, done: None }, true);
+        lan.run(2.0);
+        for pc in &lan.pcs {
+            let board = pc.talk.run().expect("they still race").board();
+            assert_eq!(board.len(), 6);
+            assert_eq!((board[0].0.as_str(), board[0].2.done.is_some(), board[5].1), ("Rico (NPC)", true, How::Out), "{board:?}");
+        }
+        // Two of them never get anywhere, and the race is over as the players are there.
+        lan.finish();
+        lan.raced(&[0, 1]);
+        assert!(lan.heard(1, "Rico (NPC) won"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::cars::{self, Wheels};
 use crate::game::{self, Align, DRIVER, Entity};
 use crate::link::Id;
+use crate::rivals::{self, Rivals, SKILLS};
 use crate::tracks::Tracks;
 use crate::lobby::{ABREAST, Answer, Lobby, Plan, View};
 use crate::paint::{Dress, Wanted};
@@ -110,6 +111,8 @@ pub struct Garage {
     pub upgraded: bool,
     /// How many stand beside each other in a race this player opens: one of [`ABREAST`].
     beside: usize,
+    /// Opponents nobody plays in a race this player opens, and how good they are.
+    pub npcs: (u8, u8),
     /// As it was when they said that they are ready.
     mine: Option<Mine>,
 }
@@ -124,7 +127,7 @@ struct Mine {
 }
 impl Default for Garage {
     fn default() -> Garage {
-        Garage { at: 0, upgraded: true, beside: 2, mine: None }
+        Garage { at: 0, upgraded: true, beside: 2, npcs: (0, 1), mine: None }
     }
 }
 impl Garage {
@@ -139,6 +142,12 @@ impl Garage {
     }
     pub fn next_beside(&mut self) {
         self.beside = (self.beside + 1) % ABREAST.len();
+    }
+    pub fn next_npcs(&mut self) {
+        self.npcs.0 = (self.npcs.0 + 1) % (rivals::MOST + 1);
+    }
+    pub fn next_skill(&mut self) {
+        self.npcs.1 = (self.npcs.1 + 1) % SKILLS.len() as u8;
     }
     pub fn beside(&self) -> u8 {
         ABREAST[self.beside]
@@ -189,6 +198,8 @@ pub struct Race {
     flash: Option<(f64, bool)>,
     dress: Option<Dress>,
     pub tracks: Tracks,
+    pub rivals: Rivals,
+    skill: u8,
     talk: Talk,
     id: Option<u32>,
     wheels: Wheels,
@@ -304,7 +315,8 @@ impl Race {
         }
         if let Some(s) = self.lobby.step(now, who, self.talk.running()) {
             game::note(&format!("race: {} are ready", s.seats.len()));
-            self.talk.start(now, s.track, s.by, s.seats, who);
+            self.skill = s.npcs.1;
+            self.talk.start(now, s.track, s.by, s.seats, s.npcs.0, who);
         }
         self.talk.listen(now, who);
         self.view = self.lobby.view(who).filter(|_| !self.on());
@@ -336,6 +348,7 @@ impl Race {
             _ => false,
         };
         self.talk.drive(now, who, here, held);
+        self.run_rivals(now, me, here);
         self.keep_up();
         if let Some(r) = self.talk.run() {
             let (t, want) = (r.track.clone(), r.mine.done.is_none().then_some(r.mine.passed));
@@ -343,6 +356,34 @@ impl Race {
         }
         self.tidy(here, riding, friend_in, matches!(at, Some((_, _, false))));
         (std::mem::take(&mut self.talk.out), std::mem::take(&mut self.talk.said))
+    }
+
+    /// The opponents nobody plays, on the host's game.
+    fn run_rivals(&mut self, now: f64, me: Entity, here: [f32; 3]) {
+        let there = self.talk.opponents();
+        let Some(r) = self.talk.run() else {
+            if self.rivals.id().is_some() {
+                self.rivals.end();
+            }
+            // The host left the race, and with them whoever their game drives.
+            for (seat, _) in there.into_iter().flat_map(|t| t.1) {
+                self.talk.opponent(now, seat, Progress::default(), true);
+            }
+            return;
+        };
+        let track = r.track.clone();
+        if let Some((_, seats)) = there.filter(|t| t.0 == track.id && self.rivals.id() != Some(t.0)) {
+            self.rivals.begin(&track, &seats, self.skill, &CARS.map(|c| c.1));
+        }
+        // A race alone is learnt from too: the line is there for the next one.
+        if self.rivals.id() != Some(track.id) {
+            self.rivals.begin(&track, &[], self.skill, &CARS.map(|c| c.1));
+        }
+        let n = rivals::Now { now, track: &track, abreast: self.lobby.abreast(track.id).unwrap_or(2), go_at: r.go_at, off: now >= r.go_at,
+            over: r.over.is_some(), learns: r.off, me: (here, r.mine.passed) };
+        for (seat, p, out) in self.rivals.run(&n, me) {
+            self.talk.opponent(now, seat, p, out);
+        }
     }
 
     fn hear_horn(&mut self, now: f64, me: Entity) {
@@ -392,7 +433,7 @@ impl Race {
                 let id = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis()) as u32) | 1;
                 let model = CARS.get(self.garage.at).unwrap_or(&CARS[0]).1;
                 game::note(&format!("race: opened here: {id:08x} on {}, {} abreast", c.name, self.garage.beside()));
-                self.lobby.open(now, Plan { track: Track { id, model, laps: self.tracks.laps, points: c.points.clone() }, name: c.name.clone(), abreast: self.garage.beside() });
+                self.lobby.open(now, Plan { track: Track { id, model, laps: self.tracks.laps, points: c.points.clone() }, name: c.name.clone(), abreast: self.garage.beside(), npcs: self.garage.npcs });
             }),
             Ask::Ready | Ask::Turn if self.far > AT_START && !ready => Err("Drive to the start first: it's on your map"),
             Ask::Ready | Ask::Turn => mission().and_then(|()| self.garage.choose(ride.map(|r| r.1), own)).map(|()| {
@@ -499,6 +540,7 @@ impl Race {
 
     pub fn world_gone(&mut self) {
         self.far = f32::INFINITY;
+        self.rivals.world_gone();
         self.talk.drop_out("the game loaded", None);
         (self.blip, self.beam, self.wheels, self.dress) = (None, None, Wheels::default(), None);
         (self.sign, self.garage.mine) = (None, None);
@@ -644,6 +686,9 @@ impl Race {
             Answer::Ready => "ready",
             Answer::NotNow => "doesn't race",
         })));
+        if v.npcs.0 > 0 {
+            lines.push(format!("NPC opponents: {}, {}", v.npcs.0, SKILLS[usize::from(v.npcs.1) % SKILLS.len()].to_lowercase()));
+        }
         match v.mine {
             Answer::Ready => lines.push("Not ready after all? Tap the horn again".into()),
             Answer::NotNow if self.far > AT_START => {}
@@ -772,7 +817,7 @@ mod tests {
             let car = pretend::add(Thing { car: true, model: 5, pos: far, ..Thing::default() });
             game::sit(me, car, DRIVER);
             pretend::with(|w| w.all.get_mut(&me).unwrap().pos = far);
-            if own { (0..CARS.len()).for_each(|_| r.garage.next()) }
+            if own { (0..CARS.len()).for_each(|_| r.garage.next()) } else { r.garage.npcs = (2, 1) }
             let who = Who { my_name: "Sam".into(), ..Who::default() };
             let mut said = Vec::new();
             let mut left = 0;
@@ -818,6 +863,10 @@ mod tests {
             assert!(distance2(game::position(ride.0), t.line(0, 4).0) < 1.0, "on the line");
             assert_eq!(game::model(ride.0), if own { 5 } else { CARS[0].1 });
             assert!(!r.talk.run().unwrap().off && r.sign.is_none());
+            // Two opponents beside them, each in a car with somebody at the wheel.
+            let beside: Vec<Entity> = game::vehicles().into_iter().filter(|c| *c != ride.0 && game::in_seat(*c, DRIVER).is_some()).collect();
+            assert_eq!(beside.len(), if own { 0 } else { 2 });
+            assert!((1..=beside.len() as u8).all(|s| beside.iter().any(|c| distance2(game::position(*c), t.line(s, 4).0) < 1.0)));
             go(&mut r, 3.0);
             assert!(r.talk.run().unwrap().off, "and off they go");
             // The horn is the nitrous too: in a race it means nothing here, not even while a track is being made.
@@ -832,6 +881,7 @@ mod tests {
             r.tracks.give_up();
             r.asked.push(Ask::Stop);
             go(&mut r, 1.0);
+            assert!(beside.iter().all(|c| pretend::with(|w| w.all[c].born.is_none())), "the opponents drive off as the street's");
             assert!(!r.on() && game::alive(car) && !r.trash.contains(&car), "their own car is never taken away");
             assert!(pretend::with(|w| w.odd.clone()).is_empty(), "{:?}", pretend::with(|w| w.odd.clone()));
         }
