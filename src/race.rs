@@ -557,7 +557,7 @@ impl Race {
         match v.mine {
             Answer::Ready => {}
             Answer::NotNow if self.far > AT_START => {}
-            _ if self.far <= AT_START => lines.push(format!("F2: ready, in {}", if self.garage.own() { "your own car" } else { self.garage.name() })),
+            _ if self.far <= AT_START => lines.push(format!("; key: ready, in {}", if self.garage.own() { "your own car" } else { self.garage.name() })),
             _ => {
                 lines.push(format!("Drive to the start: {:.0} m", self.far));
                 lines.push("F6, Race: pick a car, or not this time".into());

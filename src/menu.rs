@@ -396,7 +396,7 @@ fn race_page(s: &Facts) -> Vec<(Act, String)> {
         None => v.push((Act::Race, "Open a race for everybody".into())),
         Some((own, mine)) => {
             if mine != Answer::Ready {
-                v.push((Act::RaceReady, "I'm ready to race (at the start)".into()));
+                v.push((Act::RaceReady, "I'm ready to race (at the start, or the ; key)".into()));
             }
             if mine != Answer::NotNow {
                 v.push((Act::RaceNotNow, "Not this time".into()));
