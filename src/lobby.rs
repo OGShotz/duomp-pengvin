@@ -206,8 +206,17 @@ impl Lobby {
         Some(View {
             id: s.plan.track.id, start: s.plan.track.points[0],
             name: s.plan.name.clone(), by: name(by), own: by == who.me,
-            mine: s.rows.iter().find(|r| r.0 == who.me).map_or(Answer::None, |r| r.1),
+            mine: self.said_last(s.plan.track.id).unwrap_or_else(|| s.rows.iter().find(|r| r.0 == who.me).map_or(Answer::None, |r| r.1)),
             rows: s.rows.iter().map(|r| (name(r.0), r.1)).collect(),
+        })
+    }
+    /// What the player said and the host's list doesn't show yet: it counts here at once.
+    fn said_last(&self, id: u32) -> Option<Answer> {
+        self.wishes.iter().filter(|w| w.id == id).find_map(|w| match w.say {
+            Say::Ready => Some(Answer::Ready),
+            Say::NotNow => Some(Answer::NotNow),
+            Say::NotYet => Some(Answer::None),
+            _ => None,
         })
     }
     pub fn abreast(&self, id: u32) -> Option<u8> {
