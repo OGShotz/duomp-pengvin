@@ -54,11 +54,23 @@ static byte_t *parts_of(byte_t *base, const Ref *who) {
     return id ? ((Parts)(base + PARTS))(id) : 0;
 }
 
+// Whether the game is at this car's parts. It works through both waiting lists on threads of its own, frees the list of
+// what is fitted meanwhile, and gives both waiting lists back when it is through. 2 while there is one, 1 while the new
+// parts are still loaded, 0 when it is at rest. -1 means disable for the session.
+static int waiting(const byte_t *parts) { return *(void *const *)(parts + 0x288) || *(void *const *)(parts + 0x290); }
+int paint_busy(byte_t *base, const Ref *who) {
+    __try {
+        byte_t *parts = parts_of(base, who);
+        if (!parts || waiting(parts)) return 2;
+        return (parts[0x4E9] & 0x20) != 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
 // Pairs of slot and item. -1 means disable for the session. Zero means the car has no list now.
 int paint_read(byte_t *base, const Ref *who, U *pairs, U capacity) {
     __try {
         byte_t *parts = parts_of(base, who);
-        if (!parts) return 0;
+        if (!parts || waiting(parts)) return 0;
         U count = *(U *)(parts + 0x304);
         byte_t **list = *(byte_t ***)(parts + 0x308);
         if (count > capacity) return -1;
