@@ -1892,7 +1892,7 @@ fn ask(name: &'static str, e: Entity, missing: bool) -> bool {
 fn maybe(name: &'static str, e: Entity) -> bool {
     ask(name, e, false) || is_broken(name)
 }
-fn tell(name: &'static str, args: &[u64]) {
+pub fn tell(name: &'static str, args: &[u64]) {
     if exists(name) {
         call(name, args);
     }
