@@ -171,14 +171,19 @@ pub(crate) trait Shop {
     fn line(&self, _: Entity) -> String {
         String::new()
     }
+    /// The parts the game lists for one place of this car.
+    fn options(&self, _: Entity, _place: u32) -> Vec<u32> {
+        Vec::new()
+    }
 }
 
 #[cfg(target_os = "linux")]
-use crate::linux::c::{paint_change, paint_check, paint_kit, paint_read};
+use crate::linux::c::{paint_change, paint_check, paint_kit, paint_options, paint_read};
 #[cfg(target_env = "msvc")]
 unsafe extern "C" {
     fn paint_check(base: usize) -> i32;
     fn paint_read(base: usize, who: &Entity, pairs: *mut u32, capacity: u32) -> i32;
+    fn paint_options(base: usize, who: &Entity, place: u32, items: *mut u32, capacity: u32) -> i32;
     fn paint_kit(base: usize, who: &Entity, kit_and_preset: *mut u32) -> i32;
     fn paint_change(base: usize, who: &Entity, commands: &game::ClothingCommands, item: u32, remove: i32) -> i32;
 }
@@ -240,6 +245,22 @@ impl Shop for Real {
         // SAFETY: on the script thread, for a car this mod made that still exists.
         let r = game::watched("car part", || unsafe { paint_change(self.base, &car, &self.commands, item, remove.into()) }, |_| false);
         r.filter(|r| *r >= 0).map(|r| r > 0).ok_or("fitting a part to a car failed")
+    }
+    #[cfg(any(target_env = "msvc", target_os = "linux"))]
+    fn options(&self, car: Entity, place: u32) -> Vec<u32> {
+        static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::Relaxed;
+        if OFF.load(Relaxed) {
+            return Vec::new();
+        }
+        let mut all = [0u32; READ];
+        // SAFETY: the C side keeps to this many and keeps no pointer.
+        let n = game::watched("the parts a car takes", || unsafe { paint_options(self.base, &car, place, all.as_mut_ptr(), READ as u32) }, |r| *r >= 0).unwrap_or(-1);
+        if n < 0 {
+            OFF.store(true, Relaxed);
+            game::note("race: the game's list of parts can't be read here: race cars stay as they come");
+        }
+        all[..n.max(0) as usize].to_vec()
     }
     #[cfg(not(any(target_env = "msvc", target_os = "linux")))]
     fn fitted(&self, _: Entity) -> Result<Option<Vec<(u32, u32)>>, Doubt> {
@@ -355,6 +376,117 @@ fn orders(want: &[u32], have: &[(u32, u32)], slot: &mut impl FnMut(u32) -> u32) 
         all.extend(have.iter().filter(|h| looks(h.0) && !full.contains(&h.0)).map(|h| (h.1, true)));
     }
     all
+}
+
+/// The places of a car that make it faster, stop it better or hold it on the road. As Kerosene's Full Upgrade has it
+/// (src/vehshop.cpp, MIT): not the nitrous, the weight, the drive and the whole builds.
+const UPGRADES: [u32; 14] = [
+    0x1324_C9DA, 0x3A25_339A, 0x03BC_4FB4, 0xE6DE_018F, 0xFB1F_80FF, 0xC496_B855, 0xDA2A_A669, 0xBA5D_EDEE,
+    0x8A4A_3454, 0x235E_97C9, 0x3BE3_6A74, 0x2163_7767, 0x895F_E9CB, 0x3850_B474,
+];
+/// The stage of the engine and gearbox parts, from their names in the game.
+const STAGES: [(u32, u8); 39] = [
+    (0x04BF_7D0E, 3), (0x05F7_B77F, 4), (0x1046_941C, 2), (0x11ED_CF6B, 3), (0x194A_586E, 3), (0x1D07_C02C, 1), (0x1E89_30A1, 1),
+    (0x202B_6BE6, 2), (0x20D4_DD0A, 3), (0x2711_E7F7, 3), (0x2894_C4FC, 4), (0x2D58_8206, 4), (0x31CA_7EF5, 2), (0x5523_1E1C, 3),
+    (0x71F2_D7BB, 1), (0x77B1_96AF, 1), (0x7887_1B1F, 3), (0x83FD_8E1A, 4), (0x84E1_FD99, 2), (0x86E8_37E1, 4), (0x86EB_3522, 2),
+    (0x93CC_2DB7, 3), (0xA063_46E5, 2), (0xA413_6F72, 3), (0xA644_5F6C, 1), (0xA807_62F2, 2), (0xAD4B_8624, 1), (0xAF00_83DC, 4),
+    (0xB278_0ACF, 2), (0xB46A_82A2, 4), (0xC0B2_2743, 1), (0xC2FB_98DA, 3), (0xD11F_CC53, 1), (0xD4AA_3C37, 4), (0xDF3A_6888, 2),
+    (0xE138_DC3E, 1), (0xEE81_5092, 4), (0xEFEB_79A3, 2), (0xFB58_1211, 1),
+];
+/// The best of the parts for one place: the highest stage, or else the last the game lists.
+fn best(parts: &[u32]) -> Option<u32> {
+    let stage = |p: u32| STAGES.iter().find(|s| s.0 == p).map(|s| s.1);
+    parts.iter().copied().filter(|p| stage(*p).is_some()).max_by_key(|p| stage(*p)).or(parts.last().copied())
+}
+
+/// What a race car is to be like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wanted {
+    AsItComes,
+    Upgraded,
+}
+
+const DRESS_MOST_MS: f64 = 6000.0;
+const DRESS_ROUNDS: u8 = 3;
+
+/// Fits a car this mod has just made, before anybody sits in it: the parts of a car that moves or has someone in it
+/// can't be changed without the game failing.
+#[derive(Debug)]
+pub struct Dress {
+    want: Wanted,
+    began: Option<f64>,
+    due: f64,
+    rounds: u8,
+    orders: VecDeque<(u32, bool)>,
+    done: bool,
+}
+impl Dress {
+    pub fn new(want: Wanted) -> Dress {
+        Dress { done: want == Wanted::AsItComes, want, began: None, due: 0.0, rounds: 0, orders: VecDeque::new() }
+    }
+
+    /// Whether the car is ready to be sat in.
+    pub fn step(&mut self, now: f64, car: Entity) -> bool {
+        if self.done {
+            return true;
+        }
+        match Real::open() {
+            Ok(shop) => self.with(now, car, &shop),
+            Err(why) => {
+                game::note(&format!("race: the car stays as it comes: {why}"));
+                self.done = true;
+                true
+            }
+        }
+    }
+
+    fn with(&mut self, now: f64, car: Entity, shop: &impl Shop) -> bool {
+        let began = *self.began.get_or_insert(now);
+        if now - began > DRESS_MOST_MS {
+            game::note("race: the car's parts took too long, it is driven as it is");
+            self.done = true;
+            return true;
+        }
+        if now < self.due || !shop.calm(car) {
+            return false;
+        }
+        if self.orders.is_empty() {
+            let Ok(Some(have)) = shop.fitted(car) else {
+                self.due = now + LOOK_MS;
+                return false;
+            };
+            let missing: VecDeque<(u32, bool)> = match self.want {
+                Wanted::AsItComes => VecDeque::new(),
+                Wanted::Upgraded => UPGRADES.iter().filter_map(|p| best(&shop.options(car, *p))).filter(|i| !have.iter().any(|h| h.1 == *i)).map(|i| (i, false)).collect(),
+            };
+            if missing.is_empty() || self.rounds == DRESS_ROUNDS {
+                game::note(&format!("race: the car has its parts, {} missing, after {:.0} ms", missing.len(), now - began));
+                self.done = true;
+                return true;
+            }
+            self.rounds += 1;
+            self.orders = missing;
+        }
+        if !shop.alone(car) {
+            return false;
+        }
+        hold_back(car, LANDING, ROUND_MS);
+        for _ in 0..CALLS {
+            let Some((item, remove)) = self.orders.pop_front() else { break };
+            match shop.change(car, item, remove) {
+                Ok(true) => {}
+                Ok(false) => self.orders.clear(),
+                Err(why) => {
+                    game::note(&format!("race: {why}"));
+                    self.done = true;
+                    return true;
+                }
+            }
+        }
+        // They show some pictures later. Then it is looked at what is still missing.
+        self.due = now + if self.orders.is_empty() { 700.0 } else { 0.0 };
+        false
+    }
 }
 
 impl Paint {
@@ -724,6 +856,42 @@ mod tests {
         fn model(&self, car: Entity) -> Option<u64> {
             self.cars.borrow().contains_key(&car).then_some(7)
         }
+    }
+
+    #[test]
+    fn a_race_car_gets_the_best_part_of_each_place_before_it_is_ready() {
+        struct Shopped(Garage);
+        impl Shop for Shopped {
+            fn fitted(&self, car: Entity) -> Result<Option<Vec<(u32, u32)>>, Doubt> { self.0.fitted(car) }
+            fn slot(&self, item: u32) -> u32 { self.0.slot(item) }
+            fn change(&self, car: Entity, item: u32, _: bool) -> Result<bool, Doubt> {
+                let place = if STAGES.iter().any(|s| s.0 == item) { UPGRADES[0] } else { UPGRADES[1] };
+                assert!(self.0.calm(car));
+                self.0.calls.set(self.0.calls.get() + 1);
+                if !self.0.refuses.contains(&item) { self.0.cars.borrow_mut().get_mut(&car).unwrap().insert(place, item); }
+                Ok(true)
+            }
+            fn calm(&self, car: Entity) -> bool { self.0.calm(car) }
+            fn alone(&self, car: Entity) -> bool { self.0.alone(car) }
+            fn model(&self, car: Entity) -> Option<u64> { self.0.model(car) }
+            fn options(&self, _: Entity, place: u32) -> Vec<u32> {
+                // Three stages of the engine in no order, and brakes without a stage.
+                if place == UPGRADES[0] { vec![0x1046_941C, 0x05F7_B77F, 0x04BF_7D0E] } else if place == UPGRADES[1] { vec![11, 12, 13] } else { Vec::new() }
+            }
+        }
+        for (refuses, taken) in [(vec![], false), (vec![13], false), (vec![], true)] {
+            let bad = !refuses.is_empty();
+            let s = Shopped(Garage { refuses, ..Garage::default() });
+            s.0.car(1, 1);
+            if taken { s.0.taken.borrow_mut().insert(e(1)); }
+            let mut d = Dress::new(Wanted::Upgraded);
+            let ready = (0..1000).map(|i| f64::from(i) * 16.0).find(|t| d.with(*t, e(1), &s)).expect("it never waits for ever");
+            let has = |p: usize| s.0.cars.borrow()[&e(1)].get(&UPGRADES[p]).copied();
+            assert_eq!((has(0), has(1)), if taken { (None, None) } else { (Some(0x05F7_B77F), (!bad).then_some(13)) });
+            assert!(if taken { ready > DRESS_MOST_MS } else { ready < 3000.0 }, "{ready}");
+            assert!(s.0.calls.get() <= 4);
+        }
+        assert!(Dress::new(Wanted::AsItComes).with(0.0, e(9), &Garage::default()) || Dress::new(Wanted::AsItComes).step(0.0, e(9)));
     }
 
     fn play(a: &mut Paint, b: &mut Paint, g: &Garage, ms: std::ops::Range<u32>, cars: &[(u16, Entity)], copies: &[Copied], mut keep: impl FnMut() -> bool) {

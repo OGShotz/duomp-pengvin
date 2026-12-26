@@ -528,6 +528,20 @@ pub fn send(e: Entity, pos: [f32; 3], rot: [f32; 3]) -> bool {
     true
 }
 
+/// Puts an empty vehicle on a place of its own, turned as said, with others close beside it. False: not yet.
+pub fn line_up(e: Entity, pos: [f32; 3], heading: f32) -> bool {
+    let (here, rot) = (places::position(e), [0.0, 0.0, heading]);
+    if (here[0] - pos[0]).hypot(here[1] - pos[1]) < 0.8 && crate::motion::wrap(game::rotation(e)[2] - heading).abs() < 0.06 {
+        return true;
+    }
+    if empty(e) && !in_use(e) && may_put(e, here, pos, STANDING) {
+        game::place(e, pos);
+        orient(e, rot, true);
+        game::push(e, [0.0; 3]);
+    }
+    false
+}
+
 /// How far the wheels are turned, from full left (1) to full right (-1), for a car turning at `rate`
 /// radians a second and going `ahead` metres a second (negative in reverse): as far as that turn needs
 /// with about 2.7 m between the axles, of the 0.758 radians FasterMP measured as the most.

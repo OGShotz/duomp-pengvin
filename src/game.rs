@@ -708,6 +708,14 @@ fn straight(e: Entity, to: [f32; 3], gait: f32) {
     let pair = |lo: f32, hi: u32| u64::from(lo.to_bits()) | u64::from(hi) << 32;
     call(STRAIGHT, &[e.lo, e.hi, xy(to), f(to[2]), pair(gait.clamp(1.0, 3.0), u32::MAX), u64::from(0.25f32.to_bits()) << 32, f(40000.0), 0, 0, 0, 0, 0]);
 }
+/// A blip of the game's own kind for a place to go to next, where one can be made now.
+pub fn objective_blip(at: [f32; 3]) -> Option<i32> {
+    if !owns_things() || !exists("BLIP_ADD_FOR_COORDS") {
+        return None;
+    }
+    let b = call("BLIP_ADD_FOR_COORDS", &[hash("BLIP_STYLE_OBJECTIVE") & 0xFFFF_FFFF, xy(at), f(at[2])])[0] as i32;
+    (!matches!(b, 0 | -1)).then_some(b)
+}
 /// Takes a map blip away; whether it is gone. Only in a round on a script thread that may own things,
 /// as blips are made, and only one that still exists: removed from anywhere else the game faulted
 /// (game+5e5331d, twice in the 0.2.47 race test). FasterMP checks it exists first too.

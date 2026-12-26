@@ -1,9 +1,40 @@
 use crate::cars::{self, Wheels};
 use crate::game::{self, Align, DRIVER, Entity};
 use crate::link::Id;
-use crate::referee::{How, OVAL, Progress, Talk, Track, Who, clock, distance2};
+use crate::tracks::Tracks;
+use crate::lobby::{ABREAST, Answer, Lobby, Plan, View};
+use crate::paint::{Dress, Wanted};
+use crate::referee::{How, Progress, Talk, Track, Who, clock, distance2};
 
-pub const LAPS: u8 = 3;
+/// The cars to choose from, by the game's name for each model (the low half of MurmurHash3 x64 of emerus, furia,
+/// tempesta, thrax, vitello, zorrusso, banshee, carbonizzare, comet7, coquette4, elegy, growler, italirsx, jugular,
+/// neon, cheetah2, infernus2, gauntlet4, dominator9, sultan and vectre).
+pub const CARS: [(&str, u64); 21] = [
+    ("Emerus", 0x9132_B1FA_6B15_6C7C),
+    ("Furia", 0x53A3_F4AE_497E_0C3B),
+    ("Tempesta", 0xC5DF_EB18_0225_A12A),
+    ("Thrax", 0x9861_6824_B640_027A),
+    ("Vitello", 0xB6D4_DCD1_E5AC_CBE0),
+    ("Zorrusso", 0xE2DB_600C_92AC_9F01),
+    ("Banshee", 0x4892_BE1F_9E76_DE37),
+    ("Carbonizzare", 0xAB50_F481_7420_4E80),
+    ("Comet S2", 0xF061_C096_18DF_81F2),
+    ("Coquette D10", 0x96F7_9E5E_3405_B7E9),
+    ("Elegy", 0xD3A1_9CEC_E719_C563),
+    ("Growler", 0x45F4_1128_D3E3_CCE2),
+    ("Itali RSX", 0xFC18_EF4C_CE88_602D),
+    ("Jugular", 0x910B_1F81_91B0_BE04),
+    ("Neon", 0xE37C_F089_BDAF_E9F0),
+    ("Cheetah", 0xA7F6_AF9F_0637_077C),
+    ("Infernus", 0x5416_13F9_417C_82BA),
+    ("Gauntlet Hellfire", 0x1E4C_5B33_9626_C217),
+    ("Dominator GT", 0x72D7_BF7E_D381_CA0C),
+    ("Sultan", 0x17E4_7FD6_41C9_4862),
+    ("Vectre", 0xCAD6_2DB3_5E82_D608),
+];
+/// From how far off the start a player can say that they are ready, and how far they may go from it again.
+const AT_START: f32 = 45.0;
+const LEFT_START: f32 = 120.0;
 const CLEAR_MS: f64 = 10_000.0;
 const PLACES: u8 = 6;
 const THERE: f32 = 30.0;
@@ -12,10 +43,98 @@ const MISSION_MS: f64 = 500.0;
 const LEFT_FAR: f32 = 150.0;
 const MOST_LEFT: usize = 4;
 
+/// What the player wants of the race, from the menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    Open,
+    Ready,
+    NotNow,
+    Go,
+    Close,
+    Stop,
+}
+
+/// What a player races in.
+pub struct Garage {
+    /// One of [`CARS`], or their own behind the last of them.
+    at: usize,
+    pub upgraded: bool,
+    /// How many stand beside each other in a race this player opens: one of [`ABREAST`].
+    beside: usize,
+    /// As it was when they said that they are ready.
+    mine: Option<Mine>,
+}
+#[derive(Clone, Copy, Debug)]
+struct Mine {
+    model: u64,
+    want: Wanted,
+    /// Their own car, that they came in and race in.
+    own: Option<Entity>,
+    /// The car they came in and leave beside the start.
+    leaves: Option<Entity>,
+}
+impl Default for Garage {
+    fn default() -> Garage {
+        Garage { at: 0, upgraded: true, beside: 2, mine: None }
+    }
+}
+impl Garage {
+    pub fn next(&mut self) {
+        self.at = (self.at + 1) % (CARS.len() + 1);
+    }
+    pub fn name(&self) -> &'static str {
+        CARS.get(self.at).map_or("My own car", |c| c.0)
+    }
+    pub fn own(&self) -> bool {
+        self.at == CARS.len()
+    }
+    pub fn next_beside(&mut self) {
+        self.beside = (self.beside + 1) % ABREAST.len();
+    }
+    pub fn beside(&self) -> u8 {
+        ABREAST[self.beside]
+    }
+
+    /// Keeps what they race in, or says why that can't be.
+    fn choose(&mut self, seat: Option<i32>, own: Option<Entity>) -> Result<(), &'static str> {
+        let car = match CARS.get(self.at) {
+            Some((_, model)) => Mine { model: *model, want: if self.upgraded { Wanted::Upgraded } else { Wanted::AsItComes }, own: None, leaves: own },
+            None => {
+                let Some(e) = own.filter(|e| game::alive(*e)) else { return Err("Your own car: come to the start in it") };
+                if seat.is_some_and(|s| s != DRIVER) {
+                    return Err("You ride along in this car: choose one for yourself");
+                }
+                let model = game::model(e);
+                if cars::air::flies(e) || game::train_model(model) || game::floats(e) {
+                    return Err("Your own car: this one doesn't drive on roads");
+                }
+                Mine { model, want: Wanted::AsItComes, own, leaves: None }
+            }
+        };
+        if !game::vehicle_model(car.model) {
+            return Err("Your game doesn't have this car: choose another one");
+        }
+        self.mine = Some(car);
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct Race {
-    pub start_asked: bool,
-    pub stop_asked: bool,
+    pub asked: Vec<Ask>,
+    pub garage: Garage,
+    /// The car the player was in last, set by whoever runs this.
+    pub last_car: Option<Entity>,
+    lobby: Lobby,
+    view: Option<View>,
+    /// How far the start of the open race is.
+    far: f32,
+    /// The open race's start on the map and as a beam, for this race.
+    sign: Option<(u32, i32, Option<i32>)>,
+    /// What everybody has to see at once.
+    pub news: Vec<String>,
+    dress: Option<Dress>,
+    pub tracks: Tracks,
     talk: Talk,
     id: Option<u32>,
     wheels: Wheels,
@@ -44,6 +163,8 @@ struct Sight<'a> {
     off: f32,
     low: bool,
     making: bool,
+    /// The car has its parts, so it can be sat in.
+    fitted: bool,
     alive: &'a dyn Fn(Entity) -> bool,
     steady: &'a dyn Fn() -> bool,
     road: &'a dyn Fn() -> bool,
@@ -82,6 +203,7 @@ impl Boarding {
             return Next::Up;
         }
         match self.car {
+            Some(_) if !s.fitted => Next::Wait,
             Some(_) if now - self.seated > 2000.0 && (s.steady)() => Next::Sit,
             Some(_) => Next::Wait,
             None if s.making => Next::Make,
@@ -109,34 +231,33 @@ impl Race {
         self.talk.run().is_some()
     }
 
+    /// The race that is open and waits for everybody to be ready.
+    pub fn open(&self) -> Option<&View> {
+        self.view.as_ref()
+    }
+
     pub fn hear(&mut self, now: f64, from: Id, partner: bool, p: &[u8]) -> bool {
-        self.talk.hear(now, from, partner, p)
+        self.lobby.hear(now, from, p) || self.talk.hear(now, from, partner, p)
     }
 
     pub fn run(&mut self, now: f64, me: Entity, who: &Who, friend_in: Option<Entity>) -> (Vec<Vec<u8>>, Vec<String>) {
         self.old_blips.retain(|b| !game::remove_blip(*b));
         self.old_beams.retain(|b| !game::remove_checkpoint(*b));
-        if std::mem::take(&mut self.stop_asked) {
-            self.talk.stop(now);
+        self.tracks.show();
+        for ask in std::mem::take(&mut self.asked) {
+            self.wanted(now, me, ask);
         }
-        if std::mem::take(&mut self.start_asked) && !self.on() {
-            let mission = crate::missions::why();
-            match barred(mission, || true).map_or_else(|| make_track(me), |(why, say)| {
-                game::note(&format!("race: {why}"));
-                Err(say)
-            }) {
-                Ok(t) => {
-                    game::note(&format!("race: wanted here: {:08x}, car {:016X}", t.id, t.model));
-                    self.talk.ask(now, t);
-                }
-                Err(why) => {
-                    game::note(&format!("race: not started: {why}"));
-                    self.talk.said.push(why.into());
-                }
-            }
+        if let Some(s) = self.lobby.step(now, who, self.talk.running()) {
+            game::note(&format!("race: {} are ready", s.seats.len()));
+            self.talk.start(now, s.track, s.by, s.seats, who);
         }
         self.talk.listen(now, who);
-        let new = self.talk.run().filter(|r| Some(r.track.id) != self.id).map(|r| r.track.model);
+        self.view = self.lobby.view(who).filter(|_| !self.on());
+        self.show_start(now, me);
+        self.news.append(&mut self.lobby.news);
+        self.talk.out.append(&mut self.lobby.out);
+        self.talk.said.append(&mut self.lobby.said);
+        let new = self.talk.run().filter(|r| Some(r.track.id) != self.id).map(|r| self.car_for(&r.track).model);
         if let Some((why, say)) = new.and_then(|model| barred(crate::missions::why(), || game::vehicle_model(model))) {
             self.talk.drop_out(&why, Some(say));
         }
@@ -169,6 +290,89 @@ impl Race {
         (std::mem::take(&mut self.talk.out), std::mem::take(&mut self.talk.said))
     }
 
+    fn wanted(&mut self, now: f64, me: Entity, ask: Ask) {
+        let ride = game::ride(me);
+        // On foot it is the one they left here, not one at the other end of the town.
+        let near = |e: &Entity| game::alive(*e) && distance2(game::position(*e), game::position(me)) < LEFT_START;
+        let own = ride.map(|r| r.0).or(self.last_car.filter(near));
+        let mission = || barred(crate::missions::why(), || true).map_or(Ok(()), |(why, say)| {
+            game::note(&format!("race: {why}"));
+            Err(say)
+        });
+        let done = match ask {
+            Ask::Stop => {
+                self.talk.stop(now);
+                Ok(())
+            }
+            Ask::Open if self.on() || self.lobby.on() => Ok(()),
+            Ask::Open => mission().map(|()| {
+                let c = self.tracks.chosen();
+                let id = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis()) as u32) | 1;
+                let model = CARS.get(self.garage.at).unwrap_or(&CARS[0]).1;
+                game::note(&format!("race: opened here: {id:08x} on {}, {} abreast", c.name, self.garage.beside()));
+                self.lobby.open(now, Plan { track: Track { id, model, laps: self.tracks.laps, points: c.points.clone() }, name: c.name.clone(), abreast: self.garage.beside() });
+            }),
+            Ask::Ready if self.far > AT_START => Err("Drive to the start first: it's on your map"),
+            Ask::Ready => mission().and_then(|()| self.garage.choose(ride.map(|r| r.1), own)).map(|()| {
+                game::note(&format!("race: ready with {}: {:?}", self.garage.name(), self.garage.mine));
+                self.lobby.ready(now);
+            }),
+            Ask::NotNow => {
+                self.lobby.not_now(now);
+                Ok(())
+            }
+            Ask::Go => {
+                self.lobby.go(now);
+                Ok(())
+            }
+            Ask::Close => {
+                self.lobby.close(now);
+                Ok(())
+            }
+        };
+        if let Err(why) = done {
+            game::note(&format!("race: {ask:?}: {why}"));
+            self.talk.said.push(why.into());
+        }
+    }
+
+    /// What this player drives in a race: what they chose, or the race's car in one that an older game started.
+    fn car_for(&self, t: &Track) -> Mine {
+        self.garage.mine.filter(|_| self.lobby.abreast(t.id).is_some()).unwrap_or(Mine { model: t.model, want: Wanted::AsItComes, own: None, leaves: None })
+    }
+
+    /// Whether the player stands at the start of the open race and hasn't said that they are ready.
+    pub fn can_be_ready(&self) -> bool {
+        self.far <= AT_START && self.view.as_ref().is_some_and(|v| v.mine != Answer::Ready)
+    }
+
+    /// The start of the open race on the map, for everybody who may still come, and whether they are there.
+    fn show_start(&mut self, now: f64, me: Entity) {
+        let Some(v) = &self.view else {
+            self.far = f32::INFINITY;
+            return self.hide_start();
+        };
+        self.far = distance2(game::position(me), v.start);
+        if v.mine == Answer::Ready && self.far > LEFT_START {
+            self.lobby.not_yet(now);
+            self.news.push("You left the start: you're not ready any more".into());
+            if let Some(v) = &mut self.view { v.mine = Answer::None }
+            return;
+        }
+        let (id, at) = (v.id, v.start);
+        if v.mine == Answer::NotNow || self.sign.is_some_and(|s| s.0 != id) {
+            self.hide_start();
+        } else if self.sign.is_none() && game::owns_things() {
+            self.sign = Some((id, game::objective_blip(at).unwrap_or(0), game::add_checkpoint(at, true)));
+        }
+    }
+    fn hide_start(&mut self) {
+        if let Some((_, blip, beam)) = self.sign.take() {
+            self.old_blips.extend(Some(blip).filter(|b| *b != 0));
+            self.old_beams.extend(beam);
+        }
+    }
+
     fn keep_up(&mut self) {
         let id = self.talk.run().map(|r| r.track.id);
         if id == self.id {
@@ -176,6 +380,11 @@ impl Race {
         }
         self.old_blips.extend(self.blip.take().map(|b| b.0));
         self.old_beams.extend(self.beam.take().and_then(|b| b.0));
+        self.dress = None;
+        if id.is_none() {
+            // Their own car is theirs again.
+            self.garage.mine = None;
+        }
         let was = std::mem::take(&mut self.wheels);
         self.left.extend(was.give_up());
         if self.left.len() > MOST_LEFT {
@@ -199,26 +408,58 @@ impl Race {
     }
 
     pub fn world_gone(&mut self) {
+        self.far = f32::INFINITY;
         self.talk.drop_out("the game loaded", None);
-        (self.blip, self.beam, self.wheels) = (None, None, Wheels::default());
+        (self.blip, self.beam, self.wheels, self.dress) = (None, None, Wheels::default(), None);
+        (self.sign, self.garage.mine) = (None, None);
         self.old_blips.clear();
         self.old_beams.clear();
+        self.tracks.world_gone();
         self.left.clear();
         self.trash.clear();
     }
 
     pub fn leave(&mut self) {
+        self.lobby.leave();
+        self.view = None;
         self.talk.leave();
     }
 
     fn prepare(&mut self, now: f64, me: Entity, here: [f32; 3], riding: Option<Entity>, t: &Track, slot: u8) -> bool {
         let slot = if self.way.behind { slot + PLACES } else { slot };
-        let (spot, heading) = t.grid(slot);
-        let out = if slot % 2 == 0 { -4.0 } else { 4.0 };
-        let by = [spot[0] + heading.cos() * out, spot[1] + heading.sin() * out, spot[2] + 0.5];
+        let (spot, heading) = match self.lobby.abreast(t.id) {
+            Some(n) => t.line(slot, n),
+            None => t.grid(slot),
+        };
+        let Mine { own, leaves, .. } = self.car_for(t);
+        // The car they came in may stand where somebody starts: it waits beside the road.
+        if let Some(c) = leaves.filter(|c| riding != Some(*c) && game::alive(*c)) {
+            let n = self.lobby.abreast(t.id).unwrap_or(2);
+            let at = game::position(c);
+            let in_the_way = (0..PLACES).any(|s| { let (p, _) = t.line(s, n); distance2(p, at) < 7.0 });
+            let (p, _) = t.line(slot % PLACES / 2 * n, n);
+            let out = (f32::from(n) * 1.8 + 8.0) * if slot % 2 == 0 { -1.0 } else { 1.0 };
+            let middle = f32::from(n - 1) * 1.8;
+            let aside = [p[0] + heading.cos() * (middle + out), p[1] + heading.sin() * (middle + out), p[2] + 0.5];
+            if !in_the_way || cars::line_up(c, aside, heading) {
+                if let Some(m) = &mut self.garage.mine { m.leaves = None }
+            }
+        }
+        // They wait behind their car: beside it others stand.
+        const BEHIND: f32 = 4.5;
+        let by = [spot[0] + heading.sin() * BEHIND, spot[1] - heading.cos() * BEHIND, spot[2] + 0.5];
+        let fitted = match (self.way.car, &mut self.dress) {
+            (Some(c), Some(d)) if riding != Some(c) && game::alive(c) => d.step(now, c),
+            _ => true,
+        };
+        // Whoever came here by themselves is put behind their place too: cars come where they stand now.
+        let off = match distance2(here, by) {
+            near if self.way.going.is_none() && self.way.there.is_none() && riding.is_none() && near > 2.0 => near.max(THERE),
+            off => off,
+        };
         let sight = Sight {
-            riding, off: distance2(here, by), low: here[2] < by[2] - 2.5, making: self.wheels.busy(),
-            alive: &game::alive, steady: &|| game::steady(me), road: &|| game::road_there(me), clear: &|| !taken(spot, heading),
+            riding, off, low: here[2] < by[2] - 2.5, making: self.wheels.busy(), fitted,
+            alive: &game::alive, steady: &|| game::steady(me), road: &|| game::road_there(me), clear: &|| !taken(spot, heading, own),
         };
         let next = self.way.next(now, &sight);
         if next != Next::Hold && now - self.ground_at > 300.0 {
@@ -242,10 +483,22 @@ impl Race {
             }
             Next::Up => game::place(me, by),
             Next::Make => {
-                self.wheels.make(now, t.model, spot, heading);
+                let mine = self.car_for(t);
+                if let Some(own) = mine.own {
+                    if !game::alive(own) {
+                        game::note("race: their own car is gone, another of its kind");
+                        if let Some(m) = &mut self.garage.mine { m.own = None }
+                    } else if cars::line_up(own, spot, heading) {
+                        game::note("race: their own car stands on the line");
+                        (self.way.car, self.way.seated) = (Some(own), now - 1000.0);
+                    }
+                    return false;
+                }
+                self.wheels.make(now, mine.model, spot, heading);
                 if let Some(c) = self.wheels.entity {
                     game::note(&format!("race: car made at {:.0} {:.0}", spot[0], spot[1]));
                     game::face(c, heading);
+                    self.dress = Some(Dress::new(mine.want));
                     (self.way.car, self.way.seated) = (Some(c), now - 1000.0);
                 }
             }
@@ -290,19 +543,36 @@ impl Race {
             self.old_blips.push(b);
         }
         if let Some(passed) = want {
-            if !game::owns_things() || !game::exists("BLIP_ADD_FOR_COORDS") {
-                return;
-            }
-            let p = t.next(passed);
-            let b = game::call("BLIP_ADD_FOR_COORDS", &[game::hash("BLIP_STYLE_OBJECTIVE") & 0xFFFF_FFFF, game::xy(p), game::f(p[2])])[0] as i32;
-            if !matches!(b, 0 | -1) {
-                self.blip = Some((b, passed));
-            }
+            self.blip = game::objective_blip(t.next(passed)).map(|b| (b, passed)).or(self.blip);
         }
     }
 
+    fn draw_open(&self, v: &View) {
+        let mut lines = vec![format!("RACE: {}", v.name)];
+        lines.extend(v.rows.iter().map(|(name, a)| format!("{name}   {}", match a {
+            Answer::None => "not ready yet",
+            Answer::Ready => "ready",
+            Answer::NotNow => "doesn't race",
+        })));
+        match v.mine {
+            Answer::Ready => {}
+            Answer::NotNow if self.far > AT_START => {}
+            _ if self.far <= AT_START => lines.push(format!("F2: ready, in {}", if self.garage.own() { "your own car" } else { self.garage.name() })),
+            _ => {
+                lines.push(format!("Drive to the start: {:.0} m", self.far));
+                lines.push("F6, Race: pick a car, or not this time".into());
+            }
+        }
+        board(&lines);
+    }
+
     pub fn draw(&self, now: f64, menu_open: bool) {
-        let Some(r) = self.talk.run() else { return };
+        let Some(r) = self.talk.run() else {
+            if let Some(v) = self.view.as_ref().filter(|_| !menu_open) {
+                self.draw_open(v);
+            }
+            return;
+        };
         let t = &r.track;
         if now < r.go_at {
             let left = ((r.go_at - now) / 1000.0).ceil() as u32;
@@ -337,12 +607,16 @@ impl Race {
             };
             lines.push(format!("{}. {name}   {far}", i + 1));
         }
-        let (x, y, row) = (0.015, 0.30, 0.027);
-        game::rect(x, y, 0.2, 0.012 + row * lines.len() as f32, 0x0000_00A0);
-        for (i, l) in lines.iter().enumerate() {
-            let colour = if i == 0 { 0xFFD2_3CFF } else { 0xFFFF_FFFF };
-            game::text(l, x + 0.006, y + 0.004 + row * i as f32, 0.34, colour, Align::Left);
-        }
+        board(&lines);
+    }
+}
+
+fn board(lines: &[String]) {
+    let (x, y, row) = (0.015, 0.30, 0.027);
+    game::rect(x, y, 0.2, 0.012 + row * lines.len() as f32, 0x0000_00A0);
+    for (i, l) in lines.iter().enumerate() {
+        let colour = if i == 0 { 0xFFD2_3CFF } else { 0xFFFF_FFFF };
+        game::text(l, x + 0.006, y + 0.004 + row * i as f32, 0.34, colour, Align::Left);
     }
 }
 
@@ -356,34 +630,20 @@ fn blocks(at: [f32; 3], spot: [f32; 3], heading: f32) -> bool {
     (dy * cos - dx * sin).abs() < 6.0 && (dx * cos + dy * sin).abs() < 2.5 && (at[2] - spot[2]).abs() < 5.0
 }
 
-fn taken(spot: [f32; 3], heading: f32) -> bool {
-    game::vehicles().into_iter().filter(|e| game::alive(*e)).any(|e| blocks(game::position(e), spot, heading))
-}
-
-fn make_track(me: Entity) -> Result<Track, &'static str> {
-    let here = game::position(me);
-    let model = match game::ride(me) {
-        Some((c, _)) => game::model(c),
-        None => game::vehicles().into_iter().filter(|c| game::alive(*c)).min_by(|a, b| {
-            distance2(game::position(*a), here).total_cmp(&distance2(game::position(*b), here))
-        }).map_or(0, game::model),
-    };
-    if model == 0 || !game::vehicle_model(model) {
-        return Err("Race: get in a car first, everyone gets that car");
-    }
-    let id = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis()) as u32) | 1;
-    Ok(Track { id, model, laps: LAPS, points: OVAL.to_vec() })
+fn taken(spot: [f32; 3], heading: f32, but: Option<Entity>) -> bool {
+    game::vehicles().into_iter().filter(|e| Some(*e) != but && game::alive(*e)).any(|e| blocks(game::position(e), spot, heading))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::Seat;
 
     const RACER: Entity = Entity { lo: 1, hi: 0 };
     const OTHER: Entity = Entity { lo: 2, hi: 0 };
 
     fn there() -> Sight<'static> {
-        Sight { riding: None, off: 1.0, low: false, making: false, alive: &|_| true, steady: &|| true, road: &|| true, clear: &|| true }
+        Sight { riding: None, off: 1.0, low: false, making: false, fitted: true, alive: &|_| true, steady: &|| true, road: &|| true, clear: &|| true }
     }
     fn way() -> Boarding {
         Boarding { there: Some(0.0), ..Boarding::default() }
@@ -403,6 +663,114 @@ mod tests {
         assert_eq!(way().next(1600.0, &there()), Next::Make);
         assert_eq!(Boarding { car: Some(RACER), ..way() }.next(9000.0, &there()), Next::Sit);
         assert_eq!(Boarding { car: Some(RACER), ..way() }.next(9000.0, &Sight { riding: Some(RACER), ..there() }), Next::Hold);
+    }
+
+    /// A player alone, from opening the race until it goes: they drive to the start and nobody takes them there.
+    #[test]
+    fn a_race_is_opened_driven_to_and_then_lined_up_for() {
+        use crate::game::pretend::{self, Thing};
+        for own in [false, true] {
+            let _game = pretend::start();
+            let me = pretend::with(|w| { w.scripts = vec![crate::missions::STORY]; w.me });
+            let mut r = Race::default();
+            r.tracks = Tracks::load(std::path::Path::new("nowhere at all"));
+            let start = r.tracks.chosen().points[0];
+            let far = [start[0] + 900.0, start[1], start[2]];
+            let car = pretend::add(Thing { car: true, model: 5, pos: far, ..Thing::default() });
+            game::sit(me, car, DRIVER);
+            pretend::with(|w| w.all.get_mut(&me).unwrap().pos = far);
+            if own { (0..CARS.len()).for_each(|_| r.garage.next()) }
+            let who = Who { my_name: "Sam".into(), ..Who::default() };
+            let mut said = Vec::new();
+            let mut left = 0;
+            let mut go = |r: &mut Race, seconds: f64| {
+                for _ in 0..(seconds * 60.0) as u32 {
+                    pretend::step(16.6);
+                    said.extend(r.run(pretend::time().unwrap().1, me, &who, None).1);
+                    // The pretend game doesn't get anybody out by itself.
+                    if pretend::often("TASK_LEAVE_VEHICLE") > left {
+                        left = pretend::often("TASK_LEAVE_VEHICLE");
+                        pretend::with(|w| w.all.values_mut().for_each(|t| t.seats = Default::default()));
+                    }
+                }
+                std::mem::take(&mut said)
+            };
+            r.asked.push(Ask::Open);
+            go(&mut r, 5.0);
+            assert_eq!(r.open().map(|v| v.mine), Some(Answer::None));
+            assert_eq!(r.news.len(), 1);
+            assert!(!r.on() && game::position(me) == far && !r.can_be_ready(), "nobody is taken anywhere");
+            assert!(r.sign.is_some(), "it is on the map");
+            r.asked.push(Ask::Ready);
+            assert!(go(&mut r, 1.0).iter().any(|s| s.contains("Drive to the start")) && !r.on());
+            // They drive there.
+            let there = [start[0] + 10.0, start[1] + 12.0, start[2]];
+            pretend::with(|w| { w.all.get_mut(&car).unwrap().pos = there; w.all.get_mut(&me).unwrap().pos = there });
+            go(&mut r, 1.0);
+            assert!(r.can_be_ready() && !r.on());
+            r.asked.push(Ask::Ready);
+            go(&mut r, 29.0);
+            let t = r.talk.run().expect("a race").track.clone();
+            let ride = game::ride(me).expect("in a car");
+            assert_eq!((ride.0 == car, ride.1), (own, DRIVER));
+            assert!(distance2(game::position(ride.0), t.line(0, 4).0) < 1.0, "on the line");
+            assert_eq!(game::model(ride.0), if own { 5 } else { CARS[0].1 });
+            assert!(!r.talk.run().unwrap().off && r.sign.is_none());
+            go(&mut r, 3.0);
+            assert!(r.talk.run().unwrap().off, "and off they go");
+            r.asked.push(Ask::Stop);
+            go(&mut r, 1.0);
+            assert!(!r.on() && game::alive(car) && !r.trash.contains(&car), "their own car is never taken away");
+            assert!(pretend::with(|w| w.odd.clone()).is_empty(), "{:?}", pretend::with(|w| w.odd.clone()));
+        }
+    }
+
+    #[test]
+    fn a_player_who_drives_away_again_isnt_ready() {
+        use crate::game::pretend;
+        let _game = pretend::start();
+        let me = pretend::with(|w| { w.scripts = vec![crate::missions::STORY]; w.me });
+        let mut r = Race::default();
+        let start = r.tracks.chosen().points[0];
+        let guest = Seat { id: 1, serial: 4 };
+        let who = Who { my_name: "Sam".into(), others: vec![(guest, "Kim".into())], connected: true, ..Who::default() };
+        let mut go = |r: &mut Race, at: [f32; 3]| {
+            pretend::with(|w| w.all.get_mut(&me).unwrap().pos = at);
+            for _ in 0..60 {
+                pretend::step(16.6);
+                r.run(pretend::time().unwrap().1, me, &who, None);
+            }
+        };
+        r.asked.push(Ask::Open);
+        go(&mut r, start);
+        r.asked.push(Ask::Ready);
+        go(&mut r, start);
+        assert_eq!(r.open().map(|v| v.mine), Some(Answer::Ready));
+        go(&mut r, [start[0] + 100.0, start[1], start[2]]);
+        assert_eq!(r.open().map(|v| v.mine), Some(Answer::Ready), "a little way doesn't count");
+        go(&mut r, [start[0] + 300.0, start[1], start[2]]);
+        assert_eq!(r.open().map(|v| v.mine), Some(Answer::None));
+        r.asked.push(Ask::NotNow);
+        go(&mut r, start);
+        assert!(r.sign.is_none() && r.open().is_some_and(|v| v.mine == Answer::NotNow));
+        r.leave();
+        assert!(r.open().is_none() && !r.on());
+    }
+
+    #[test]
+    fn nobody_sits_in_a_car_that_is_still_being_fitted() {
+        let there_with = |fitted| Sight { fitted, ..there() };
+        assert_eq!([false, true].map(|f| Boarding { car: Some(RACER), ..way() }.next(9000.0, &there_with(f))), [Next::Wait, Next::Sit]);
+    }
+
+    #[test]
+    fn every_car_and_the_own_one_can_be_chosen() {
+        let mut g = Garage::default();
+        let names: Vec<_> = (0..=CARS.len()).map(|_| { g.next(); g.name() }).collect();
+        assert_eq!((names.len(), names[CARS.len() - 1], names[CARS.len()]), (CARS.len() + 1, "My own car", "Emerus"));
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len());
+        assert_eq!(CARS.iter().map(|c| c.1).collect::<std::collections::HashSet<_>>().len(), CARS.len());
+        assert_eq!([0; 4].map(|_| { g.next_beside(); g.beside() }), [6, 2, 3, 4]);
     }
 
     #[test]
@@ -449,7 +817,7 @@ mod tests {
 
     #[test]
     fn a_car_in_the_way_is_seen_lengthwise_and_the_next_place_is_not_in_the_way() {
-        let t = Track { id: 1, model: 1, laps: LAPS, points: OVAL.to_vec() };
+        let t = Track { id: 1, model: 1, laps: 3, points: crate::referee::OVAL.to_vec() };
         for slot in 0..2 * PLACES {
             let (spot, heading) = t.grid(slot);
             let at = |ahead: f32, beside: f32| [spot[0] - heading.sin() * ahead + heading.cos() * beside, spot[1] + heading.cos() * ahead + heading.sin() * beside, spot[2]];
