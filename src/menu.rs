@@ -1,4 +1,5 @@
 use crate::game::{self, Align};
+use crate::lobby::Answer;
 
 pub const F6: u32 = 0x75;
 const ENTER: u32 = 0x0D;
@@ -24,13 +25,12 @@ pub enum Act {
     VoiceFar,
     VoiceKey,
     VoiceVolume,
-    /// One of the switches on the page for what is new (plugin/extra.rs).
+    /// One of the switches in plugin/extra.rs.
     Switch(u8),
     HostCars,
     HostPeople,
-    /// That page, and the way back.
-    More,
-    Back,
+    /// Another page of the menu, or the way back to the first.
+    Open(Page),
     Emote,
     ShareTime,
     ShareTraffic,
@@ -58,6 +58,23 @@ pub enum Act {
     ShareWeather,
     Pvp,
     Race,
+    RaceReady,
+    RaceNotNow,
+    RaceGo,
+    RaceClose,
+    RaceCar,
+    RaceUpgrades,
+    RaceBeside,
+    RaceNpcs,
+    RaceSkill,
+    /// The track to race on, its laps, and the making of one.
+    TrackNext,
+    TrackLaps,
+    TrackName,
+    TrackRemove,
+    TrackBuild,
+    TrackSave,
+    TrackGiveUp,
     AllowBring,
     Test,
     Debug,
@@ -89,11 +106,12 @@ pub struct Facts {
     pub voice_far: bool,
     pub voice_key: String,
     pub voice_volume: u32,
-    pub extra: Vec<(Act, String)>,
+    /// The switches of plugin/extra.rs, each with its page.
+    pub extra: Vec<(Page, Act, String)>,
     /// How many cars and people there are while this player hosts.
     pub streets: [u8; 2],
-    /// The page for what is new is open.
-    pub page: bool,
+    /// The page that is open.
+    pub page: Page,
     pub emote: Option<&'static str>,
     pub share_time: bool,
     pub share_traffic: bool,
@@ -117,6 +135,17 @@ pub struct Facts {
     pub allow_bring: bool,
     pub debug: bool,
     pub racing: bool,
+    /// The race that is open: whether this player opened it, and what they said.
+    pub race: Option<(bool, crate::lobby::Answer)>,
+    /// What this player races in, whether it is their own, and whether the others are upgraded.
+    pub race_car: (String, bool, bool),
+    pub beside: u8,
+    /// The opponents nobody plays: how many, and how good.
+    pub npcs: (u8, u8),
+    /// The track that is chosen, whether the player made it, and its laps.
+    pub track: (String, bool, u8),
+    /// How many waypoints the track in the making has.
+    pub making: Option<usize>,
     pub can_send_save: bool,
     pub save_doing: Option<String>,
     pub save_offer: Option<String>,
@@ -143,36 +172,77 @@ pub fn shown_model(look: u8, own: u64) -> u64 {
     }
 }
 
-/// The page for what is new or not tried much.
-fn more(s: &Facts) -> Vec<(Act, String)> {
-    let mut v = vec![(Act::Back, "Back".into())];
-    v.push((Act::Voice, format!("Voice chat: {}", s.voice)));
-    v.push((Act::VoiceKey, format!("Key to talk: {}", s.voice_key)));
-    v.push((Act::VoiceVolume, format!("How loud voices are: {}%", s.voice_volume)));
-    v.push((Act::VoiceFar, format!("Voices are heard: {}", if s.voice_far { "Everywhere" } else { "Nearby" })));
-    v.push((Act::HostCars, format!("Cars in the streets when I host: {}%", s.streets[0])));
-    v.push((Act::HostPeople, format!("People in the streets when I host: {}%", s.streets[1])));
-    v.extend(s.extra.iter().cloned());
+/// The menu's pages. The first one leads to the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Page {
+    #[default]
+    Main,
+    Host,
+    Join,
+    World,
+    Vehicles,
+    Players,
+    Race,
+    Experimental,
+}
+impl Page {
+    const OTHERS: [Page; 7] = [Page::Host, Page::Join, Page::Race, Page::World, Page::Vehicles, Page::Players, Page::Experimental];
+    fn title(self) -> &'static str {
+        match self {
+            Page::Main => "DUOMP",
+            Page::Host => "DUOMP  Host",
+            Page::Join => "DUOMP  Join",
+            Page::World => "DUOMP  World",
+            Page::Vehicles => "DUOMP  Vehicles",
+            Page::Players => "DUOMP  Players",
+            Page::Race => "DUOMP  Race",
+            Page::Experimental => "DUOMP  Experimental",
+        }
+    }
+    fn line(self) -> &'static str {
+        match self {
+            Page::Main => "Back",
+            Page::Host => "Host a game  >",
+            Page::Join => "Join a game  >",
+            Page::World => "World settings  >",
+            Page::Vehicles => "Vehicle settings  >",
+            Page::Players => "Player settings  >",
+            Page::Race => "Race  >",
+            Page::Experimental => "Experimental settings  >",
+        }
+    }
+}
+
+fn on(b: bool) -> &'static str {
+    if b { "On" } else { "Off" }
+}
+
+/// The lines of the page that is open.
+pub fn items(s: &Facts) -> Vec<(Act, String)> {
+    let mut v = match s.page {
+        Page::Main => return main_page(s),
+        Page::Host => host_page(s),
+        Page::Join => join_page(s),
+        Page::World => world_page(s),
+        Page::Vehicles => vehicles_page(s),
+        Page::Players => players_page(s),
+        Page::Race => race_page(s),
+        Page::Experimental => Vec::new(),
+    };
+    v.insert(0, (Act::Open(Page::Main), Page::Main.line().into()));
+    v.extend(switches(s));
     v
 }
 
-pub fn items(s: &Facts) -> Vec<(Act, String)> {
-    if s.page {
-        return more(s);
-    }
-    let on = |b| if b { "On" } else { "Off" };
-    let mut v = vec![(Act::HostAtStart, format!("Autohost: {}", on(s.host_at_start))), (Act::JoinAtStart, format!("Auto join last: {}", on(s.join_at_start)))];
-    if s.online {
-        if s.has_code {
-            v.push((Act::CopyCode, "Copy join code".to_string()));
-        }
-        v.push((Act::Leave, "Leave game".into()));
-    } else if !s.test {
-        if s.can_rejoin {
-            v.push((Act::Rejoin, "Rejoin last game".into()));
-        }
-        v.push((Act::Create, "Create game".into()));
-        v.push((Act::Join, "Join with copied join code".into()));
+fn switches(s: &Facts) -> impl Iterator<Item = (Act, String)> + '_ {
+    s.extra.iter().filter(|x| x.0 == s.page).map(|x| (x.1, x.2.clone()))
+}
+
+/// What is wanted in the middle of a game, and the way to all the rest.
+fn main_page(s: &Facts) -> Vec<(Act, String)> {
+    let mut v = Vec::new();
+    if s.online && s.has_code {
+        v.push((Act::CopyCode, "Copy join code".to_string()));
     }
     if s.friend {
         v.push((Act::Teleport, "Teleport to friend".into()));
@@ -183,52 +253,11 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
             v.push((Act::Bring, "Bring friend to me".into()));
         }
     }
-    if s.can_send_save {
-        v.push((Act::OfferSave, match &s.save_doing {
-            Some(doing) => format!("Sending my save: {doing} (Enter to stop)"),
-            None => "Send my save to friend".into(),
-        }));
-    } else if let Some(doing) = &s.save_doing {
-        v.push((Act::OfferSave, format!("Getting friend's save: {doing}")));
+    v.extend(Page::OTHERS.map(|p| (Act::Open(p), p.line().into())));
+    if s.online {
+        v.push((Act::Leave, "Leave game".into()));
     }
-    if s.save_planned {
-        v.push((Act::KeepSaves, "Saves change at next start (Enter to stop that)".into()));
-    } else if s.friends_save {
-        v.push((Act::OwnSaves, "Put my own saves back".into()));
-    }
-    if !s.online || s.hosting {
-        if s.hosting && s.share_save {
-            v.push((Act::NewestSave, "Share my newest save instead (friend restarts again)".into()));
-        }
-    }
-    if let Some(emote) = s.emote {
-        v.push((Act::Emote, format!("Emote: {emote} (Enter for the next)")));
-    }
-    v.push((Act::PasteName, format!("My name: {} (paste a new one)", s.name)));
-    v.push((Act::More, "Experimental: voice chat, body, map and more".into()));
-    v.push((Act::Look, format!("My friend sees me as: {}", LOOKS[usize::from(s.look) % LOOKS.len()].0)));
-    if let Some((lights, blinkers)) = s.lamps {
-        v.push((Act::Lights, format!("Car lights: {lights}")));
-        v.push((Act::Blinkers, format!("Indicators: {blinkers}")));
-    }
-    v.push((Act::Race, if s.racing { "Stop the race".into() } else { format!("Start a race: {} laps, all in a car like yours", crate::race::LAPS) }));
-    let whose = if s.hosts { " (host decides)" } else { "" };
-    v.push((Act::Police, format!("No police or attackers: {}{whose}", on(s.no_police))));
-    let pvp = match (s.pvp, s.pvp_on) {
-        (true, true) => "on",
-        (true, false) => "waiting for your friend",
-        _ => "off",
-    };
-    v.push((Act::Pvp, format!("PvP: {pvp}{whose}")));
-    // Short enough for the panel with " (host decides)" after it: the longer words ran past its edge.
-    v.push((Act::Paint, format!("Same car paint and tuning: {}{whose}", if s.paint_off { "on, not on this PC" } else { on(s.paint) })));
-    if s.hosting && s.has_code {
-        v.push((Act::NewCode, if s.asked == Some(Act::NewCode) { "New join code: Enter again to change it".into() } else { "New join code (the old one stops working)".into() }));
-    }
-    for (seat, name) in s.others.iter().filter(|_| s.hosting) {
-        let act = Act::Kick(*seat);
-        v.push((act, if s.asked == Some(act) { format!("Kick {name}: Enter again to do it") } else { format!("Kick {name}") }));
-    }
+    v.extend(switches(s));
     if let Some(update) = s.auto_update {
         v.push((Act::AutoUpdate, format!("Update by itself when the game starts: {}", on(update))));
     }
@@ -240,10 +269,9 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
         v.push((Act::Debug, format!("Debug info: {}", on(s.debug))));
     }
     if dev && s.debug && !s.online {
-        if s.test {
-        }
         v.push((Act::CarCheck, "Car check: save your game first".into()));
     }
+    // Last, so that no line moves under the player's finger as it comes.
     if let Some(offer) = &s.save_offer {
         v.push((Act::TakeSave, format!("Take friend's save: {offer}")));
         v.push((Act::RefuseSave, "Don't take friend's save".into()));
@@ -251,11 +279,144 @@ pub fn items(s: &Facts) -> Vec<(Act, String)> {
     v
 }
 
+fn host_page(s: &Facts) -> Vec<(Act, String)> {
+    let mut v = Vec::new();
+    if !s.online && !s.test {
+        v.push((Act::Create, "Create game".to_string()));
+    }
+    if s.hosting && s.has_code {
+        v.push((Act::CopyCode, "Copy join code".into()));
+        v.push((Act::NewCode, if s.asked == Some(Act::NewCode) { "New join code: Enter again to change it".into() } else { "New join code (the old one stops working)".into() }));
+    }
+    v.push((Act::HostAtStart, format!("Autohost: {}", on(s.host_at_start))));
+    v.push((Act::HostPeople, format!("People in the streets when I host: {}%", s.streets[1])));
+    if s.can_send_save {
+        v.push((Act::OfferSave, match &s.save_doing {
+            Some(doing) => format!("Sending my save: {doing} (Enter to stop)"),
+            None => "Send my save to friend".into(),
+        }));
+    }
+    if s.hosting && s.share_save {
+        v.push((Act::NewestSave, "Share my newest save instead (friend restarts again)".into()));
+    }
+    for (seat, name) in s.others.iter().filter(|_| s.hosting) {
+        let act = Act::Kick(*seat);
+        v.push((act, if s.asked == Some(act) { format!("Kick {name}: Enter again to do it") } else { format!("Kick {name}") }));
+    }
+    v
+}
+
+fn join_page(s: &Facts) -> Vec<(Act, String)> {
+    let mut v = Vec::new();
+    if !s.online && !s.test {
+        if s.can_rejoin {
+            v.push((Act::Rejoin, "Rejoin last game".to_string()));
+        }
+        v.push((Act::Join, "Join with copied join code".into()));
+    }
+    v.push((Act::JoinAtStart, format!("Auto join last: {}", on(s.join_at_start))));
+    if let Some(doing) = s.save_doing.as_ref().filter(|_| !s.can_send_save) {
+        v.push((Act::OfferSave, format!("Getting friend's save: {doing}")));
+    }
+    if s.save_planned {
+        v.push((Act::KeepSaves, "Saves change at next start (Enter to stop that)".into()));
+    } else if s.friends_save {
+        v.push((Act::OwnSaves, "Put my own saves back".into()));
+    }
+    v
+}
+
+fn world_page(s: &Facts) -> Vec<(Act, String)> {
+    let whose = if s.hosts { " (host decides)" } else { "" };
+    vec![(Act::Police, format!("No police or attackers: {}{whose}", on(s.no_police)))]
+}
+
+fn race_page(s: &Facts) -> Vec<(Act, String)> {
+    let (name, own, laps) = &s.track;
+    let mut v = Vec::new();
+    match s.race {
+        _ if s.racing => v.push((Act::Race, "Stop the race".to_string())),
+        None => v.push((Act::Race, "Open a race for everybody".into())),
+        Some((own, mine)) => {
+            v.push((Act::RaceReady, if mine == Answer::Ready { "I'm not ready after all".into() } else { "I'm ready to race (tap the horn, or ; key)".into() }));
+            if mine != Answer::NotNow {
+                v.push((Act::RaceNotNow, "Not this time".into()));
+            }
+            if own {
+                v.push((Act::RaceGo, "Go without those who aren't ready".into()));
+                v.push((Act::RaceClose, "Call the race off".into()));
+            }
+        }
+    }
+    let (car, brings, upgraded) = &s.race_car;
+    v.push((Act::RaceCar, format!("My race car: {car} (Enter for the next)")));
+    if !brings {
+        v.push((Act::RaceUpgrades, format!("Fully upgraded: {}", on(*upgraded))));
+    }
+    if s.race.is_some() {
+        return v;
+    }
+    v.push((Act::RaceNpcs, format!("NPC opponents: {}", if s.npcs.0 == 0 { "none".into() } else { s.npcs.0.to_string() })));
+    if s.npcs.0 > 0 {
+        let skills = crate::rivals::SKILLS;
+        v.push((Act::RaceSkill, format!("How good they are: {}", skills[usize::from(s.npcs.1) % skills.len()])));
+    }
+    v.push((Act::RaceBeside, format!("Side by side at the start: {}", s.beside)));
+    v.push((Act::TrackNext, format!("Track: {name} (Enter for the next)")));
+    v.push((Act::TrackLaps, format!("Laps: {laps}")));
+    if *own {
+        v.push((Act::TrackName, "Name this track with the copied text".into()));
+        v.push((Act::TrackRemove, "Take this track off the list".into()));
+    }
+    match s.making {
+        None => v.push((Act::TrackBuild, "Build a new track with waypoints".into())),
+        Some(n) => {
+            v.push((Act::TrackSave, format!("Save the new track: {n} waypoints")));
+            v.push((Act::TrackGiveUp, "Throw the new track away".into()));
+        }
+    }
+    v
+}
+
+fn vehicles_page(s: &Facts) -> Vec<(Act, String)> {
+    let whose = if s.hosts { " (host decides)" } else { "" };
+    let mut v = Vec::new();
+    if let Some((lights, blinkers)) = s.lamps {
+        v.push((Act::Lights, format!("Car lights: {lights}")));
+        v.push((Act::Blinkers, format!("Indicators: {blinkers}")));
+    }
+    // Short enough for the panel with " (host decides)" after it: the longer words ran past its edge.
+    v.push((Act::Paint, format!("Same car paint and tuning: {}{whose}", if s.paint_off { "on, not on this PC" } else { on(s.paint) })));
+    v.push((Act::HostCars, format!("Cars in the streets when I host: {}%", s.streets[0])));
+    v
+}
+
+fn players_page(s: &Facts) -> Vec<(Act, String)> {
+    let whose = if s.hosts { " (host decides)" } else { "" };
+    let pvp = match (s.pvp, s.pvp_on) {
+        (true, true) => "on",
+        (true, false) => "waiting for your friend",
+        _ => "off",
+    };
+    let mut v = vec![
+        (Act::PasteName, format!("My name: {} (paste a new one)", s.name)),
+        (Act::Look, format!("My friend sees me as: {}", LOOKS[usize::from(s.look) % LOOKS.len()].0)),
+        (Act::Pvp, format!("PvP: {pvp}{whose}")),
+    ];
+    if let Some(emote) = s.emote {
+        v.push((Act::Emote, format!("Emote: {emote} (Enter for the next)")));
+    }
+    v.push((Act::Voice, format!("Voice chat: {}", s.voice)));
+    v.push((Act::VoiceKey, format!("Key to talk: {}", s.voice_key)));
+    v.push((Act::VoiceVolume, format!("How loud voices are: {}%", s.voice_volume)));
+    v.push((Act::VoiceFar, format!("Voices are heard: {}", if s.voice_far { "Everywhere" } else { "Nearby" })));
+    v
+}
+
 #[derive(Default)]
 pub struct Menu {
     pub open: bool,
-    /// On the page for what is new.
-    pub page: bool,
+    pub page: Page,
     at: usize,
     /// Where the first page was left.
     left: usize,
@@ -265,7 +426,7 @@ impl Menu {
     pub fn key(&mut self, vk: u32, items: &[(Act, String)]) -> Option<Act> {
         if vk == F6 {
             self.open = !self.open;
-            if std::mem::take(&mut self.page) { self.at = self.left }
+            if std::mem::take(&mut self.page) != Page::Main { self.at = self.left }
             return None;
         }
         if !self.open || items.is_empty() {
@@ -276,8 +437,8 @@ impl Menu {
             UP => self.at = (self.at + items.len() - 1) % items.len(),
             DOWN => self.at = (self.at + 1) % items.len(),
             ENTER => match items[self.at].0 {
-                Act::More => (self.page, self.left, self.at) = (true, self.at, 0),
-                Act::Back => (self.page, self.at) = (false, self.left),
+                Act::Open(Page::Main) => (self.page, self.at) = (Page::Main, self.left),
+                Act::Open(page) => (self.page, self.left, self.at) = (page, self.at, 0),
                 act => return Some(act),
             },
             _ => {}
@@ -297,7 +458,7 @@ impl Menu {
         let height = 0.16 + ROW * (shown + 2) as f32;
         game::rect(X, y, W, height, 0x1210_18E6);
         game::rect(X, y, W, 0.004, 0xFF5F_A2FF);
-        game::text(if self.page { "DUOMP  Experimental" } else { "DUOMP" }, X + 0.012, y + 0.014, 0.5, 0xFFFF_FFFF, Align::Left);
+        game::text(self.page.title(), X + 0.012, y + 0.014, 0.5, 0xFFFF_FFFF, Align::Left);
         y += 0.056;
         game::text(status, X + 0.012, y, 0.32, 0xFFB3_D1FF, Align::Left);
         y += 0.038;
@@ -326,25 +487,59 @@ impl Menu {
 pub(crate) mod tests {
     use super::*;
 
+    /// The lines of all pages, the first page's first.
+    fn all(s: &Facts) -> Vec<(Act, String)> {
+        std::iter::once(Page::Main).chain(Page::OTHERS).flat_map(|page| items(&Facts { page, ..s.clone() })).collect()
+    }
+    fn on_page(page: Page, s: &Facts) -> Vec<Act> {
+        items(&Facts { page, ..s.clone() }).into_iter().map(|i| i.0).collect()
+    }
+
     #[test]
-    fn what_is_new_has_a_page_and_the_way_back_leads_where_it_was() {
-        let facts = |m: &Menu| Facts { page: m.page, voice_key: "N".into(), voice_volume: 100, extra: vec![(Act::Switch(0), "Body: On".into())], ..Facts::default() };
-        let mut m = Menu::default();
-        let press = |m: &mut Menu, vk: u32| { let list = items(&facts(m)); m.key(vk, &list) };
-        press(&mut m, F6);
-        let more = items(&facts(&m)).iter().position(|i| i.0 == Act::More).unwrap();
-        (0..more).for_each(|_| assert_eq!(press(&mut m, DOWN), None));
-        assert_eq!((press(&mut m, ENTER), m.page, m.at), (None, true, 0));
-        assert!(items(&facts(&m)).iter().any(|i| i.1 == "Key to talk: N") && !items(&facts(&m)).iter().any(|i| i.0 == Act::Create));
-        press(&mut m, UP);
-        assert_eq!((press(&mut m, ENTER), m.page), (Some(Act::Switch(0)), true));
-        press(&mut m, DOWN);
-        assert_eq!((press(&mut m, ENTER), m.page, m.at), (None, false, more));
-        // Closed on it, it opens on the first page.
-        press(&mut m, ENTER);
-        press(&mut m, F6);
-        press(&mut m, F6);
-        assert_eq!((m.open, m.page, m.at), (true, false, more));
+    fn every_page_opens_and_the_way_back_leads_where_it_was() {
+        let facts = |m: &Menu| Facts { page: m.page, extra: Page::OTHERS.iter().enumerate().map(|(i, p)| (*p, Act::Switch(i as u8), "Body: On".into())).collect(), ..Facts::default() };
+        for (i, page) in Page::OTHERS.into_iter().enumerate() {
+            let mut m = Menu::default();
+            let press = |m: &mut Menu, vk: u32| { let list = items(&facts(m)); m.key(vk, &list) };
+            press(&mut m, F6);
+            let line = items(&facts(&m)).iter().position(|i| i.0 == Act::Open(page)).unwrap();
+            (0..line).for_each(|_| assert_eq!(press(&mut m, DOWN), None));
+            assert_eq!((press(&mut m, ENTER), m.page, m.at), (None, page, 0));
+            // The page's own switches come last, and nobody else's.
+            press(&mut m, UP);
+            assert_eq!((press(&mut m, ENTER), m.page), (Some(Act::Switch(i as u8)), page));
+            assert_eq!(items(&facts(&m)).iter().filter(|i| matches!(i.0, Act::Switch(_))).count(), 1);
+            press(&mut m, DOWN);
+            assert_eq!((press(&mut m, ENTER), m.page, m.at), (None, Page::Main, line));
+            // Closed on it, it opens on the first page.
+            press(&mut m, ENTER);
+            press(&mut m, F6);
+            press(&mut m, F6);
+            assert_eq!((m.open, m.page, m.at), (true, Page::Main, line));
+        }
+    }
+
+    #[test]
+    fn every_line_is_on_the_page_where_it_belongs() {
+        let alone = Facts { can_rejoin: true, ..Facts::default() };
+        assert_eq!(on_page(Page::Host, &alone)[1..], [Act::Create, Act::HostAtStart, Act::HostPeople]);
+        assert_eq!(on_page(Page::Join, &alone)[1..], [Act::Rejoin, Act::Join, Act::JoinAtStart]);
+        assert_eq!(on_page(Page::World, &alone)[1..], [Act::Police]);
+        assert_eq!(on_page(Page::Race, &alone)[1..], [Act::Race, Act::RaceCar, Act::RaceUpgrades, Act::RaceNpcs, Act::RaceBeside, Act::TrackNext, Act::TrackLaps, Act::TrackBuild]);
+        let open = |own, mine| on_page(Page::Race, &Facts { race: Some((own, mine)), race_car: ("Mine".into(), true, true), ..alone.clone() })[1..].to_vec();
+        assert_eq!(open(false, Answer::None), [Act::RaceReady, Act::RaceNotNow, Act::RaceCar]);
+        assert_eq!(open(true, Answer::Ready), [Act::RaceReady, Act::RaceNotNow, Act::RaceGo, Act::RaceClose, Act::RaceCar]);
+        let making = Facts { track: ("Mine".into(), true, 3), making: Some(4), npcs: (2, 1), ..alone.clone() };
+        assert_eq!(on_page(Page::Race, &making)[9..], [Act::TrackName, Act::TrackRemove, Act::TrackSave, Act::TrackGiveUp]);
+        assert_eq!(on_page(Page::Vehicles, &alone)[1..], [Act::Paint, Act::HostCars]);
+        assert_eq!(on_page(Page::Vehicles, &Facts { lamps: Some(("on", "off")), ..alone.clone() })[1..], [Act::Lights, Act::Blinkers, Act::Paint, Act::HostCars]);
+        let players = on_page(Page::Players, &alone);
+        assert!([Act::PasteName, Act::Look, Act::Pvp, Act::Voice, Act::VoiceKey].iter().all(|a| players.contains(a)));
+        // Only the join code is there twice, and the way back on every page.
+        let hosting = Facts { online: true, hosting: true, has_code: true, friend: true, friend_car: true, share_save: true, can_send_save: true, ..alone };
+        let list = acts(&hosting);
+        let twice: Vec<_> = list.iter().enumerate().filter(|(i, a)| list[..*i].contains(a) && **a != Act::Open(Page::Main)).map(|a| *a.1).collect();
+        assert_eq!(twice, [Act::CopyCode]);
     }
 
     #[test]
@@ -352,14 +547,14 @@ pub(crate) mod tests {
         use crate::link::Seat;
         let (sam, kim) = (Seat { id: 1, serial: 4 }, Seat { id: 2, serial: 5 });
         let host = Facts { online: true, hosting: true, has_code: true, others: vec![(sam, "Sam".into()), (kim, "Kim".into())], ..Facts::default() };
-        let label = |f: &Facts, a| items(f).into_iter().find(|i| i.0 == a).map(|i| i.1);
+        let label = |f: &Facts, a| all(f).into_iter().find(|i| i.0 == a).map(|i| i.1);
         assert_eq!(label(&host, Act::Kick(kim)).as_deref(), Some("Kick Kim"));
         let asked = Facts { asked: Some(Act::Kick(kim)), ..host.clone() };
         assert!(label(&asked, Act::Kick(kim)).unwrap().contains("again") && label(&asked, Act::Kick(sam)).unwrap() == "Kick Sam");
         assert!(asked.asked != Some(Act::Kick(Seat { id: 2, serial: 6 })));
         assert!(label(&host, Act::NewCode).is_some());
         let guest = Facts { hosting: false, has_code: false, ..host };
-        assert!(items(&guest).iter().all(|i| !i.0.twice()));
+        assert!(all(&guest).iter().all(|i| !i.0.twice()));
         assert!(!Act::CopyCode.twice() && Act::NewCode.twice() && Act::Kick(sam).twice());
     }
 
@@ -372,7 +567,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_friend_sees_the_look_chosen_and_nothing_odd() {
-        let label = |look| items(&Facts { look, ..Facts::default() }).into_iter().find(|i| i.0 == Act::Look).map(|i| i.1);
+        let label = |look| all(&Facts { look, ..Facts::default() }).into_iter().find(|i| i.0 == Act::Look).map(|i| i.1);
         assert_eq!([0, 1, 2].map(label), ["Myself", "Jason", "Lucia"].map(|n| Some(format!("My friend sees me as: {n}"))));
         assert_eq!([0, 1, 2, 3, 200].map(|l| shown_model(l, 7)), [7, 0xFBF1_DAE4_1545_B75D, 0x6B13_B6B4_3F95_9856, 7, 7]);
     }
@@ -380,7 +575,7 @@ pub(crate) mod tests {
     #[test]
     fn emotes_are_listed_where_they_work() {
         assert!(!acts(&Facts::default()).contains(&Act::Emote));
-        let list = items(&Facts { emote: Some("sit"), ..Facts::default() });
+        let list = all(&Facts { emote: Some("sit"), ..Facts::default() });
         assert!(list.contains(&(Act::Emote, "Emote: sit (Enter for the next)".into())));
     }
 
@@ -404,7 +599,7 @@ pub(crate) mod tests {
     #[test]
     fn every_line_fits_the_panel_even_with_the_longest_words() {
         let name = "Christopher_Johnson1".to_string();
-        let mut all = Vec::new();
+        let mut lines = Vec::new();
         for (paint_off, hosts, asked, doing) in [(false, false, None, None), (true, true, Some(Act::NewCode), Some("waiting for your friend's yes"))] {
             let seats = [crate::link::Seat { id: 1, serial: 1 }, crate::link::Seat { id: 2, serial: 2 }];
             let asked = asked.or(Some(Act::Kick(seats[0])));
@@ -413,13 +608,12 @@ pub(crate) mod tests {
                     voice: "Open, whenever you speak".into(), voice_key: "F24".into(), voice_volume: 200, streets: [100, 100], emote: Some("smoke"),
                     lamps: Some(("high beams", "hazards")), paint: true, paint_off, hosts, pvp: true, racing, can_send_save, save_planned,
                     save_doing: doing.map(String::from), save_offer: Some("SARC0015, 23 hours old".into()), friends_save: true, share_save: true,
-                    look: 2, auto_update: Some(false), others: seats.iter().map(|s| (*s, name.clone())).collect(), asked, ..Facts::default() };
-                all.extend(items(&f));
-                all.extend(items(&Facts { page: true, ..f }));
+                    race_car: ("Gauntlet Hellfire".into(), false, true), beside: 6, npcs: (5, 1), track: ("W".repeat(24), true, 9), making: Some(32), look: 2, auto_update: Some(false), others: seats.iter().map(|s| (*s, name.clone())).collect(), asked, ..Facts::default() };
+                lines.extend(all(&f));
             }
         }
         // 62 letters of the game's font at this size are about 0.235 of the screen's width at 16:9, the panel has 0.256 for them.
-        for (act, label) in all {
+        for (act, label) in lines {
             assert!(label.chars().count() <= 62, "{act:?}: {label}");
         }
     }
@@ -441,13 +635,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_race_is_offered_with_as_many_laps_as_it_has() {
-        let label = |racing| items(&Facts { racing, ..Facts::default() }).into_iter().find(|i| i.0 == Act::Race).unwrap().1;
-        assert!(label(false).starts_with(&format!("Start a race: {} laps", crate::race::LAPS)) && label(true) == "Stop the race");
+    fn the_race_is_started_and_stopped_on_one_line() {
+        let label = |racing| all(&Facts { racing, ..Facts::default() }).into_iter().find(|i| i.0 == Act::Race).unwrap().1;
+        assert!(label(false).starts_with("Open a race") && label(true) == "Stop the race");
     }
 
     fn acts(s: &Facts) -> Vec<Act> {
-        items(s).into_iter().map(|i| i.0).collect()
+        all(s).into_iter().map(|i| i.0).collect()
     }
 
     #[test]
@@ -472,7 +666,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rejoining_comes_first_and_only_while_alone() {
-        assert_eq!(acts(&Facts { can_rejoin: true, ..Facts::default() })[2], Act::Rejoin);
+        assert_eq!(on_page(Page::Join, &Facts { can_rejoin: true, ..Facts::default() })[1], Act::Rejoin);
         assert!(!acts(&Facts { can_rejoin: true, online: true, ..Facts::default() }).contains(&Act::Rejoin));
         assert!(!acts(&Facts::default()).contains(&Act::Rejoin));
     }
@@ -480,10 +674,11 @@ pub(crate) mod tests {
     #[test]
     fn the_menu_offers_only_what_makes_sense() {
         let alone = acts(&Facts::default());
-        assert!(alone.starts_with(&[Act::HostAtStart, Act::JoinAtStart, Act::Create, Act::Join]));
+        let pages = Page::OTHERS.map(Act::Open);
+        assert!(alone.starts_with(&pages) && alone.contains(&Act::Create) && alone.contains(&Act::Join));
         assert!(!alone.contains(&Act::Teleport) && !alone.contains(&Act::Leave));
         let hosting = acts(&Facts { online: true, has_code: true, friend: true, ..Facts::default() });
-        assert!(hosting.starts_with(&[Act::HostAtStart, Act::JoinAtStart, Act::CopyCode, Act::Leave, Act::Teleport, Act::Bring]));
+        assert!(hosting.starts_with(&[Act::CopyCode, Act::Teleport, Act::Bring]) && hosting[3..].starts_with(&pages) && hosting[3 + pages.len()] == Act::Leave);
         assert!(!hosting.contains(&Act::Create) && !hosting.contains(&Act::Test));
         let driving = acts(&Facts { online: true, friend: true, friend_car: true, ..Facts::default() });
         assert!(driving.contains(&Act::GetIn) && !hosting.contains(&Act::GetIn));
@@ -493,14 +688,15 @@ pub(crate) mod tests {
 
     #[test]
     fn keys_do_nothing_until_f6_opens_it_and_the_cursor_wraps() {
-        let list = items(&Facts::default());
+        let list = items(&Facts { page: Page::Host, ..Facts::default() });
         let mut m = Menu::default();
         assert_eq!(m.key(ENTER, &list), None);
         m.key(F6, &list);
-        assert_eq!(m.key(ENTER, &list), Some(Act::HostAtStart));
-        m.key(UP, &list);
-        assert_eq!(m.key(ENTER, &list), Some(if cfg!(feature = "dev") { Act::Debug } else { Act::Paint }));
-        assert_eq!(m.key(ENTER, &list[..2]), Some(Act::JoinAtStart));
+        m.key(DOWN, &list);
+        assert_eq!(m.key(ENTER, &list), Some(Act::Create));
+        [UP, UP].into_iter().for_each(|vk| assert_eq!(m.key(vk, &list), None));
+        assert_eq!(m.key(ENTER, &list), Some(Act::HostPeople));
+        assert_eq!(m.key(ENTER, &list[..2]), Some(Act::Create));
         m.key(F6, &list);
         assert!(!m.open);
         // An empty list is no crash: keys do nothing then.

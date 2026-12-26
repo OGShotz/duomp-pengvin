@@ -708,6 +708,14 @@ fn straight(e: Entity, to: [f32; 3], gait: f32) {
     let pair = |lo: f32, hi: u32| u64::from(lo.to_bits()) | u64::from(hi) << 32;
     call(STRAIGHT, &[e.lo, e.hi, xy(to), f(to[2]), pair(gait.clamp(1.0, 3.0), u32::MAX), u64::from(0.25f32.to_bits()) << 32, f(40000.0), 0, 0, 0, 0, 0]);
 }
+/// A blip of the game's own kind for a place to go to next, where one can be made now.
+pub fn objective_blip(at: [f32; 3]) -> Option<i32> {
+    if !owns_things() || !exists("BLIP_ADD_FOR_COORDS") {
+        return None;
+    }
+    let b = call("BLIP_ADD_FOR_COORDS", &[hash("BLIP_STYLE_OBJECTIVE") & 0xFFFF_FFFF, xy(at), f(at[2])])[0] as i32;
+    (!matches!(b, 0 | -1)).then_some(b)
+}
 /// Takes a map blip away; whether it is gone. Only in a round on a script thread that may own things,
 /// as blips are made, and only one that still exists: removed from anywhere else the game faulted
 /// (game+5e5331d, twice in the 0.2.47 race test). FasterMP checks it exists first too.
@@ -1178,6 +1186,29 @@ pub fn limits(now: f64, cars: bool, people: bool) {
             if on != before {
                 note(&format!("own {} {}", ["traffic", "street people"][i], if on { "kept out" } else { "back as usual" }));
             }
+        }
+    }
+}
+/// The lorries that pull something, and what they pull, by the game's name for each model: the low half of
+/// MurmurHash3 x64 of hauler, packer, phantom3, trailerbox, trailercar, trailerfuel, trailergooseneck,
+/// trailerjetfuel, trailerlivestock, trailers, trailertip, trailerwyman and freighttrailer.
+const LORRIES: [u64; 13] = [
+    0xA2D9_8D0B_FF75_BABB, 0xD9DF_B2A3_3DCC_6CD0, 0xEFA1_6C1F_C306_C197, 0x8AB3_B730_A31F_A764, 0x1AE7_FB94_02B1_9C09,
+    0x4B07_DB89_65F3_9AB4, 0x524E_E43F_2896_3650, 0xDB8C_B92A_4CBA_3353, 0x590D_9A86_2B15_0F3B, 0xFE29_572E_616C_25AD,
+    0x8FFF_5E42_7EB5_B1CE, 0x7B4E_1D9F_1CB8_5552, 0x1D8B_67FC_5923_E749,
+];
+
+/// Keeps lorries and their trailers out of the game's own traffic, or lets them come again. It is one mark on
+/// each model (4A93E50, 435AF0): said twice it is the same, and a model that isn't there is passed over. What a
+/// mission or another mod makes still comes. Said again now and then, as the game's scripts may take it back.
+pub fn no_lorries(now: f64, on: bool) {
+    static WAS: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+    let mut was = WAS.lock().unwrap_or_else(|e| e.into_inner());
+    let before = was.is_some();
+    if limit(&mut was, on, now).is_some() {
+        LORRIES.iter().for_each(|m| tell("SET_VEHICLE_MODEL_IS_SUPPRESSED", &[*m, on.into()]));
+        if on != before {
+            note(if on { "lorries kept out of the traffic" } else { "lorries as usual" });
         }
     }
 }
@@ -1861,7 +1892,7 @@ fn ask(name: &'static str, e: Entity, missing: bool) -> bool {
 fn maybe(name: &'static str, e: Entity) -> bool {
     ask(name, e, false) || is_broken(name)
 }
-fn tell(name: &'static str, args: &[u64]) {
+pub fn tell(name: &'static str, args: &[u64]) {
     if exists(name) {
         call(name, args);
     }
@@ -2269,6 +2300,26 @@ mod tests {
         assert_eq!([0.0, 500.0, 2500.0].map(|t| limit(&mut was, true, t)), [Some(0.0), None, Some(0.0)]);
         assert_eq!([2600.0, 2700.0].map(|t| limit(&mut was, false, t)), [Some(1.0), None]);
         assert_eq!(limit(&mut was, true, 2800.0), Some(0.0));
+    }
+
+    #[test]
+    fn lorries_are_kept_out_and_let_in_again_once() {
+        const NAME: &str = "SET_VEHICLE_MODEL_IS_SUPPRESSED";
+        let _world = pretend::start();
+        no_lorries(0.0, false); // whatever another test left
+        let (n, before) = (LORRIES.len(), pretend::often(NAME) as usize);
+        let told = || pretend::often(NAME) as usize - before;
+        no_lorries(0.0, false);
+        assert_eq!(told(), 0, "never kept out, so nothing to take back");
+        no_lorries(0.0, true);
+        no_lorries(500.0, true);
+        assert_eq!(told(), n);
+        no_lorries(2500.0, true);
+        assert_eq!(told(), n * 2);
+        no_lorries(2600.0, false);
+        no_lorries(2700.0, false);
+        assert_eq!(told(), n * 3);
+        assert_eq!(LORRIES.iter().collect::<std::collections::HashSet<_>>().len(), n);
     }
 
     #[test]

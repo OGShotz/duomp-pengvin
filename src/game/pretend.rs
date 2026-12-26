@@ -96,6 +96,8 @@ pub struct World {
     pub left: Vec<(Entity, u64)>,
     pub fists: f32,
     pub sees: bool,
+    /// The player holds the horn.
+    pub honks: bool,
     pub humans: bool,
     /// Where each shot that does no harm went, and the harm it was given.
     pub bullets: Vec<([f32; 3], u64)>,
@@ -119,7 +121,7 @@ impl World {
             odd("not a number");
         }
         // These are for the world, not for somebody in it.
-        let world = ["CLEAR_AREA", "SET_TIME_SCALE"].contains(&name) || name.contains("_DENSITY_MULTIPLIER");
+        let world = ["CLEAR_AREA", "SET_TIME_SCALE", "SET_VEHICLE_MODEL_IS_SUPPRESSED"].contains(&name) || name.contains("_DENSITY_MULTIPLIER");
         let order = !world && ["SET_", "TASK_", "CLEAR_", "ACTIVATE_", "DELETE_"].iter().any(|s| name.starts_with(s));
         let Some(t) = self.all.get(&e) else {
             if order { odd("nobody there") }
@@ -312,7 +314,9 @@ pub fn call(name: &'static str, args: &[u64]) -> Option<[u64; 2]> {
         }
         match name {
             "HAS_MODEL_LOADED" | "IS_MODEL_IN_CDIMAGE" | "VI_COOP_REQUEST_PED_REMOVAL_CONTEXT" => return [1, 0],
-            "IS_MODEL_A_VEHICLE" => return [(args[0] < 100).into(), 0],
+            "IS_MODEL_A_VEHICLE" => return [(args[0] < 100 || crate::race::CARS.iter().any(|c| c.1 == args[0])).into(), 0],
+            "IS_CONTROL_PRESSED" if args[1] == crate::signals::INPUT_VEH_HORN => return [w.honks.into(), 0],
+            "HAS_COLLISION_LOADED_AROUND_ENTITY" => return [1, 0],
             "_0x6241EB3F464A92E9" => return [(args[0] == HELI).into(), 0],
             "_0x535078529427C5E3" => return [(args[0] == PLANE).into(), 0],
             "TASK_LEAVE_VEHICLE" => {
