@@ -565,11 +565,12 @@ mod linux {
         // A build that writes no log can't say so.
         assert!(std::env::var_os("TESTER_NO_LOG").is_some() || logged("the way out of framed code is found"), "guards with a frame can be put in");
         assert!(!game.key(0x75), "F6 itself goes to the game too: the menu was shut");
-        game.until("the menu is there", 5, || shown("DUOMP") && shown("Create game"));
-        // Past Autohost and Auto join last.
-        game.key(0x28);
-        game.key(0x28);
+        game.until("the menu is there", 5, || shown("DUOMP") && shown("Host a game") && shown("Join a game"));
+        // On each page the way back is the first line.
         if who == "host" {
+            game.key(0x0D);
+            game.key(0x28);
+            game.until("the page for hosting is there", 5, || shown("Create game"));
             assert!(game.key(0x0D), "with the menu open the game gets no keys");
             game.until("there is a code to copy", 60, || shown("Copy join code"));
             game.key(0x0D);
@@ -581,6 +582,8 @@ mod linux {
                 game.frame();
             }
             fs::copy(&code, data.join("friend-code.txt")).unwrap();
+            game.key(0x28);
+            game.key(0x0D);
             game.key(0x28);
             game.key(0x0D);
         }

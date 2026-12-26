@@ -31,6 +31,8 @@ mod radio;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod referee;
 #[cfg(any(windows, target_os = "linux"))]
+mod lobby;
+#[cfg(any(windows, target_os = "linux"))]
 #[cfg(any(windows, target_os = "linux"))]
 mod cars;
 #[cfg(any(windows, target_os = "linux"))]
@@ -81,6 +83,8 @@ mod others;
 mod pause;
 #[cfg(any(windows, target_os = "linux"))]
 mod travel;
+#[cfg(any(windows, target_os = "linux"))]
+mod tracks;
 #[cfg(any(windows, target_os = "linux"))]
 mod plugin;
 #[cfg(any(windows, target_os = "linux"))]

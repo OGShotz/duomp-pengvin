@@ -9,6 +9,7 @@ mod plain {
         pub fn exact_place(base: usize, who: &Entity, x: f32, y: f32, z: f32, warp: i32) -> i32;
         pub fn paint_check(base: usize) -> i32;
         pub fn paint_read(base: usize, who: &Entity, pairs: *mut u32, capacity: u32) -> i32;
+        pub fn paint_options(base: usize, who: &Entity, place: u32, items: *mut u32, capacity: u32) -> i32;
         pub fn paint_kit(base: usize, who: &Entity, kit_and_preset: *mut u32) -> i32;
         pub fn paint_change(base: usize, who: &Entity, commands: &ClothingCommands, item: u32, remove: i32) -> i32;
         pub fn starts_on(base: usize) -> i32;
@@ -36,6 +37,7 @@ kept! {
     exact_place(base: usize, who: &Entity, x: f32, y: f32, z: f32, warp: i32) or -1;
     paint_check(base: usize) or 0;
     paint_read(base: usize, who: &Entity, pairs: *mut u32, capacity: u32) or -1;
+    paint_options(base: usize, who: &Entity, place: u32, items: *mut u32, capacity: u32) or -1;
     paint_kit(base: usize, who: &Entity, kit_and_preset: *mut u32) or -1;
     paint_change(base: usize, who: &Entity, commands: &ClothingCommands, item: u32, remove: i32) or -1;
     starts_on(base: usize) or -1;
