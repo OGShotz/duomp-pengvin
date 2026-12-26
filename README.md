@@ -53,6 +53,7 @@ When you join, you play in the host's story: their save is sent over, you restar
 - **Better over long distances** and with a friend on a slow PC
 - **More crash guards**, and no more short freeze for each street car when you join
 - **When a mission moves one of you**, the other one follows
+- **No big trucks in the traffic**: lorries and their trailers bounced about in the other game. The host decides, and *Big trucks and trailers* on the Experimental page brings them back
 - **An Experimental page in F6** with a switch for nearly all of this
 
 What changed in each version is on the [releases page](https://github.com/OGShotz/duomp-pengvin/releases), with what has been tried in the real game and what hasn't. Most of what the original can and can't share is in [its readme](README-DUOMP.md).

@@ -85,6 +85,8 @@ struct Settings {
     tell_line: bool,
     tell_paused: bool,
     tell_wanted: bool,
+    /// Whether lorries with trailers are in the traffic while connected: they bounce about in the other game.
+    big_trucks: bool,
     /// Or the last game joined again. Never both.
     join_at_start: bool,
     free_roam: bool,
@@ -166,6 +168,7 @@ impl Settings {
             tell_line: on("tell_connection", true),
             tell_paused: on("tell_paused", true),
             tell_wanted: on("tell_wanted", true),
+            big_trucks: on("big_trucks", false),
             join_at_start: on("join_at_start", false) && !on("host_at_start", false),
             free_roam: on("free_roam", true),
             guards: on("crash_guards", true),
@@ -214,7 +217,7 @@ impl Settings {
             text += "draw_with=vise\n";
         }
         for (k, v) in [("share_time", self.share_time), ("share_traffic", self.share_traffic),
-            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("host_at_start", self.host_at_start), ("join_at_start", self.join_at_start), ("tell_connection", self.tell_line), ("tell_paused", self.tell_paused), ("tell_wanted", self.tell_wanted), ("debug", self.debug)] {
+            ("make_up_ping", self.make_up_ping), ("share_pedals", self.pedals), ("share_poses", self.poses), ("poses_in_cars", self.poses_in_cars), ("poses_of_people", self.poses_of_people), ("share_riders", self.riders), ("map_icons", self.map_icons), ("fill_hands", self.hands), ("share_people", self.share_people), ("people_acts", self.people_acts), ("extras_on", self.extras), ("no_police", self.no_police), ("share_stars", self.share_stars), ("quick_keys", self.keys), ("flinch", self.flinch), ("share_scenes", self.share_scenes), ("auto_update", self.auto_update), ("free_roam", self.free_roam), ("crash_guards", self.guards), ("same_clothes", self.same_clothes), ("run_in_menus", self.run_in_menus), ("same_cars", self.same_cars), ("doors_shared", self.share_doors), ("share_weather", self.share_weather), ("share_outfits", self.outfits), ("cars_proven", self.cars_proven), ("pvp", self.pvp), ("share_paint", self.share_paint), ("share_load", self.share_load), ("held_things", self.share_things), ("share_songs", self.share_songs), ("allow_bring", self.allow_bring), ("host_at_start", self.host_at_start), ("join_at_start", self.join_at_start), ("tell_connection", self.tell_line), ("tell_paused", self.tell_paused), ("tell_wanted", self.tell_wanted), ("big_trucks", self.big_trucks), ("debug", self.debug)] {
             text += &format!("{k}={}\n", v as u8);
         }
         let _ = saves::write_whole(&dir.join("online.ini"), text.as_bytes());
@@ -2538,6 +2541,7 @@ impl App {
         // wanted, their own police come, and those are people of this game.
         let streets = self.hosts_streets(&status);
         game::limits(now, streets, streets && self.set.share_people && self.stars.0 == 0);
+        game::no_lorries(now, status.connected && self.set.share_traffic && !self.set.big_trucks);
         if let Some(link) = self.link.as_ref().filter(|_| status.connected) {
             // The words are only put together when they are said, not each frame after.
             let cant = [
@@ -4039,6 +4043,7 @@ unsafe extern "C" fn on_tick(_: *mut c_void) {
             crate::patch::no_friends();
             crate::exact::unwant_all();
             game::limits(0.0, false, false);
+            game::no_lorries(0.0, false);
             travel::let_go(true);
         }));
         let _ = catch_unwind(AssertUnwindSafe(|| {
