@@ -24,7 +24,16 @@ const PAINTS: [u32; 4] = [0xFDB5_08CB, 0x9685_3611, 0x5A3D_8325, 0x32A8_7BF6];
 const REST_MS: f64 = 1500.0;
 const ROUND_MS: f64 = 1200.0;
 const ROUNDS: u8 = 5;
-const CALLS: usize = 24;
+/// Everything a car needs is given in one go, as the game's own presets do. In pieces, picture after picture, the next
+/// ones came while the game was making the car's parts anew on other threads, and both the one and the other ended
+/// the game (title+3D430D4, 26 December 2026).
+const CALLS: usize = 400;
+/// The next car gets its parts this much later.
+const GAP_MS: f64 = 100.0;
+/// A car is at rest when it was so this long ago as well: the game's threads are through with it by then.
+const REST_FOR: Duration = Duration::from_millis(50);
+/// New parts that are still loaded hold up no longer than this.
+const LOADS_MOST: Duration = Duration::from_secs(5);
 const READS: usize = 4;
 
 /// Changing the parts of a car that moves or has someone in it crashed the game (FasterMP, pull request 353 and
@@ -41,6 +50,8 @@ static FAILED: Mutex<Option<&str>> = Mutex::new(None);
 const FIRST_MS: [f64; 2] = [REST_MS, 2000.0];
 const FRIENDS_FIRST_MS: [f64; 2] = [300.0, 1000.0];
 const LOOK_MS: f64 = 100.0;
+/// Nobody is put into a car whose parts the game is at, but no longer than this after they should be there.
+const LANDS_MOST_MS: f64 = 3000.0;
 const SETTLE_MS: f64 = 200.0;
 const STEADY_MS: f64 = 2000.0;
 
@@ -68,6 +79,28 @@ fn held_back(car: Entity, why: usize) -> bool {
 }
 fn let_go(car: Entity) {
     HELD_BACK.lock().unwrap_or_else(|e| e.into_inner()).retain(|h| h.0 != car);
+}
+
+/// Since when a car's parts were seen at rest, and since when they were not, and when it was looked at last.
+type Rests = Vec<(Entity, Option<Duration>, Duration, Duration)>;
+static RESTS: Mutex<Rests> = Mutex::new(Vec::new());
+/// `state` is what [`paint_busy`] says of the car.
+#[cfg_attr(not(target_env = "msvc"), allow(dead_code))]
+fn at_rest(all: &mut Rests, car: Entity, state: i32, now: Duration) -> bool {
+    all.retain(|r| now.saturating_sub(r.3) < LOADS_MOST * 2);
+    let i = all.iter().position(|r| r.0 == car).unwrap_or_else(|| {
+        all.push((car, None, now, now));
+        all.len() - 1
+    });
+    let r = &mut all[i];
+    r.3 = now;
+    if state == 0 || state == 1 && now.saturating_sub(r.2) >= LOADS_MOST {
+        return now.saturating_sub(*r.1.get_or_insert(now)) >= REST_FOR;
+    }
+    if r.1.take().is_some() {
+        r.2 = now;
+    }
+    false
 }
 
 pub fn busy(car: Entity) -> bool {
@@ -167,6 +200,10 @@ pub(crate) trait Shop {
     fn change(&self, car: Entity, item: u32, remove: bool) -> Result<bool, Doubt>;
     fn calm(&self, car: Entity) -> bool;
     fn alone(&self, car: Entity) -> bool;
+    /// Whether the game is still at the car's parts: nothing is to be changed then.
+    fn at_work(&self, _: Entity) -> Result<bool, Doubt> {
+        Ok(false)
+    }
     fn model(&self, car: Entity) -> Option<u64>;
     fn line(&self, _: Entity) -> String {
         String::new()
@@ -182,6 +219,7 @@ unsafe extern "C" {
     fn paint_check(base: usize) -> i32;
     fn paint_read(base: usize, who: &Entity, pairs: *mut u32, capacity: u32) -> i32;
     fn paint_options(base: usize, who: &Entity, place: u32, items: *mut u32, capacity: u32) -> i32;
+    fn paint_busy(base: usize, who: &Entity) -> i32;
     fn paint_kit(base: usize, who: &Entity, kit_and_preset: *mut u32) -> i32;
     fn paint_change(base: usize, who: &Entity, commands: &game::ClothingCommands, item: u32, remove: i32) -> i32;
 }
@@ -236,6 +274,15 @@ impl Shop for Real {
             n @ 1.. => Ok(Some(pairs[..n as usize].iter().map(|p| (p[0], p[1])).collect())),
             _ => Err("a car's parts could not be read"),
         }
+    }
+    #[cfg(target_env = "msvc")]
+    fn at_work(&self, car: Entity) -> Result<bool, Doubt> {
+        // SAFETY: the C side only reads, with faults caught, and keeps no pointer.
+        let state = game::watched("a car's parts", || unsafe { paint_busy(self.base, &car) }, |r| *r >= 0).unwrap_or(-1);
+        if state < 0 {
+            return Err("a car's parts could not be read");
+        }
+        Ok(!at_rest(&mut RESTS.lock().unwrap_or_else(|e| e.into_inner()), car, state, clock()))
     }
     #[cfg(target_env = "msvc")]
     fn change(&self, car: Entity, item: u32, remove: bool) -> Result<bool, Doubt> {
@@ -361,6 +408,7 @@ pub struct Paint {
     read_at: f64,
     send_at: f64,
     say_at: f64,
+    next_at: f64,
 }
 
 fn orders(want: &[u32], have: &[(u32, u32)], slot: &mut impl FnMut(u32) -> u32) -> VecDeque<(u32, bool)> {
@@ -447,6 +495,15 @@ impl Dress {
         }
         if now < self.due || !shop.calm(car) {
             return false;
+        }
+        match shop.at_work(car) {
+            Ok(false) => {}
+            Ok(true) => return false,
+            Err(why) => {
+                game::note(&format!("race: {why}"));
+                self.done = true;
+                return true;
+            }
         }
         if self.orders.is_empty() {
             let Ok(Some(have)) = shop.fitted(car) else {
@@ -657,10 +714,11 @@ impl Paint {
                 let have = shop.fitted(*car)?.unwrap_or_default();
                 let there: HashSet<u32> = have.iter().map(|h| h.1).collect();
                 let landed = f.given.iter().all(|(i, off)| there.contains(i) != *off);
-                if landed {
+                let at_work = shop.at_work(*car)?;
+                if landed || at_work {
                     hold_back(*car, LANDING, SETTLE_MS);
                 }
-                if landed || now >= until {
+                if (landed || now >= until) && (!at_work || now >= until + LANDS_MOST_MS) {
                     f.off = (!have.is_empty()).then(|| missing(&have).len());
                     f.matched = f.off == Some(0);
                     if f.matched && *key == MINE {
@@ -674,7 +732,7 @@ impl Paint {
                 }
                 continue;
             }
-            if calls < CALLS {
+            if calls < CALLS || now < self.next_at {
                 continue;
             }
             looks -= 1;
@@ -689,6 +747,10 @@ impl Paint {
                     f.matched = f.off == Some(0);
                 }
                 f.stop(now, first);
+                continue;
+            }
+            if shop.at_work(*car)? {
+                f.due = now + 25.0;
                 continue;
             }
             f.waits = 0;
@@ -735,6 +797,7 @@ impl Paint {
                 continue;
             }
             hold_back(*car, LANDING, ROUND_MS);
+            self.next_at = now + GAP_MS;
             while calls > 0 && let Some((item, remove)) = f.orders.pop_front() {
                 calls -= 1;
                 if shop.change(*car, item, remove)? {
@@ -1023,9 +1086,10 @@ mod tests {
             play(&mut a, &mut b, &g, t..t + 16, &[(MINE, e(1))], &[parked(MINE, 2)], || true);
             t += 16;
         }
-        assert_eq!(g.calls.get(), CALLS);
-        for _ in 0..20 {
+        assert_eq!(g.calls.get(), SLOTS as usize, "all in one go");
+        for n in 0..20 {
             g.taken.borrow_mut().insert(e(2));
+            g.set(1, 5, 5003 + n);
             let calls = g.calls.get();
             play(&mut a, &mut b, &g, t..t + 1600, &[(MINE, e(1))], &[parked(MINE, 2)], || true);
             assert_eq!(g.calls.get(), calls);
@@ -1037,6 +1101,77 @@ mod tests {
             }
         }
         assert!(g.same(1, 2) && !b.fits[&e(2)].gave_up);
+    }
+
+    /// A game that takes its time over a car's parts, on threads of its own, and ends when it is disturbed.
+    struct Slow {
+        g: Garage,
+        frame: Cell<u32>,
+        given: Cell<Option<u32>>,
+        takes: u32,
+    }
+    impl Slow {
+        fn at_it(&self) -> bool {
+            self.given.get().is_some_and(|f| f != self.frame.get() && self.frame.get() < f + self.takes)
+        }
+    }
+    impl Shop for Slow {
+        fn fitted(&self, car: Entity) -> Result<Option<Vec<(u32, u32)>>, Doubt> { if self.at_it() { Ok(None) } else { self.g.fitted(car) } }
+        fn slot(&self, item: u32) -> u32 { self.g.slot(item) }
+        fn change(&self, car: Entity, item: u32, remove: bool) -> Result<bool, Doubt> {
+            assert!(!self.at_it(), "the game is at the car's parts");
+            self.given.set(Some(self.frame.get()));
+            self.g.change(car, item, remove)
+        }
+        fn calm(&self, car: Entity) -> bool { self.g.calm(car) }
+        fn alone(&self, car: Entity) -> bool { self.g.alone(car) }
+        fn at_work(&self, _: Entity) -> Result<bool, Doubt> { Ok(self.at_it()) }
+        fn model(&self, car: Entity) -> Option<u64> { self.g.model(car) }
+        fn options(&self, _: Entity, place: u32) -> Vec<u32> { vec![place % 100 * 1000 + 9] }
+    }
+
+    #[test]
+    fn a_car_is_left_alone_while_the_game_makes_its_parts() {
+        for takes in [2, 30, 90, 400] {
+            let s = Slow { g: Garage::default(), frame: Cell::new(0), given: Cell::new(None), takes };
+            s.g.car(2, 2);
+            let mut p = Paint::default();
+            for f in 0..4500u32 {
+                s.frame.set(f);
+                let now = f64::from(f * 16);
+                // The friend changes something every now and then, in the middle of it as well.
+                let kind = 1 + (f / 700).min(4);
+                p.hear(now, &Look { model: 7, items: (1..=SLOTS).map(|n| n * 1000 + if n < 9 { 2 + kind } else { 1 }).collect() }.encode(MINE));
+                p.step(now, &s, &[], &[parked(MINE, 2)], &quiet()).unwrap();
+            }
+            assert!(p.fits[&e(2)].matched && !p.fits[&e(2)].gave_up, "{takes}");
+            assert_eq!(s.g.cars.borrow()[&e(2)][&1], 1000 + 2 + 5, "{takes}");
+        }
+    }
+
+    #[test]
+    fn a_race_car_waits_for_the_game_as_well() {
+        let s = Slow { g: Garage::default(), frame: Cell::new(0), given: Cell::new(Some(0)), takes: 40 };
+        s.g.car(3, 2);
+        let mut d = Dress::new(Wanted::Upgraded);
+        let ready = (1..1000u32).find(|f| {
+            s.frame.set(*f);
+            d.with(f64::from(f * 16), e(3), &s)
+        });
+        assert!(s.g.calls.get() > 0 && ready.is_some_and(|f| f < 400), "{ready:?}");
+    }
+
+    #[test]
+    fn a_car_is_at_rest_once_it_was_so_for_a_moment() {
+        let (mut all, ms) = (Vec::new(), Duration::from_millis);
+        let mut look = |car, state, at| at_rest(&mut all, e(car), state, ms(at));
+        assert!(!look(1, 0, 1000) && !look(1, 0, 1049) && look(1, 0, 1050) && look(1, 0, 1100));
+        assert!(!look(2, 0, 1100), "each by itself");
+        assert!(!look(1, 2, 1200) && !look(1, 0, 1210) && look(1, 0, 1260));
+        // What is still loaded holds it up, but not for good. What waits in a list does.
+        assert!(!look(1, 1, 1300) && !look(1, 1, 6299) && !look(1, 1, 6300) && look(1, 1, 6350));
+        assert!(!look(1, 2, 7000) && !look(1, 2, 15_000) && !look(1, 2, 24_000));
+        assert!(!look(1, 0, 60_000), "one not looked at for long begins anew");
     }
 
     #[test]
@@ -1159,11 +1294,12 @@ mod tests {
             }
             g.calls.get()
         };
-        assert_eq!(run(&mut p, stands, 500), CALLS);
-        assert_eq!(run(&mut p, drives, 2000), CALLS, "not one more");
+        assert_eq!(run(&mut p, stands, 500), SLOTS as usize);
+        g.set(2, 5, 5002);
+        assert_eq!(run(&mut p, drives, 2000), SLOTS as usize, "not one more");
         assert!(p.fits[&e(2)].landing.is_none() && p.fits[&e(2)].given.is_empty());
         let mut p = Paint::default();
-        assert_eq!(run(&mut p, drives, 2000), CALLS);
+        assert_eq!(run(&mut p, drives, 2000), SLOTS as usize);
     }
 
     #[test]
