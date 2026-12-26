@@ -56,7 +56,7 @@ ok "a folder that is named, not whole" 'run here && [ -f "$HOME/here/duomp/mod.t
 home stranger; put "$data/mods/duomp/notes" mine
 ok "somebody else's folder is left alone" '! run && [ "$(cat "$data/mods/duomp/notes")" = mine ] && [ -z "$(find "$data/mods" -name ".duomp-*")" ]'
 
-home broken; mkdir -p "$data" "$room/wrong"; echo nonsense > "$room/wrong/duomp-pengvin-0.4.8-15.5.tar.gz"
+home broken; mkdir -p "$data" "$room/wrong"; echo nonsense > "$room/wrong/duomp-pengvin-0.4.8-15.6.tar.gz"
 if command -v curl > /dev/null; then ok "a damaged download" '! DUOMP_FROM="file://$room/wrong" run && grep -q damaged "$out" && [ ! -e "$data/mods" ]'; fi
 ok "no download" '! DUOMP_FROM="http://127.0.0.1:9" run && grep -q "download failed" "$out" && [ ! -e "$data/mods" ]'
 exit $bad
