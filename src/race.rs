@@ -44,6 +44,9 @@ const LEFT_FAR: f32 = 150.0;
 const MOST_LEFT: usize = 4;
 
 const HELD_MS: f64 = 700.0;
+const FLASH_MS: f64 = 3500.0;
+const GREEN: u32 = 0x5AFF_5AFF;
+const RED: u32 = 0xFF5A_5AFF;
 
 /// The horn says what a controller has no key for: a tap and holding it are two different words. Only listened to
 /// while a track is made or at the start of an open race.
@@ -92,6 +95,8 @@ impl Horn {
 pub enum Ask {
     Open,
     Ready,
+    /// Ready, or not any more.
+    Turn,
     NotNow,
     Go,
     Close,
@@ -180,6 +185,8 @@ pub struct Race {
     sign: Option<(u32, i32, Option<i32>)>,
     /// What everybody has to see at once.
     pub news: Vec<String>,
+    /// Whether they are ready now, as they have just said: until when it is shown.
+    flash: Option<(f64, bool)>,
     dress: Option<Dress>,
     pub tracks: Tracks,
     talk: Talk,
@@ -340,7 +347,9 @@ impl Race {
 
     fn hear_horn(&mut self, now: f64, me: Entity) {
         let making = self.tracks.making().is_some();
-        let listens = self.listens && (making || self.can_be_ready()) && !self.on() && game::ride(me).is_some_and(|r| r.1 == DRIVER);
+        // Whoever said not this time only honks. They can still say it with the key or in the menu.
+        let turned_down = self.view.as_ref().is_some_and(|v| v.mine == Answer::NotNow);
+        let listens = self.listens && (making || self.at_start() && !turned_down) && !self.on() && game::ride(me).is_some_and(|r| r.1 == DRIVER);
         let down = listens && crate::signals::horn_held();
         match self.horn.hear(now, listens, down, game::position(me)) {
             Some(Honk::Tap(at)) if making => {
@@ -351,12 +360,19 @@ impl Race {
             Some(Honk::Held) if making => {
                 self.tracks.take_back();
             }
-            Some(Honk::Held) => self.asked.push(Ask::Ready),
+            Some(Honk::Tap(_)) => self.asked.push(Ask::Turn),
             _ => {}
         }
     }
 
     fn wanted(&mut self, now: f64, me: Entity, ask: Ask) {
+        let ready = self.view.as_ref().is_some_and(|v| v.mine == Answer::Ready);
+        if ask == Ask::Turn && ready {
+            game::note("race: not ready any more");
+            self.lobby.not_yet(now);
+            self.flash = Some((now + FLASH_MS, false));
+            return;
+        }
         let ride = game::ride(me);
         // On foot it is the one they left here, not one at the other end of the town.
         let near = |e: &Entity| game::alive(*e) && distance2(game::position(*e), game::position(me)) < LEFT_START;
@@ -378,10 +394,11 @@ impl Race {
                 game::note(&format!("race: opened here: {id:08x} on {}, {} abreast", c.name, self.garage.beside()));
                 self.lobby.open(now, Plan { track: Track { id, model, laps: self.tracks.laps, points: c.points.clone() }, name: c.name.clone(), abreast: self.garage.beside() });
             }),
-            Ask::Ready if self.far > AT_START => Err("Drive to the start first: it's on your map"),
-            Ask::Ready => mission().and_then(|()| self.garage.choose(ride.map(|r| r.1), own)).map(|()| {
+            Ask::Ready | Ask::Turn if self.far > AT_START && !ready => Err("Drive to the start first: it's on your map"),
+            Ask::Ready | Ask::Turn => mission().and_then(|()| self.garage.choose(ride.map(|r| r.1), own)).map(|()| {
                 game::note(&format!("race: ready with {}: {:?}", self.garage.name(), self.garage.mine));
                 self.lobby.ready(now);
+                self.flash = Some((now + FLASH_MS, true));
             }),
             Ask::NotNow => {
                 self.lobby.not_now(now);
@@ -407,9 +424,15 @@ impl Race {
         self.garage.mine.filter(|_| self.lobby.abreast(t.id).is_some()).unwrap_or(Mine { model: t.model, want: Wanted::AsItComes, own: None, leaves: None })
     }
 
-    /// Whether the player stands at the start of the open race and hasn't said that they are ready.
-    pub fn can_be_ready(&self) -> bool {
-        self.far <= AT_START && self.view.as_ref().is_some_and(|v| v.mine != Answer::Ready)
+    /// Whether the player stands at the start of the open race.
+    pub fn at_start(&self) -> bool {
+        self.far <= AT_START && self.view.is_some()
+    }
+
+    /// Whether they are ready, right after that changed: what to say and in which colour.
+    pub fn flash(&self, now: f64) -> Option<(&'static str, u32)> {
+        let (_, ready) = self.flash.filter(|f| now < f.0)?;
+        Some(if ready { ("Ready", GREEN) } else { ("Not Ready", RED) })
     }
 
     /// The start of the open race on the map, for everybody who may still come, and whether they are there.
@@ -421,6 +444,7 @@ impl Race {
         self.far = distance2(game::position(me), v.start);
         if v.mine == Answer::Ready && self.far > LEFT_START {
             self.lobby.not_yet(now);
+            self.flash = Some((now + FLASH_MS, false));
             self.news.push("You left the start: you're not ready any more".into());
             if let Some(v) = &mut self.view { v.mine = Answer::None }
             return;
@@ -621,11 +645,11 @@ impl Race {
             Answer::NotNow => "doesn't race",
         })));
         match v.mine {
-            Answer::Ready => {}
+            Answer::Ready => lines.push("Not ready after all? Tap the horn again".into()),
             Answer::NotNow if self.far > AT_START => {}
             _ if self.far <= AT_START => {
                 lines.push(format!("You race in: {}", self.garage.name()));
-                lines.push("Ready: ; key, or hold the horn".into());
+                lines.push("Ready: tap the horn, or the ; key".into());
             }
             _ => {
                 lines.push(format!("Drive to the start: {:.0} m", self.far));
@@ -768,7 +792,7 @@ mod tests {
             go(&mut r, 5.0);
             assert_eq!(r.open().map(|v| v.mine), Some(Answer::None));
             assert_eq!(r.news.len(), 1);
-            assert!(!r.on() && game::position(me) == far && !r.can_be_ready(), "nobody is taken anywhere");
+            assert!(!r.on() && game::position(me) == far && !r.at_start(), "nobody is taken anywhere");
             assert!(r.sign.is_some(), "it is on the map");
             r.asked.push(Ask::Ready);
             assert!(go(&mut r, 1.0).iter().any(|s| s.contains("Drive to the start")) && !r.on());
@@ -776,9 +800,18 @@ mod tests {
             let there = [start[0] + 10.0, start[1] + 12.0, start[2]];
             pretend::with(|w| { w.all.get_mut(&car).unwrap().pos = there; w.all.get_mut(&me).unwrap().pos = there });
             go(&mut r, 1.0);
-            assert!(r.can_be_ready() && !r.on());
-            r.asked.push(Ask::Ready);
-            go(&mut r, 29.0);
+            assert!(r.at_start() && !r.on());
+            // A tap of the horn is enough. Not while the menu is open.
+            for listens in [false, true] {
+                r.listens = listens;
+                go(&mut r, 0.1);
+                pretend::with(|w| w.honks = true);
+                go(&mut r, 0.2);
+                pretend::with(|w| w.honks = false);
+                go(&mut r, 0.2);
+                assert_eq!(r.on(), listens);
+            }
+            go(&mut r, 28.6);
             let t = r.talk.run().expect("a race").track.clone();
             let ride = game::ride(me).expect("in a car");
             assert_eq!((ride.0 == car, ride.1), (own, DRIVER));
@@ -787,6 +820,16 @@ mod tests {
             assert!(!r.talk.run().unwrap().off && r.sign.is_none());
             go(&mut r, 3.0);
             assert!(r.talk.run().unwrap().off, "and off they go");
+            // The horn is the nitrous too: in a race it means nothing here, not even while a track is being made.
+            r.tracks.begin();
+            for seconds in [0.2, 1.5] {
+                pretend::with(|w| w.honks = true);
+                go(&mut r, seconds);
+                pretend::with(|w| w.honks = false);
+                go(&mut r, 0.2);
+            }
+            assert!(r.on() && r.asked.is_empty() && r.tracks.making() == Some(0) && r.flash(pretend::time().unwrap().1).is_none());
+            r.tracks.give_up();
             r.asked.push(Ask::Stop);
             go(&mut r, 1.0);
             assert!(!r.on() && game::alive(car) && !r.trash.contains(&car), "their own car is never taken away");
@@ -815,6 +858,14 @@ mod tests {
         r.asked.push(Ask::Ready);
         go(&mut r, start);
         assert_eq!(r.open().map(|v| v.mine), Some(Answer::Ready));
+        // Said again it is taken back, and once more they are ready: each is shown at once.
+        for (ready, text, colour) in [(false, "Not Ready", RED), (true, "Ready", GREEN)] {
+            r.asked.push(Ask::Turn);
+            go(&mut r, start);
+            assert_eq!(r.open().map(|v| v.mine == Answer::Ready), Some(ready));
+            assert_eq!(r.flash(pretend::time().unwrap().1), Some((text, colour)));
+        }
+        assert_eq!(r.flash(pretend::time().unwrap().1 + FLASH_MS), None);
         go(&mut r, [start[0] + 100.0, start[1], start[2]]);
         assert_eq!(r.open().map(|v| v.mine), Some(Answer::Ready), "a little way doesn't count");
         go(&mut r, [start[0] + 300.0, start[1], start[2]]);

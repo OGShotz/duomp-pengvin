@@ -1159,7 +1159,7 @@ impl App {
                 self.menu.open &= ask == Ask::Open;
             }
             Act::RaceReady | Act::RaceNotNow | Act::RaceGo | Act::RaceClose => {
-                self.race.asked.push(match act { Act::RaceReady => Ask::Ready, Act::RaceNotNow => Ask::NotNow, Act::RaceGo => Ask::Go, _ => Ask::Close });
+                self.race.asked.push(match act { Act::RaceReady => Ask::Turn, Act::RaceNotNow => Ask::NotNow, Act::RaceGo => Ask::Go, _ => Ask::Close });
                 self.menu.open = false;
             }
             Act::RaceCar => {
@@ -2509,10 +2509,10 @@ impl App {
             {
                 continue;
             }
-            if p.vk == PLACE && !p.repeat && !p.alt && self.race.can_be_ready() && self.race.tracks.making().is_none() && !self.menu.open && !self.chat.typing()
+            if p.vk == PLACE && !p.repeat && !p.alt && self.race.at_start() && self.race.tracks.making().is_none() && !self.menu.open && !self.chat.typing()
                 && p.at.elapsed().as_millis() < 1000
             {
-                self.race.asked.push(Ask::Ready);
+                self.race.asked.push(Ask::Turn);
                 continue;
             }
             if (p.vk == PLACE || p.vk == TAKE_BACK) && !p.repeat && !p.alt && self.race.tracks.making().is_some() && !self.menu.open && !self.chat.typing()
@@ -3854,6 +3854,9 @@ impl App {
         } else if let Some(hint) = self.ambience.hint(self.now()) {
             notice(&hint, 0.064, WHITE);
         }
+        if let Some((text, colour)) = self.race.flash(self.now()) {
+            notice_in(text, 0.104, colour, colour);
+        }
         let silent = self.now() - self.heard_at;
         if let Some(n) = self.joined.as_ref().filter(|_| silent > 1500.0 && !self.test) {
             let secs = silent / 1000.0;
@@ -3878,12 +3881,16 @@ const WHITE: u32 = 0xFFFF_FFFF;
 
 /// One line at the top of the screen, on a dark strip as wide as it is, with the colour of its kind along the left edge.
 fn notice(text: &str, y: f32, colour: u32) {
+    notice_in(text, y, colour, WHITE);
+}
+/// The same with its words in a colour of their own.
+fn notice_in(text: &str, y: f32, colour: u32, words: u32) {
     const SCALE: f32 = 0.3;
     let wide = crate::chat::wide(text, SCALE, crate::chat::aspect()) + 0.02;
     let left = 0.5 - wide / 2.0;
     game::rect(left, y, wide, 0.032, 0x1210_18C8);
     game::rect(left, y, 0.002, 0.032, colour);
-    game::text(text, 0.5, y + 0.005, SCALE, WHITE, Align::Centre);
+    game::text(text, 0.5, y + 0.005, SCALE, words, Align::Centre);
 }
 
 const ENTER: u32 = 0x0D;

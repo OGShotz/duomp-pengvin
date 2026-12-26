@@ -395,9 +395,7 @@ fn race_page(s: &Facts) -> Vec<(Act, String)> {
         _ if s.racing => v.push((Act::Race, "Stop the race".to_string())),
         None => v.push((Act::Race, "Open a race for everybody".into())),
         Some((own, mine)) => {
-            if mine != Answer::Ready {
-                v.push((Act::RaceReady, "I'm ready to race (; key, or hold the horn)".into()));
-            }
+            v.push((Act::RaceReady, if mine == Answer::Ready { "I'm not ready after all".into() } else { "I'm ready to race (tap the horn, or ; key)".into() }));
             if mine != Answer::NotNow {
                 v.push((Act::RaceNotNow, "Not this time".into()));
             }
@@ -584,7 +582,7 @@ pub(crate) mod tests {
         assert_eq!(on_page(Page::Race, &alone)[1..], [Act::Race, Act::RaceCar, Act::RaceUpgrades, Act::RaceBeside, Act::TrackNext, Act::TrackLaps, Act::TrackBuild]);
         let open = |own, mine| on_page(Page::Race, &Facts { race: Some((own, mine)), race_car: ("Mine".into(), true, true), ..alone.clone() })[1..].to_vec();
         assert_eq!(open(false, Answer::None), [Act::RaceReady, Act::RaceNotNow, Act::RaceCar]);
-        assert_eq!(open(true, Answer::Ready), [Act::RaceNotNow, Act::RaceGo, Act::RaceClose, Act::RaceCar]);
+        assert_eq!(open(true, Answer::Ready), [Act::RaceReady, Act::RaceNotNow, Act::RaceGo, Act::RaceClose, Act::RaceCar]);
         let making = Facts { track: ("Mine".into(), true, 3), making: Some(4), ..alone.clone() };
         assert_eq!(on_page(Page::Race, &making)[7..], [Act::TrackName, Act::TrackRemove, Act::TrackSave, Act::TrackGiveUp]);
         assert_eq!(on_page(Page::Vehicles, &alone)[1..], [Act::Paint, Act::HostCars]);
