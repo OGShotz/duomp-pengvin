@@ -119,7 +119,7 @@ impl World {
             odd("not a number");
         }
         // These are for the world, not for somebody in it.
-        let world = ["CLEAR_AREA", "SET_TIME_SCALE"].contains(&name) || name.contains("_DENSITY_MULTIPLIER");
+        let world = ["CLEAR_AREA", "SET_TIME_SCALE", "SET_VEHICLE_MODEL_IS_SUPPRESSED"].contains(&name) || name.contains("_DENSITY_MULTIPLIER");
         let order = !world && ["SET_", "TASK_", "CLEAR_", "ACTIVATE_", "DELETE_"].iter().any(|s| name.starts_with(s));
         let Some(t) = self.all.get(&e) else {
             if order { odd("nobody there") }
