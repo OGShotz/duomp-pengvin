@@ -1,9 +1,10 @@
-//! The menu's page for what is new or not tried much, and for all that only online.ini could change before.
+//! The menu's switches that are nothing but on or off, each with the page it is on.
 use super::rules::RULES;
 use super::{App, Settings};
-use crate::menu::Act;
+use crate::menu::{Act, Page};
 
 struct Switch {
+    page: Page,
     name: &'static str,
     /// The number of the host's rule it is, when the host decides.
     rule: Option<u8>,
@@ -12,48 +13,48 @@ struct Switch {
     is: fn(&mut Settings) -> &mut bool,
 }
 
-const fn own(name: &'static str, is: fn(&mut Settings) -> &mut bool) -> Switch {
-    Switch { name, rule: None, later: false, is }
+const fn own(page: Page, name: &'static str, is: fn(&mut Settings) -> &mut bool) -> Switch {
+    Switch { page, name, rule: None, later: false, is }
 }
-const fn host(name: &'static str, rule: u8, is: fn(&mut Settings) -> &mut bool) -> Switch {
-    Switch { name, rule: Some(rule), later: false, is }
+const fn host(page: Page, name: &'static str, rule: u8, is: fn(&mut Settings) -> &mut bool) -> Switch {
+    Switch { page, name, rule: Some(rule), later: false, is }
 }
 
 const SWITCHES: &[Switch] = &[
-    own("Friends move their whole body", |s| &mut s.poses),
-    own("And in cars and on bikes", |s| &mut s.poses_in_cars),
-    own("And people in the street", |s| &mut s.poses_of_people),
-    own("Passengers in street cars", |s| &mut s.riders),
-    host("Phone, bags and food in hands", 13, |s| &mut s.share_things),
-    own("Weapons and things in their hands", |s| &mut s.hands),
-    own("Friends on the map", |s| &mut s.map_icons),
-    own("Real steering, gas and brake", |s| &mut s.pedals),
-    own("Make up for the ping", |s| &mut s.make_up_ping),
-    host("Old sitting and dancing scenes", 6, |s| &mut s.share_scenes),
-    host("Bodies over the shoulder", 10, |s| &mut s.share_load),
-    host("Same song on the radio", 11, |s| &mut s.share_songs),
-    host("Shared doors", 12, |s| &mut s.share_doors),
-    host("Same clothes on street people", 7, |s| &mut s.same_clothes),
-    host("Police cars and taxis look the same", 9, |s| &mut s.same_cars),
-    host("World goes on behind the map", 8, |s| &mut s.run_in_menus),
-    host("Big trucks and trailers", 14, |s| &mut s.big_trucks),
-    own("Story missions stay off", |s| &mut s.free_roam),
-    own("Notices: connection", |s| &mut s.tell_line),
-    own("Notices: a friend is paused", |s| &mut s.tell_paused),
-    own("Notices: wanted level", |s| &mut s.tell_wanted),
-    own("Friends can knock me over", |s| &mut s.flinch),
-    own("F2 and F3 keys", |s| &mut s.keys),
-    Switch { later: true, ..own("Crash guards", |s| &mut s.guards) },
+    own(Page::Experimental, "Friends move their whole body", |s| &mut s.poses),
+    own(Page::Experimental, "And in cars and on bikes", |s| &mut s.poses_in_cars),
+    own(Page::Experimental, "And people in the street", |s| &mut s.poses_of_people),
+    own(Page::Vehicles, "Passengers in street cars", |s| &mut s.riders),
+    host(Page::Experimental, "Phone, bags and food in hands", 13, |s| &mut s.share_things),
+    own(Page::Experimental, "Weapons and things in their hands", |s| &mut s.hands),
+    own(Page::Players, "Friends on the map", |s| &mut s.map_icons),
+    own(Page::Vehicles, "Real steering, gas and brake", |s| &mut s.pedals),
+    own(Page::Experimental, "Make up for the ping", |s| &mut s.make_up_ping),
+    host(Page::Experimental, "Old sitting and dancing scenes", 6, |s| &mut s.share_scenes),
+    host(Page::Experimental, "Bodies over the shoulder", 10, |s| &mut s.share_load),
+    host(Page::Vehicles, "Same song on the radio", 11, |s| &mut s.share_songs),
+    host(Page::World, "Shared doors", 12, |s| &mut s.share_doors),
+    host(Page::World, "Same clothes on street people", 7, |s| &mut s.same_clothes),
+    host(Page::Vehicles, "Police cars and taxis look the same", 9, |s| &mut s.same_cars),
+    host(Page::World, "World goes on behind the map", 8, |s| &mut s.run_in_menus),
+    host(Page::Vehicles, "Big trucks and trailers", 14, |s| &mut s.big_trucks),
+    own(Page::World, "Story missions stay off", |s| &mut s.free_roam),
+    own(Page::Players, "Notices: connection", |s| &mut s.tell_line),
+    own(Page::Players, "Notices: a friend is paused", |s| &mut s.tell_paused),
+    own(Page::Players, "Notices: wanted level", |s| &mut s.tell_wanted),
+    own(Page::Players, "Friends can knock me over", |s| &mut s.flinch),
+    own(Page::Main, "F2 and F3 keys", |s| &mut s.keys),
+    Switch { later: true, ..own(Page::Experimental, "Crash guards", |s| &mut s.guards) },
 ];
 
 impl App {
-    /// The lines of the page, as the menu shows them.
-    pub(super) fn switches(&self) -> Vec<(Act, String)> {
+    /// Their lines, as the menu shows them.
+    pub(super) fn switches(&self) -> Vec<(Page, Act, String)> {
         let (mut set, follows) = (self.set.clone(), self.follows());
         SWITCHES.iter().enumerate().map(|(i, s)| {
             let on = if *(s.is)(&mut set) { "On" } else { "Off" };
             let more = if s.rule.is_some() && follows { " (host decides)" } else if s.later { " (after a restart)" } else { "" };
-            (Act::Switch(i as u8), format!("{}: {on}{more}", s.name))
+            (s.page, Act::Switch(i as u8), format!("{}: {on}{more}", s.name))
         }).collect()
     }
 

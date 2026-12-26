@@ -27,6 +27,8 @@ mod radio;
 #[cfg(windows)]
 pub mod referee;
 #[cfg(windows)]
+mod lobby;
+#[cfg(windows)]
 #[cfg(windows)]
 mod cars;
 #[cfg(windows)]
@@ -73,6 +75,8 @@ pub mod moves;
 mod others;
 #[cfg(windows)]
 mod pause;
+#[cfg(windows)]
+mod tracks;
 #[cfg(windows)]
 mod travel;
 #[cfg(windows)]

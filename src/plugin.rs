@@ -36,6 +36,8 @@ use crate::story::Story;
 use crate::joinsave::{Loading, Step};
 use crate::link::{HOST_ID, Id, Link, Log, Order, Role, Seat, Status, parse_code};
 use crate::others::Others;
+use crate::race::Ask;
+use crate::tracks::{PLACE, TAKE_BACK};
 use crate::menu::{Act, Facts, Menu, items};
 use crate::motion::{Track, distance, wrap};
 use crate::state::{self, Message, Ride, State, clean_name};
@@ -631,6 +633,8 @@ impl App {
                 }
             })
         };
+        let mut race = crate::race::Race::default();
+        race.tracks = crate::tracks::Tracks::load(&dir);
         let [poses_tried, icons_tried] = ["poses", "icons"].map(|what| crate::pose::Trial::new(&dir, what));
         // What is written into the scripts' memory shows only as that is swept, some minutes later.
         let hands_tried = crate::pose::Trial::new(&dir, "hands").for_ms(300_000.0);
@@ -659,7 +663,7 @@ impl App {
             crowd: people::Sender::default(), walkers: Walkers::default(), swings: Swings::default(), crowd_at: 0.0, trip: None, trip_to: None,
             cops: (people::Sender::default().police(), cars::Sender::default().police()),
             cop_walkers: Walkers::default().keeping_own(), cop_fleet: Fleet::of_police(), tow: Default::default(), aboard: Default::default(), cops_at: 0.0, fighters_at: 0.0, real_drivers: Default::default(), real_riders: Default::default(), riders: Default::default(), check: None,
-            ambience: Ambience::default(), arms: Default::default(), signals: Signals::default(), doors: Default::default(), chosen: Chosen::default(), driving: false, reader, emotes: Emotes::default(), feed: Feed::default(), paint: Paint::default(), cant_told: Default::default(), outfits: Default::default(), share_outfits, gaps: Default::default(), gaps_at: 0.0, vitals: Vitals::default(), damage: Damage::default(), weather: Weather::default(), map: Map::default(), race: Default::default(), was_me: None, called: false, called_by: None, maybe_another: None, joined: None,
+            ambience: Ambience::default(), arms: Default::default(), signals: Signals::default(), doors: Default::default(), chosen: Chosen::default(), driving: false, reader, emotes: Emotes::default(), feed: Feed::default(), paint: Paint::default(), cant_told: Default::default(), outfits: Default::default(), share_outfits, gaps: Default::default(), gaps_at: 0.0, vitals: Vitals::default(), damage: Damage::default(), weather: Weather::default(), map: Map::default(), race, was_me: None, called: false, called_by: None, maybe_another: None, joined: None,
             load: Default::default(),
             things: Default::default(),
             phone: Default::default(),
@@ -677,6 +681,13 @@ impl App {
 
     fn now(&self) -> f64 {
         self.start.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Another car after they said that they are ready: that one counts then.
+    fn unready(&mut self) {
+        if self.race.open().is_some_and(|v| v.mine == crate::lobby::Answer::Ready) {
+            self.race.asked.push(Ask::Ready);
+        }
     }
 
     fn say(&mut self, text: &str) {
@@ -782,6 +793,11 @@ impl App {
             allow_bring: self.set.allow_bring,
             debug: self.set.debug,
             racing: self.race.on(),
+            race: self.race.open().map(|v| (v.own, v.mine)),
+            race_car: (self.race.garage.name().into(), self.race.garage.own(), self.race.garage.upgraded),
+            beside: self.race.garage.beside(),
+            track: { let t = &self.race.tracks; (t.chosen().name.clone(), t.chosen().own, t.laps) },
+            making: self.race.tracks.making(),
             can_send_save: self.hosting && status.connected && self.set.share_save,
             save_doing: self.link.as_ref().and_then(|l| l.desk.doing()),
             save_offer: self.link.as_ref().and_then(|l| l.desk.offer()),
@@ -1019,7 +1035,7 @@ impl App {
             Act::Switch(i) => self.switch(i),
             Act::HostCars => self.set.host_cars = next_amount(self.set.host_cars),
             Act::HostPeople => self.set.host_people = next_amount(self.set.host_people),
-            Act::More | Act::Back => {}
+            Act::Open(_) => {}
             Act::ShareTime => self.set.share_time ^= true,
             Act::ShareTraffic => {
                 self.set.share_traffic ^= true;
@@ -1152,8 +1168,45 @@ impl App {
                 game::note(&format!("look for the friend: {}", crate::menu::LOOKS[usize::from(self.set.look)].0));
             }
             Act::Race => {
-                if self.race.on() { self.race.stop_asked = true } else { self.race.start_asked = true }
+                // An open race wants a car next, so the menu stays there.
+                let ask = if self.race.on() { Ask::Stop } else { Ask::Open };
+                self.race.asked.push(ask);
+                self.menu.open &= ask == Ask::Open;
+            }
+            Act::RaceReady | Act::RaceNotNow | Act::RaceGo | Act::RaceClose => {
+                self.race.asked.push(match act { Act::RaceReady => Ask::Turn, Act::RaceNotNow => Ask::NotNow, Act::RaceGo => Ask::Go, _ => Ask::Close });
                 self.menu.open = false;
+            }
+            Act::RaceCar => {
+                self.race.garage.next();
+                self.unready();
+            }
+            Act::RaceUpgrades => {
+                self.race.garage.upgraded ^= true;
+                self.unready();
+            }
+            Act::RaceBeside => self.race.garage.next_beside(),
+            Act::TrackNext => self.race.tracks.next(),
+            Act::TrackLaps => self.race.tracks.next_laps(),
+            Act::TrackName => {
+                let named = self.race.tracks.rename(&clipboard().unwrap_or_default());
+                self.say(&named.map_or_else(String::from, |n| format!("The track is called {n} now")));
+            }
+            Act::TrackRemove => {
+                let gone = self.race.tracks.remove();
+                self.say(&gone.map_or_else(String::from, |n| format!("{n} is off the list, its file is in tracks/removed")));
+            }
+            Act::TrackBuild => {
+                self.race.tracks.begin();
+                self.menu.open = false;
+            }
+            Act::TrackSave => {
+                let kept = self.race.tracks.save();
+                self.say(&kept.map_or_else(String::from, |n| format!("Saved as {n}, and chosen for the next race")));
+            }
+            Act::TrackGiveUp => {
+                self.race.tracks.give_up();
+                self.say("The new track is thrown away");
             }
             Act::AllowBring => self.set.allow_bring ^= true,
             Act::Debug => self.set.debug ^= true,
@@ -2471,6 +2524,23 @@ impl App {
             {
                 continue;
             }
+            if p.vk == PLACE && !p.repeat && !p.alt && self.race.at_start() && self.race.tracks.making().is_none() && !self.menu.open && !self.chat.typing()
+                && p.at.elapsed().as_millis() < 1000
+            {
+                self.race.asked.push(Ask::Turn);
+                continue;
+            }
+            if (p.vk == PLACE || p.vk == TAKE_BACK) && !p.repeat && !p.alt && self.race.tracks.making().is_some() && !self.menu.open && !self.chat.typing()
+                && p.at.elapsed().as_millis() < 1000
+                && let Some(me) = me
+            {
+                if p.vk == TAKE_BACK {
+                    self.race.tracks.take_back();
+                } else if let Err(why) = self.race.tracks.put(game::position(me)) {
+                    self.say(why);
+                }
+                continue;
+            }
             if (p.vk == F2 || p.vk == F3) && !p.repeat && !p.alt && self.set.keys && !self.menu.open && !self.chat.typing()
                 && p.at.elapsed().as_millis() < 1000
                 && let Some(me) = me
@@ -3308,11 +3378,17 @@ impl App {
         let who = crate::referee::Who::new(status, &self.set.name, |s| self.name_at(s));
         let ride = self.track.latest().filter(|_| self.friend_here()).and_then(|f| f.ride.as_ref());
         let friend_in = ride.and_then(|r| if r.yours { self.my_car_of(r) } else { self.friend_car.entity() });
+        self.race.listens = !self.menu.open && !self.chat.typing();
+        self.race.last_car = self.last_car;
         let (packets, said) = self.race.run(now, me, &who, friend_in);
         if let Some(link) = self.link.as_ref().filter(|_| status.connected) {
             packets.into_iter().for_each(|p| link.send(p));
         }
         said.into_iter().for_each(|s| self.chat.say(&s, now));
+        for text in std::mem::take(&mut self.race.news) {
+            self.chat.say(&text, now);
+            self.say_for(10_000.0, &text);
+        }
         self.race.trash.drain(..).for_each(|e| self.bin.add(e, true));
     }
 
@@ -3811,8 +3887,13 @@ impl App {
             self.menu.draw(&items(&self.facts(status)), &line, note);
         } else if !note.is_empty() {
             notice(note, 0.064, WHITE);
+        } else if let Some(hint) = self.race.tracks.hint().filter(|_| !self.race.on()) {
+            notice(&hint, 0.064, 0xFFD2_3CFF);
         } else if let Some(hint) = self.ambience.hint(self.now()) {
             notice(&hint, 0.064, WHITE);
+        }
+        if let Some((text, colour)) = self.race.flash(self.now()) {
+            notice_in(text, 0.104, colour, colour);
         }
         let silent = self.now() - self.heard_at;
         if let Some(n) = self.joined.as_ref().filter(|_| silent > 1500.0 && !self.test) {
@@ -3838,12 +3919,16 @@ const WHITE: u32 = 0xFFFF_FFFF;
 
 /// One line at the top of the screen, on a dark strip as wide as it is, with the colour of its kind along the left edge.
 fn notice(text: &str, y: f32, colour: u32) {
+    notice_in(text, y, colour, WHITE);
+}
+/// The same with its words in a colour of their own.
+fn notice_in(text: &str, y: f32, colour: u32, words: u32) {
     const SCALE: f32 = 0.3;
     let wide = crate::chat::wide(text, SCALE, crate::chat::aspect()) + 0.02;
     let left = 0.5 - wide / 2.0;
     game::rect(left, y, wide, 0.032, 0x1210_18C8);
     game::rect(left, y, 0.002, 0.032, colour);
-    game::text(text, 0.5, y + 0.005, SCALE, WHITE, Align::Centre);
+    game::text(text, 0.5, y + 0.005, SCALE, words, Align::Centre);
 }
 
 const ENTER: u32 = 0x0D;
