@@ -3368,6 +3368,7 @@ impl App {
         let who = crate::referee::Who::new(status, &self.set.name, |s| self.name_at(s));
         let ride = self.track.latest().filter(|_| self.friend_here()).and_then(|f| f.ride.as_ref());
         let friend_in = ride.and_then(|r| if r.yours { self.my_car_of(r) } else { self.friend_car.entity() });
+        self.race.listens = !self.menu.open && !self.chat.typing();
         self.race.last_car = self.last_car;
         let (packets, said) = self.race.run(now, me, &who, friend_in);
         if let Some(link) = self.link.as_ref().filter(|_| status.connected) {

@@ -43,6 +43,50 @@ const MISSION_MS: f64 = 500.0;
 const LEFT_FAR: f32 = 150.0;
 const MOST_LEFT: usize = 4;
 
+const HELD_MS: f64 = 700.0;
+
+/// The horn says what a controller has no key for: a tap and holding it are two different words. Only listened to
+/// while a track is made or at the start of an open race.
+#[derive(Default)]
+struct Horn {
+    /// Since when it is held and where that was; whether holding it has been heard.
+    since: Option<(f64, [f32; 3], bool)>,
+    listening: bool,
+    /// It was held already as listening began, so that press isn't meant for this.
+    stale: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Honk {
+    Tap([f32; 3]),
+    Held,
+}
+impl Horn {
+    fn hear(&mut self, now: f64, listens: bool, down: bool, here: [f32; 3]) -> Option<Honk> {
+        if !std::mem::replace(&mut self.listening, listens) {
+            self.stale = down;
+        }
+        self.stale &= down;
+        if !listens || self.stale {
+            self.since = None;
+            return None;
+        }
+        match &mut self.since {
+            None if down => self.since = Some((now, here, false)),
+            Some((at, _, heard)) if down && !*heard && now - *at >= HELD_MS => {
+                *heard = true;
+                return Some(Honk::Held);
+            }
+            Some((_, spot, heard)) if !down => {
+                let tap = (!*heard).then_some(Honk::Tap(*spot));
+                self.since = None;
+                return tap;
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
 /// What the player wants of the race, from the menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
@@ -125,6 +169,9 @@ pub struct Race {
     pub garage: Garage,
     /// The car the player was in last, set by whoever runs this.
     pub last_car: Option<Entity>,
+    /// Neither the menu nor the chat has the keys, set by whoever runs this.
+    pub listens: bool,
+    horn: Horn,
     lobby: Lobby,
     view: Option<View>,
     /// How far the start of the open race is.
@@ -244,6 +291,7 @@ impl Race {
         self.old_blips.retain(|b| !game::remove_blip(*b));
         self.old_beams.retain(|b| !game::remove_checkpoint(*b));
         self.tracks.show();
+        self.hear_horn(now, me);
         for ask in std::mem::take(&mut self.asked) {
             self.wanted(now, me, ask);
         }
@@ -288,6 +336,24 @@ impl Race {
         }
         self.tidy(here, riding, friend_in, matches!(at, Some((_, _, false))));
         (std::mem::take(&mut self.talk.out), std::mem::take(&mut self.talk.said))
+    }
+
+    fn hear_horn(&mut self, now: f64, me: Entity) {
+        let making = self.tracks.making().is_some();
+        let listens = self.listens && (making || self.can_be_ready()) && !self.on() && game::ride(me).is_some_and(|r| r.1 == DRIVER);
+        let down = listens && crate::signals::horn_held();
+        match self.horn.hear(now, listens, down, game::position(me)) {
+            Some(Honk::Tap(at)) if making => {
+                if let Err(why) = self.tracks.put(at) {
+                    self.news.push(why.into());
+                }
+            }
+            Some(Honk::Held) if making => {
+                self.tracks.take_back();
+            }
+            Some(Honk::Held) => self.asked.push(Ask::Ready),
+            _ => {}
+        }
     }
 
     fn wanted(&mut self, now: f64, me: Entity, ask: Ask) {
@@ -557,7 +623,10 @@ impl Race {
         match v.mine {
             Answer::Ready => {}
             Answer::NotNow if self.far > AT_START => {}
-            _ if self.far <= AT_START => lines.push(format!("; key: ready, in {}", if self.garage.own() { "your own car" } else { self.garage.name() })),
+            _ if self.far <= AT_START => {
+                lines.push(format!("You race in: {}", self.garage.name()));
+                lines.push("Ready: ; key, or hold the horn".into());
+            }
             _ => {
                 lines.push(format!("Drive to the start: {:.0} m", self.far));
                 lines.push("F6, Race: pick a car, or not this time".into());
@@ -755,6 +824,23 @@ mod tests {
         assert!(r.sign.is_none() && r.open().is_some_and(|v| v.mine == Answer::NotNow));
         r.leave();
         assert!(r.open().is_none() && !r.on());
+    }
+
+    #[test]
+    fn a_tap_of_the_horn_and_holding_it_are_told_apart() {
+        let mut h = Horn::default();
+        let at = |x: f32| [x, 0.0, 0.0];
+        assert_eq!([false, true].map(|d| h.hear(0.0, true, d, at(1.0))), [None; 2]);
+        assert_eq!(h.hear(200.0, true, false, at(9.0)), Some(Honk::Tap(at(1.0))), "where it was pressed, however fast they go");
+        assert_eq!([(1000.0, true), (1600.0, true), (1700.0, true), (1800.0, true), (1900.0, false), (2000.0, false)].map(|(t, d)| h.hear(t, true, d, at(0.0))),
+            [None, None, Some(Honk::Held), None, None, None], "heard once, and no tap after it");
+        // Held since before it is listened to, or over the menu, it is an ordinary honk.
+        h.hear(3000.0, false, true, at(0.0));
+        assert_eq!([(3100.0, true), (4000.0, true), (4100.0, false)].map(|(t, d)| h.hear(t, true, d, at(0.0))), [None; 3]);
+        assert_eq!([(5000.0, true), (5100.0, false)].map(|(t, d)| h.hear(t, true, d, at(2.0))), [None, Some(Honk::Tap(at(2.0)))]);
+        h.hear(6000.0, true, true, at(0.0));
+        h.hear(6100.0, false, true, at(0.0));
+        assert_eq!(h.hear(6200.0, true, false, at(0.0)), None);
     }
 
     #[test]

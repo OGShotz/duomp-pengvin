@@ -55,6 +55,10 @@ const RIGHT: u64 = 0xF9C8_D7FC;
 const BOTH: u64 = 0x4549_7C0D;
 const SET_FLASHING: &str = "_0x23E82748BCEE97B8";
 const INPUT_VEH_HORN: u64 = 0x63A0_D258;
+/// Whether this player holds the horn, on a controller or the keyboard.
+pub fn horn_held() -> bool {
+    game::exists("IS_CONTROL_PRESSED") && yes(game::call("IS_CONTROL_PRESSED", &[0, INPUT_VEH_HORN]))
+}
 
 fn ask(name: &'static str, e: Entity) -> Option<bool> {
     game::exists(name).then(|| yes(game::call(name, &[e.lo, e.hi])))
@@ -137,7 +141,7 @@ fn read(car: Entity, chosen: Chosen) -> Lamps {
         engine: ask(ENGINE_RUNNING, car),
         siren,
         wail: siren && ask("IS_VEHICLE_SIREN_AUDIO_ON", car) != Some(false),
-        horn: game::exists("IS_CONTROL_PRESSED") && yes(game::call("IS_CONTROL_PRESSED", &[0, INPUT_VEH_HORN])),
+        horn: horn_held(),
         chosen,
     }
 }
