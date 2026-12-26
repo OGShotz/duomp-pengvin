@@ -204,6 +204,11 @@ pub(crate) trait Shop {
     fn at_work(&self, _: Entity) -> Result<bool, Doubt> {
         Ok(false)
     }
+    /// The game's threads wait with this car's parts until [`Shop::let_go`]. False when they are at them already.
+    fn hold(&self, _: Entity) -> Result<bool, Doubt> {
+        Ok(true)
+    }
+    fn let_go(&self) {}
     fn model(&self, car: Entity) -> Option<u64>;
     fn line(&self, _: Entity) -> String {
         String::new()
@@ -220,6 +225,7 @@ unsafe extern "C" {
     fn paint_read(base: usize, who: &Entity, pairs: *mut u32, capacity: u32) -> i32;
     fn paint_options(base: usize, who: &Entity, place: u32, items: *mut u32, capacity: u32) -> i32;
     fn paint_busy(base: usize, who: &Entity) -> i32;
+    fn paint_parts(base: usize, who: &Entity) -> usize;
     fn paint_kit(base: usize, who: &Entity, kit_and_preset: *mut u32) -> i32;
     fn paint_change(base: usize, who: &Entity, commands: &game::ClothingCommands, item: u32, remove: i32) -> i32;
 }
@@ -283,6 +289,22 @@ impl Shop for Real {
             return Err("a car's parts could not be read");
         }
         Ok(!at_rest(&mut RESTS.lock().unwrap_or_else(|e| e.into_inner()), car, state, clock()))
+    }
+    #[cfg(target_env = "msvc")]
+    fn hold(&self, car: Entity) -> Result<bool, Doubt> {
+        // SAFETY: as in `at_work`.
+        let Some(parts @ 1..) = game::watched("a car's parts", || unsafe { paint_parts(self.base, &car) }, |_| true) else { return Ok(false) };
+        crate::patch::parts::hold(parts);
+        // SAFETY: as in `at_work`.
+        let state = game::watched("a car's parts", || unsafe { paint_busy(self.base, &car) }, |r| *r >= 0).unwrap_or(-1);
+        if matches!(state, 0 | 1) {
+            return Ok(true);
+        }
+        self.let_go();
+        if state < 0 { Err("a car's parts could not be read") } else { Ok(false) }
+    }
+    fn let_go(&self) {
+        crate::patch::parts::hold(0);
     }
     #[cfg(target_env = "msvc")]
     fn change(&self, car: Entity, item: u32, remove: bool) -> Result<bool, Doubt> {
@@ -525,6 +547,9 @@ impl Dress {
         if !shop.alone(car) {
             return false;
         }
+        if !shop.hold(car).unwrap_or(false) {
+            return false;
+        }
         hold_back(car, LANDING, ROUND_MS);
         for _ in 0..CALLS {
             let Some((item, remove)) = self.orders.pop_front() else { break };
@@ -532,12 +557,14 @@ impl Dress {
                 Ok(true) => {}
                 Ok(false) => self.orders.clear(),
                 Err(why) => {
+                    shop.let_go();
                     game::note(&format!("race: {why}"));
                     self.done = true;
                     return true;
                 }
             }
         }
+        shop.let_go();
         // They show some pictures later. Then it is looked at what is still missing.
         self.due = now + if self.orders.is_empty() { 700.0 } else { 0.0 };
         false
@@ -796,16 +823,24 @@ impl Paint {
                 f.stop(now, first);
                 continue;
             }
+            if !shop.hold(*car)? {
+                f.due = now + 25.0;
+                continue;
+            }
             hold_back(*car, LANDING, ROUND_MS);
             self.next_at = now + GAP_MS;
             while calls > 0 && let Some((item, remove)) = f.orders.pop_front() {
                 calls -= 1;
-                if shop.change(*car, item, remove)? {
-                    f.given.push((item, remove));
-                } else {
-                    f.orders.clear();
+                match shop.change(*car, item, remove) {
+                    Ok(true) => f.given.push((item, remove)),
+                    Ok(false) => f.orders.clear(),
+                    Err(why) => {
+                        shop.let_go();
+                        return Err(why);
+                    }
                 }
             }
+            shop.let_go();
             if f.orders.is_empty() {
                 if *key == MINE {
                     let some: Vec<String> = f.given.iter().take(12).map(|(i, off)| format!("{}{i:08X} in {:08X}", if *off { "-" } else { "+" }, slots.get(i).copied().unwrap_or(0))).collect();
@@ -1109,6 +1144,7 @@ mod tests {
         frame: Cell<u32>,
         given: Cell<Option<u32>>,
         takes: u32,
+        held: Cell<bool>,
     }
     impl Slow {
         fn at_it(&self) -> bool {
@@ -1119,13 +1155,18 @@ mod tests {
         fn fitted(&self, car: Entity) -> Result<Option<Vec<(u32, u32)>>, Doubt> { if self.at_it() { Ok(None) } else { self.g.fitted(car) } }
         fn slot(&self, item: u32) -> u32 { self.g.slot(item) }
         fn change(&self, car: Entity, item: u32, remove: bool) -> Result<bool, Doubt> {
-            assert!(!self.at_it(), "the game is at the car's parts");
+            assert!(!self.at_it() && self.held.get(), "the game is at the car's parts");
             self.given.set(Some(self.frame.get()));
             self.g.change(car, item, remove)
         }
         fn calm(&self, car: Entity) -> bool { self.g.calm(car) }
         fn alone(&self, car: Entity) -> bool { self.g.alone(car) }
         fn at_work(&self, _: Entity) -> Result<bool, Doubt> { Ok(self.at_it()) }
+        fn hold(&self, _: Entity) -> Result<bool, Doubt> {
+            assert!(!self.held.replace(true));
+            Ok(true)
+        }
+        fn let_go(&self) { self.held.set(false) }
         fn model(&self, car: Entity) -> Option<u64> { self.g.model(car) }
         fn options(&self, _: Entity, place: u32) -> Vec<u32> { vec![place % 100 * 1000 + 9] }
     }
@@ -1133,7 +1174,7 @@ mod tests {
     #[test]
     fn a_car_is_left_alone_while_the_game_makes_its_parts() {
         for takes in [2, 30, 90, 400] {
-            let s = Slow { g: Garage::default(), frame: Cell::new(0), given: Cell::new(None), takes };
+            let s = Slow { g: Garage::default(), frame: Cell::new(0), given: Cell::new(None), takes, held: Cell::new(false) };
             s.g.car(2, 2);
             let mut p = Paint::default();
             for f in 0..4500u32 {
@@ -1144,6 +1185,7 @@ mod tests {
                 p.hear(now, &Look { model: 7, items: (1..=SLOTS).map(|n| n * 1000 + if n < 9 { 2 + kind } else { 1 }).collect() }.encode(MINE));
                 p.step(now, &s, &[], &[parked(MINE, 2)], &quiet()).unwrap();
             }
+            assert!(!s.held.get(), "nothing is held for good");
             assert!(p.fits[&e(2)].matched && !p.fits[&e(2)].gave_up, "{takes}");
             assert_eq!(s.g.cars.borrow()[&e(2)][&1], 1000 + 2 + 5, "{takes}");
         }
@@ -1151,7 +1193,7 @@ mod tests {
 
     #[test]
     fn a_race_car_waits_for_the_game_as_well() {
-        let s = Slow { g: Garage::default(), frame: Cell::new(0), given: Cell::new(Some(0)), takes: 40 };
+        let s = Slow { g: Garage::default(), frame: Cell::new(0), given: Cell::new(Some(0)), takes: 40, held: Cell::new(false) };
         s.g.car(3, 2);
         let mut d = Dress::new(Wanted::Upgraded);
         let ready = (1..1000u32).find(|f| {
