@@ -165,7 +165,7 @@ impl Tracks {
             return Err("A track needs at least 3 waypoints");
         }
         if distance2(points[0], points[points.len() - 1]) < APART {
-            return Err("The last waypoint is too close to the start: take it back with the ' key");
+            return Err("The last waypoint is too close to the start: take it back (' key, or hold the horn)");
         }
         let name = (1..).map(|n| format!("Track {n}")).find(|n| self.free(n)).unwrap_or_default();
         let c = Course { name: name.clone(), laps: LAPS, points, own: true };
@@ -214,10 +214,10 @@ impl Tracks {
     /// What to do next, at the top of the screen while a track is made.
     pub fn hint(&self) -> Option<String> {
         Some(match self.making()? {
-            0 => "; key: start line here. Cars line up behind it, so take a straight road".into(),
-            1 => "; key: next waypoint, straight ahead on the same road".into(),
+            0 => "; key or horn: start line here. Cars line up behind it, so take a straight road".into(),
+            1 => "; key or horn: next waypoint, straight ahead on the same road".into(),
             n if n == MOST_POINTS => format!("{n} waypoints, no more fit. F6, Race to save"),
-            n => format!("{n} waypoints.  ; next,  ' take back,  F6 to save"),
+            n => format!("{n} waypoints.  ; or horn: next.  ' or hold the horn: take back.  F6 to save"),
         })
     }
 
