@@ -635,6 +635,7 @@ impl App {
         };
         let mut race = crate::race::Race::default();
         race.tracks = crate::tracks::Tracks::load(&dir);
+        race.rivals.dir = dir.join("tracks");
         let [poses_tried, icons_tried] = ["poses", "icons"].map(|what| crate::pose::Trial::new(&dir, what));
         // What is written into the scripts' memory shows only as that is swept, some minutes later.
         let hands_tried = crate::pose::Trial::new(&dir, "hands").for_ms(300_000.0);
@@ -796,6 +797,7 @@ impl App {
             race: self.race.open().map(|v| (v.own, v.mine)),
             race_car: (self.race.garage.name().into(), self.race.garage.own(), self.race.garage.upgraded),
             beside: self.race.garage.beside(),
+            npcs: self.race.garage.npcs,
             track: { let t = &self.race.tracks; (t.chosen().name.clone(), t.chosen().own, t.laps) },
             making: self.race.tracks.making(),
             can_send_save: self.hosting && status.connected && self.set.share_save,
@@ -1186,6 +1188,8 @@ impl App {
                 self.unready();
             }
             Act::RaceBeside => self.race.garage.next_beside(),
+            Act::RaceNpcs => self.race.garage.next_npcs(),
+            Act::RaceSkill => self.race.garage.next_skill(),
             Act::TrackNext => self.race.tracks.next(),
             Act::TrackLaps => self.race.tracks.next_laps(),
             Act::TrackName => {

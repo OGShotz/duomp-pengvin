@@ -92,6 +92,8 @@ pub enum Act {
     RaceCar,
     RaceUpgrades,
     RaceBeside,
+    RaceNpcs,
+    RaceSkill,
     /// The track to race on, its laps, and the making of one.
     TrackNext,
     TrackLaps,
@@ -166,6 +168,8 @@ pub struct Facts {
     /// What this player races in, whether it is their own, and whether the others are upgraded.
     pub race_car: (String, bool, bool),
     pub beside: u8,
+    /// The opponents nobody plays: how many, and how good.
+    pub npcs: (u8, u8),
     /// The track that is chosen, whether the player made it, and its laps.
     pub track: (String, bool, u8),
     /// How many waypoints the track in the making has.
@@ -416,6 +420,11 @@ fn race_page(s: &Facts) -> Vec<(Act, String)> {
     if s.race.is_some() {
         return v;
     }
+    v.push((Act::RaceNpcs, format!("NPC opponents: {}", if s.npcs.0 == 0 { "none".into() } else { s.npcs.0.to_string() })));
+    if s.npcs.0 > 0 {
+        let skills = crate::rivals::SKILLS;
+        v.push((Act::RaceSkill, format!("How good they are: {}", skills[usize::from(s.npcs.1) % skills.len()])));
+    }
     v.push((Act::RaceBeside, format!("Side by side at the start: {}", s.beside)));
     v.push((Act::TrackNext, format!("Track: {name} (Enter for the next)")));
     v.push((Act::TrackLaps, format!("Laps: {laps}")));
@@ -582,12 +591,12 @@ pub(crate) mod tests {
         assert_eq!(on_page(Page::Host, &alone)[1..], [Act::Create, Act::HostAtStart, Act::HostPeople]);
         assert_eq!(on_page(Page::Join, &alone)[1..], [Act::Rejoin, Act::Join, Act::JoinAtStart, Act::JoinSave]);
         assert_eq!(on_page(Page::World, &alone)[1..], [Act::Police]);
-        assert_eq!(on_page(Page::Race, &alone)[1..], [Act::Race, Act::RaceCar, Act::RaceUpgrades, Act::RaceBeside, Act::TrackNext, Act::TrackLaps, Act::TrackBuild]);
+        assert_eq!(on_page(Page::Race, &alone)[1..], [Act::Race, Act::RaceCar, Act::RaceUpgrades, Act::RaceNpcs, Act::RaceBeside, Act::TrackNext, Act::TrackLaps, Act::TrackBuild]);
         let open = |own, mine| on_page(Page::Race, &Facts { race: Some((own, mine)), race_car: ("Mine".into(), true, true), ..alone.clone() })[1..].to_vec();
         assert_eq!(open(false, Answer::None), [Act::RaceReady, Act::RaceNotNow, Act::RaceCar]);
         assert_eq!(open(true, Answer::Ready), [Act::RaceReady, Act::RaceNotNow, Act::RaceGo, Act::RaceClose, Act::RaceCar]);
-        let making = Facts { track: ("Mine".into(), true, 3), making: Some(4), ..alone.clone() };
-        assert_eq!(on_page(Page::Race, &making)[7..], [Act::TrackName, Act::TrackRemove, Act::TrackSave, Act::TrackGiveUp]);
+        let making = Facts { track: ("Mine".into(), true, 3), making: Some(4), npcs: (2, 1), ..alone.clone() };
+        assert_eq!(on_page(Page::Race, &making)[9..], [Act::TrackName, Act::TrackRemove, Act::TrackSave, Act::TrackGiveUp]);
         assert_eq!(on_page(Page::Vehicles, &alone)[1..], [Act::Paint, Act::HostCars]);
         assert_eq!(on_page(Page::Vehicles, &Facts { lamps: Some(("on", "off")), ..alone.clone() })[1..], [Act::Lights, Act::Blinkers, Act::Paint, Act::HostCars]);
         let players = on_page(Page::Players, &alone);
@@ -694,7 +703,7 @@ pub(crate) mod tests {
                     voice: "Open, whenever you speak".into(), voice_key: "F24".into(), voice_volume: 200, streets: [100, 100], emote: Some("smoke"),
                     lamps: Some(("high beams", "hazards")), paint: true, paint_off, hosts, pvp: true, racing, can_send_save, save_planned,
                     save_doing: doing.map(String::from), save_offer: Some("SARC0015, 23 hours old".into()), friends_save: true, share_save: true,
-                    save_choice: true, race_car: ("Gauntlet Hellfire".into(), false, true), beside: 6, track: ("W".repeat(24), true, 9), making: Some(32), look: 2, auto_update: Some(false), others: seats.iter().map(|s| (*s, name.clone())).collect(), asked, ..Facts::default() };
+                    save_choice: true, race_car: ("Gauntlet Hellfire".into(), false, true), beside: 6, npcs: (5, 1), track: ("W".repeat(24), true, 9), making: Some(32), look: 2, auto_update: Some(false), others: seats.iter().map(|s| (*s, name.clone())).collect(), asked, ..Facts::default() };
                 lines.extend(all(&f));
             }
         }
