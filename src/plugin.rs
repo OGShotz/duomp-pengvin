@@ -37,6 +37,7 @@ use crate::joinsave::{Loading, Step};
 use crate::link::{HOST_ID, Id, Link, Log, Order, Role, Seat, Status, parse_code};
 use crate::others::Others;
 use crate::race::Ask;
+use crate::tracks::{PLACE, TAKE_BACK};
 use crate::menu::{Act, Facts, Menu, items};
 use crate::motion::{Track, distance, wrap};
 use crate::state::{self, Message, Ride, State, clean_name};
@@ -2508,18 +2509,17 @@ impl App {
             {
                 continue;
             }
-            if p.vk == F2 && !p.repeat && !p.alt && self.race.can_be_ready() && self.race.tracks.making().is_none() && !self.menu.open && !self.chat.typing()
+            if p.vk == PLACE && !p.repeat && !p.alt && self.race.can_be_ready() && self.race.tracks.making().is_none() && !self.menu.open && !self.chat.typing()
                 && p.at.elapsed().as_millis() < 1000
             {
                 self.race.asked.push(Ask::Ready);
                 continue;
             }
-            // While a track is made these two put its waypoints down, also for whoever has them off otherwise.
-            if (p.vk == F2 || p.vk == F3) && !p.repeat && !p.alt && self.race.tracks.making().is_some() && !self.menu.open && !self.chat.typing()
+            if (p.vk == PLACE || p.vk == TAKE_BACK) && !p.repeat && !p.alt && self.race.tracks.making().is_some() && !self.menu.open && !self.chat.typing()
                 && p.at.elapsed().as_millis() < 1000
                 && let Some(me) = me
             {
-                if p.vk == F3 {
+                if p.vk == TAKE_BACK {
                     self.race.tracks.take_back();
                 } else if let Err(why) = self.race.tracks.put(game::position(me)) {
                     self.say(why);

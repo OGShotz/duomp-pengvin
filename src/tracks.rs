@@ -20,6 +20,10 @@ const TOUR: [[f32; 3]; 32] = [
     [-6724.30, 1287.28, 15.63], [-6919.48, 1186.32, 14.24], [-7004.51, 1609.00, 14.61], [-7247.43, 1928.31, 13.01],
     [-7149.58, 2130.55, 15.60], [-6910.36, 2238.68, 17.92], [-6687.36, 2504.31, 17.92], [-6574.38, 2390.24, 17.92],
 ];
+/// The keys for a waypoint, and for saying at the start that one is ready; and to take a waypoint back: `;` and `'`.
+/// Neither the game, Pengvin, LMB, VODKA nor Kerosene has a use for them, unlike F2 and F3 (looked up 2026-12-26).
+pub const PLACE: u32 = 0xBA;
+pub const TAKE_BACK: u32 = 0xDE;
 const LAPS: u8 = 3;
 const MOST_LAPS: u8 = 9;
 /// Waypoints count from 22 m off (referee.rs), so two of them are never passed at once.
@@ -161,7 +165,7 @@ impl Tracks {
             return Err("A track needs at least 3 waypoints");
         }
         if distance2(points[0], points[points.len() - 1]) < APART {
-            return Err("The last waypoint is too close to the start: take it back with F3");
+            return Err("The last waypoint is too close to the start: take it back with the ' key");
         }
         let name = (1..).map(|n| format!("Track {n}")).find(|n| self.free(n)).unwrap_or_default();
         let c = Course { name: name.clone(), laps: LAPS, points, own: true };
@@ -210,10 +214,10 @@ impl Tracks {
     /// What to do next, at the top of the screen while a track is made.
     pub fn hint(&self) -> Option<String> {
         Some(match self.making()? {
-            0 => "F2: start line here. Cars line up behind it, so take a straight road".into(),
-            1 => "F2: next waypoint, straight ahead on the same road".into(),
+            0 => "; key: start line here. Cars line up behind it, so take a straight road".into(),
+            1 => "; key: next waypoint, straight ahead on the same road".into(),
             n if n == MOST_POINTS => format!("{n} waypoints, no more fit. F6, Race to save"),
-            n => format!("{n} waypoints.  F2 next, F3 take back, F6 to save"),
+            n => format!("{n} waypoints.  ; next,  ' take back,  F6 to save"),
         })
     }
 
