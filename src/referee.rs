@@ -27,6 +27,10 @@ pub const OVAL: [[f32; 3]; 6] = [
     [-6687.36, 2504.31, 17.92],
     [-6574.38, 2390.24, 17.92],
 ];
+/// The waypoints a race's packets have room for.
+pub const MOST_POINTS: usize = 32;
+/// From the middle of one car to the next one on the line.
+const BESIDE: f32 = 3.6;
 const HIT: f32 = 22.0;
 const LEAD_MS: f64 = 30_000.0;
 const LEAD_LEAST_MS: f64 = 20_000.0;
@@ -61,6 +65,15 @@ impl Track {
         let (fx, fy) = (-heading.sin(), heading.cos());
         let side = if slot % 2 == 0 { -2.6 } else { 2.6 };
         let back = 8.0 + 12.0 * f32::from(slot / 2);
+        ([a[0] - fx * back + fy * side, a[1] - fy * back - fx * side, a[2] + 0.5], heading)
+    }
+    /// The same with `abreast` cars beside each other on the line, and the others in rows behind them.
+    pub fn line(&self, slot: u8, abreast: u8) -> ([f32; 3], f32) {
+        let (a, heading) = (self.points[0], heading_to(self.points[0], self.points[1]));
+        let (fx, fy) = (-heading.sin(), heading.cos());
+        let n = abreast.max(1);
+        let side = (f32::from(slot % n) - f32::from(n - 1) / 2.0) * BESIDE;
+        let back = 8.0 + 12.0 * f32::from(slot / n);
         ([a[0] - fx * back + fy * side, a[1] - fy * back - fx * side, a[2] + 0.5], heading)
     }
     pub fn along(&self, metres: f32) -> ([f32; 3], f32) {
@@ -219,6 +232,17 @@ fn encode_ask(t: &Track) -> Vec<u8> {
     b
 }
 
+/// A track as the lobby's packets carry it (lobby.rs).
+pub fn write_track(b: &mut Vec<u8>, t: &Track) {
+    put_track(b, t, [0; 4]);
+}
+pub fn read_track(p: &mut &[u8]) -> Option<Track> {
+    let mut r = Reader(p);
+    let t = r.track()?.0;
+    *p = r.0;
+    Some(t)
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
@@ -238,7 +262,7 @@ impl Reader<'_> {
     }
     fn track(&mut self) -> Option<(Track, [u8; 4])> {
         let (id, model, laps, left, n) = (self.long()?, u64::from_le_bytes(self.take()?), self.byte()?, self.take()?, self.byte()?);
-        if !(2..=32).contains(&n) || !(1..=9).contains(&laps) {
+        if !(2..=MOST_POINTS as u8).contains(&n) || !(1..=9).contains(&laps) {
             return None;
         }
         let mut points = Vec::with_capacity(n.into());
@@ -315,14 +339,19 @@ impl Who {
         let others = status.players.iter().filter(|s| s.id != status.me).map(|s| (*s, name(*s))).collect();
         Who { me, my_name: my_name.into(), others, first: status.primary, connected: true }
     }
-    fn judges(&self) -> bool {
+    pub fn judges(&self) -> bool {
         !self.connected || self.me.id == HOST_ID
     }
-    fn seat_of(&self, id: Id) -> Option<Seat> {
+    pub fn seat_of(&self, id: Id) -> Option<Seat> {
         self.others.iter().map(|o| o.0).find(|s| s.id == id)
     }
-    fn name(&self, seat: Seat) -> Option<&str> {
+    pub fn name(&self, seat: Seat) -> Option<&str> {
         self.others.iter().find(|o| o.0 == seat).map(|o| o.1.as_str())
+    }
+    pub fn everybody(&self) -> Vec<Seat> {
+        let mut all: Vec<Seat> = self.others.iter().map(|o| o.0).chain([self.me]).collect();
+        all.sort_by_key(|s| s.id);
+        all
     }
     fn grid(&self, starter: Seat) -> Vec<Seat> {
         let mut all: Vec<Seat> = self.others.iter().map(|o| o.0).chain([self.me]).collect();
@@ -556,6 +585,29 @@ impl Talk {
         }
     }
 
+    /// The race that runs here, or is only judged here.
+    pub fn running(&self) -> Option<u32> {
+        self.run.as_ref().map(|r| r.track.id).or(self.referee.as_ref().map(|r| r.track.id))
+    }
+
+    /// On the host's game: a race of those who said that they are ready (lobby.rs).
+    pub fn start(&mut self, now: f64, track: Track, by: Seat, mut seats: Vec<Seat>, who: &Who) {
+        seats.sort_by_key(|s| (*s != by, s.id));
+        // The host's own place is there also when they don't drive: they are out of it from the start.
+        let drives = seats.contains(&who.me);
+        if !drives {
+            seats.truncate(MOST_PLAYERS - 1);
+            seats.push(who.me);
+        }
+        let id = track.id;
+        if self.begin(track, by, seats, now, now + LEAD_MS, who) && !drives {
+            self.forget(id, What::Out);
+            if let Some(r) = &mut self.referee {
+                r.racers[r.mine].row.how = How::Out;
+            }
+        }
+    }
+
     pub fn stop(&mut self, now: f64) {
         self.asking = None;
         let Some(run) = &self.run else { return };
@@ -740,8 +792,8 @@ impl Talk {
         let names = names(&s.rows, slot, who, &[], &[]);
         let by = usize::from(s.by);
         self.said.push(match by == slot {
-            true => format!("Race at Gellhorn Raceway in {:.0} seconds: {} laps", (go - now) / 1000.0, s.track.laps),
-            false => format!("{} started a race: {} laps at Gellhorn Raceway", names[by], s.track.laps),
+            true => format!("The race goes in {:.0} seconds: {} laps", (go - now) / 1000.0, s.track.laps),
+            false => format!("{} started a race: {} laps", names[by], s.track.laps),
         });
         game::note(&format!("race: in race {id:08x} on place {} of {}, car {:016X}", slot + 1, s.rows.len(), s.track.model));
         self.run = Some(Run { track: s.track, slot: slot as u8, seat: who.me, rows: s.rows, names, local, go_at: go, trip: f64::INFINITY, off: false,
@@ -1489,6 +1541,33 @@ mod tests {
         let was = |side: f32| [OVAL[0][0] + h.sin() * 8.0 + h.cos() * side, OVAL[0][1] - h.cos() * 8.0 + h.sin() * side];
         for (i, side) in [(0, -2.6), (1, 2.6)] {
             assert!((all[i][0] - was(side)[0]).abs() < 0.01 && (all[i][1] - was(side)[1]).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_race_without_the_host_is_judged_all_the_same() {
+        let mut lan = Lan::new(3);
+        let (who, now) = (lan.who(0), lan.now + lan.pcs[0].clock);
+        lan.pcs[0].talk.start(now, oval(77), Seat { id: 1, serial: who.seat_of(1).unwrap().serial }, vec![who.seat_of(1).unwrap(), who.seat_of(2).unwrap()], &who);
+        lan.finish();
+        lan.raced(&[1, 2]);
+        assert!(!lan.heard(0, "race goes") && lan.heard(1, "race goes"));
+    }
+
+    #[test]
+    fn cars_stand_beside_each_other_on_the_line() {
+        let t = oval(1);
+        for n in [2u8, 3, 4, 6] {
+            let all: Vec<_> = (0..12).map(|s| t.line(s, n).0).collect();
+            for (i, p) in all.iter().enumerate() {
+                assert!(all[..i].iter().all(|q| distance2(*p, *q) > 3.5), "{n}: {i}");
+            }
+            // The first row is as far from the line for each of them, and its middle is the road's.
+            let h = t.line(0, n).1;
+            let ahead = |p: [f32; 3]| (OVAL[0][0] - p[0]) * -h.sin() + (OVAL[0][1] - p[1]) * h.cos();
+            assert!(all[..usize::from(n)].iter().all(|p| (ahead(*p) - 8.0).abs() < 0.01), "{n}");
+            let middle: f32 = all[..usize::from(n)].iter().map(|p| (p[0] - OVAL[0][0]) * h.cos() + (p[1] - OVAL[0][1]) * h.sin()).sum();
+            assert!(middle.abs() < 0.05, "{n}: {middle}");
         }
     }
 

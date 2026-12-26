@@ -84,6 +84,29 @@ int paint_kit(byte_t *base, const Ref *who, U *kit_and_preset) {
     } __except(EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+// The parts the game itself lists for one place of a car, as its own mod shop would (ACDevkit/Kerosene, src/vehmods.cpp,
+// MIT, see LICENSE-Kerosene.txt). The game fills the list from memory of its own, which goes back to it.
+#define PARTS_FOR 0x3817190
+#define GIVE_BACK 0x4D9C130
+typedef struct { U room, count; U *all; Q spare[2]; } List;
+int paint_options(byte_t *base, const Ref *who, U place, U *items, U capacity) {
+    __try {
+        if (!MATCH(PARTS_FOR, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53\x48\x83\xec\x48\x4c\x89\xc6\x89\xd7\xe8")
+            || !MATCH(GIVE_BACK, "\xe9\x1b\x00\x00\x00\xcc\xcc\xcc")) return -1;
+        byte_t *parts = parts_of(base, who);
+        if (!parts || !*(U *)(parts + 0x304)) return 0;
+        byte_t *car = ((Resolve)(base + VEHICLE))(who);
+        if (!car) return 0;
+        List list = {0};
+        ((void (*)(U, U, List *))(base + PARTS_FOR))(*(U *)(car + 0x9C), place, &list);
+        U n = list.all ? list.count : 0;
+        if (n > capacity) n = capacity;
+        for (U i = 0; i < n; ++i) items[i] = list.all[i];
+        if (list.all) ((void (*)(void *))(base + GIVE_BACK))(list.all);
+        return (int)n;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
 static int full(const byte_t *waiting) { return waiting && *(const U *)(waiting + 0xC) >= MOST_WAITING; }
 
 // 1 given to the game, 0 not now, -1 disable for the session.

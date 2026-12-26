@@ -53,8 +53,10 @@ When you join, you play in the host's story: their save is sent over, you restar
 - **Better over long distances** and with a friend on a slow PC
 - **More crash guards**, and no more short freeze for each street car when you join
 - **When a mission moves one of you**, the other one follows
-- **No big trucks in the traffic**: lorries and their trailers bounced about in the other game. The host decides, and *Big trucks and trailers* on the Experimental page brings them back
-- **An Experimental page in F6** with a switch for nearly all of this
+- **No big trucks in the traffic**: lorries and their trailers bounced about in the other game. The host decides, and *Big trucks and trailers* on the Vehicles page brings them back
+- **Races you drive to**: whoever opens one in *Race* tells everybody, and the start is on the map. Drive there, pick one of 21 upgraded cars or keep your own, and press F2 when you are ready. Then you line up side by side. You can also say *Not this time*
+- **Races on your own tracks**: *Race* in F6, *Build a new track*, then drive over any roads the game has and press F2 for each waypoint (F3 takes the last one back). Friends need no file for it. Each track is a small file in `mods\duomp\tracks` that you can pass on
+- **A menu in order**: F6 has pages for hosting, joining, racing, the world, vehicles, players and what is experimental, with a switch for nearly all of this
 
 What changed in each version is on the [releases page](https://github.com/OGShotz/duomp-pengvin/releases), with what has been tried in the real game and what hasn't. Most of what the original can and can't share is in [its readme](README-DUOMP.md).
 
