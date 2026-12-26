@@ -36,6 +36,7 @@ const SWITCHES: &[Switch] = &[
     host("Same clothes on street people", 7, |s| &mut s.same_clothes),
     host("Police cars and taxis look the same", 9, |s| &mut s.same_cars),
     host("World goes on behind the map", 8, |s| &mut s.run_in_menus),
+    host("Big trucks and trailers", 14, |s| &mut s.big_trucks),
     own("Story missions stay off", |s| &mut s.free_roam),
     own("Notices: connection", |s| &mut s.tell_line),
     own("Notices: a friend is paused", |s| &mut s.tell_paused),

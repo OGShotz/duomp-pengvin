@@ -27,6 +27,7 @@ pub(super) const RULES: &[Rule] = &[
     Rule { id: 11, key: "share_songs", name: "Same song on the radio", on: |s| s.share_songs, put: |s, v| s.share_songs = v, after: |_| {} },
     Rule { id: 12, key: "share_doors", name: "Shared doors", on: |s| s.share_doors, put: |s, v| s.share_doors = v, after: |_| {} },
     Rule { id: 13, key: "share_things", name: "Phone, bags and food in hands", on: |s| s.share_things, put: |s, v| s.share_things = v, after: |a| a.things.stop() },
+    Rule { id: 14, key: "big_trucks", name: "Big trucks and trailers", on: |s| s.big_trucks, put: |s, v| s.big_trucks = v, after: |_| {} },
 ];
 
 const EVERY_MS: f64 = 1000.0;

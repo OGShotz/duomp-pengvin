@@ -73,6 +73,7 @@ To update, close the game and unpack the new version over the old one. To remove
 | **Street cars and people closer** | New: the traffic and the people around you are shown closer to where the host has them, also over a long way (200 to 300 ms), and people are no longer made anew when they fall behind |
 | **Fewer cars and people for the host** | New: the host's streets have half of what the game would make, so there is less to share. **Experimental** in the menu changes both, up to 100% |
 | **Experimental** | New: a page in the menu with a switch for everything new, and for all that only `online.ini` could change before |
+| **No big trucks** | New: lorries and their trailers stay out of the traffic while you play together, as they bounce about in the other game. The host decides. **Big trucks and trailers** under **Experimental** brings them back |
 | **What friends hold** | New: a friend's phone, bag, food or drink is in their hand here too |
 | **Fights** | New: people who fight die in both games, those of a mission as well, whoever of you shot them. You see what they hold, whom they aim at and when they shoot, and drivers can be hurt too |
 | **Passengers in street cars** | New, and off at first: whoever sits beside or behind the driver of a street or police car, if they are armed, fight a player or belong to the story. Turn it on under **Experimental**, each of you |
