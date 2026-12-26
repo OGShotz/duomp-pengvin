@@ -33,6 +33,8 @@ pub mod referee;
 #[cfg(any(windows, target_os = "linux"))]
 mod lobby;
 #[cfg(any(windows, target_os = "linux"))]
+mod rivals;
+#[cfg(any(windows, target_os = "linux"))]
 #[cfg(any(windows, target_os = "linux"))]
 mod cars;
 #[cfg(any(windows, target_os = "linux"))]

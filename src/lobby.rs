@@ -11,6 +11,8 @@ use crate::state::kind::RACE;
 
 const SHEET: u8 = 4;
 const WORD: u8 = 5;
+/// The opponents nobody plays: apart from the rest, so that version 16 reads that as before and passes over this.
+const NPCS: u8 = 6;
 const SEND_MS: f64 = 500.0;
 const GONE_MS: f64 = 4000.0;
 const ANSWER_MS: f64 = 4000.0;
@@ -32,6 +34,8 @@ pub struct Plan {
     pub name: String,
     /// How many cars stand beside each other on the line.
     pub abreast: u8,
+    /// How many opponents nobody plays, and how good they are.
+    pub npcs: (u8, u8),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +75,7 @@ pub struct Start {
     pub track: Track,
     pub by: Seat,
     pub seats: Vec<Seat>,
+    pub npcs: (u8, u8),
 }
 
 /// What the menu and the screen show.
@@ -85,10 +90,14 @@ pub struct View {
     /// Whether this player opened it.
     pub own: bool,
     pub rows: Vec<(String, Answer)>,
+    pub npcs: (u8, u8),
 }
 
 #[derive(Default)]
 pub struct Lobby {
+    /// What was heard of the opponents of a race, and what this player wants of the one they open.
+    npcs: VecDeque<(u32, (u8, u8))>,
+    npcs_at: f64,
     hall: Option<Hall>,
     wishes: Vec<Wish>,
     unread: VecDeque<(f64, Id, Vec<u8>)>,
@@ -125,7 +134,7 @@ fn plan(p: &mut &[u8]) -> Option<Plan> {
     if !ABREAST.contains(&abreast) || !(1..=LONGEST_NAME).contains(&n) || !name.iter().all(|c| c.is_ascii_graphic() || *c == b' ') {
         return None;
     }
-    Some(Plan { track, abreast, name: String::from_utf8_lossy(name).into_owned() })
+    Some(Plan { track, abreast, name: String::from_utf8_lossy(name).into_owned(), npcs: (0, 0) })
 }
 
 impl Sheet {
@@ -169,6 +178,16 @@ fn encode_word(id: u32, say: &Say) -> Vec<u8> {
     }
     b
 }
+fn encode_npcs(id: u32, n: (u8, u8)) -> Vec<u8> {
+    let mut b = vec![RACE, NPCS];
+    b.extend(id.to_le_bytes());
+    b.extend([n.0, n.1]);
+    b
+}
+fn decode_npcs(p: &[u8]) -> Option<(u32, (u8, u8))> {
+    let p: [u8; 6] = p.try_into().ok()?;
+    (p[4] <= crate::rivals::MOST && usize::from(p[5]) < crate::rivals::SKILLS.len()).then_some((u32::from_le_bytes([p[0], p[1], p[2], p[3]]), (p[4], p[5])))
+}
 fn decode_word(mut p: &[u8]) -> Option<(u32, Say)> {
     let id = u32::from_le_bytes(take(&mut p, 4)?.try_into().ok()?);
     let say = match take(&mut p, 1)?[0] {
@@ -186,7 +205,7 @@ fn decode_word(mut p: &[u8]) -> Option<(u32, Say)> {
 impl Lobby {
     /// Takes what is about a race that hasn't begun.
     pub fn hear(&mut self, now: f64, from: Id, p: &[u8]) -> bool {
-        if !matches!(p, [RACE, SHEET | WORD, ..]) {
+        if !matches!(p, [RACE, SHEET | WORD | NPCS, ..]) {
             return false;
         }
         if self.unread.len() >= MOST_UNREAD {
@@ -208,8 +227,20 @@ impl Lobby {
             name: s.plan.name.clone(), by: name(by), own: by == who.me,
             mine: self.said_last(s.plan.track.id).unwrap_or_else(|| s.rows.iter().find(|r| r.0 == who.me).map_or(Answer::None, |r| r.1)),
             rows: s.rows.iter().map(|r| (name(r.0), r.1)).collect(),
+            npcs: self.npcs_of(s.plan.track.id),
         })
     }
+    fn npcs_of(&self, id: u32) -> (u8, u8) {
+        self.npcs.iter().rfind(|n| n.0 == id).map_or((0, 0), |n| n.1)
+    }
+    fn know_npcs(&mut self, id: u32, n: (u8, u8)) {
+        self.npcs.retain(|o| o.0 != id);
+        self.npcs.push_back((id, n));
+        if self.npcs.len() > 16 {
+            self.npcs.pop_front();
+        }
+    }
+
     /// What the player said and the host's list doesn't show yet: it counts here at once.
     fn said_last(&self, id: u32) -> Option<Answer> {
         self.wishes.iter().filter(|w| w.id == id).find_map(|w| match w.say {
@@ -225,6 +256,7 @@ impl Lobby {
 
     pub fn open(&mut self, now: f64, plan: Plan) {
         if !self.on() {
+            self.know_npcs(plan.track.id, plan.npcs);
             self.wish(now, plan.track.id, Say::Open(plan));
         }
     }
@@ -324,9 +356,15 @@ impl Lobby {
                         self.apply(now, seat, id, say, who, busy);
                     }
                 }
+                NPCS if who.judges() || from == HOST_ID => {
+                    if let Some((id, n)) = decode_npcs(&p[2..]) {
+                        self.know_npcs(id, n);
+                    }
+                }
                 _ => {}
             }
         }
+        self.tell_npcs(now, who);
         if who.judges() {
             for w in std::mem::take(&mut self.wishes) {
                 let open = matches!(w.say, Say::Open(_));
@@ -343,6 +381,19 @@ impl Lobby {
         self.repeat(now, who);
         self.note_line(who);
         None
+    }
+
+    /// Whoever opens a race tells the host how many opponents they want, and the host tells everybody.
+    fn tell_npcs(&mut self, now: f64, who: &Who) {
+        let open = self.wishes.iter().find_map(|w| matches!(w.say, Say::Open(_)).then_some(w.id));
+        let id = open.or(self.hall.as_ref().filter(|h| who.judges() || h.sheet.rows[usize::from(h.sheet.by)].0 == who.me).map(|h| h.sheet.plan.track.id));
+        if let Some(id) = id.filter(|_| who.connected && now - self.npcs_at >= SEND_MS) {
+            self.npcs_at = now;
+            let n = self.npcs_of(id);
+            if n.0 > 0 {
+                self.out.push(encode_npcs(id, n));
+            }
+        }
     }
 
     fn judge(&mut self, now: f64, who: &Who) -> Option<Start> {
@@ -373,12 +424,13 @@ impl Lobby {
             return None;
         }
         let track = self.hall.as_ref()?.sheet.plan.track.clone();
+        let npcs = self.npcs_of(track.id);
         self.over();
         if seats.is_empty() {
             self.said.push("Nobody wants to race now".into());
             return None;
         }
-        Some(Start { track, by: if seats.contains(&opener) { opener } else { seats[0] }, seats })
+        Some(Start { track, by: if seats.contains(&opener) { opener } else { seats[0] }, seats, npcs })
     }
 
     /// What was asked for is said again until the host's list shows it.
@@ -430,7 +482,7 @@ mod tests {
     use crate::referee::OVAL;
 
     fn a_plan(id: u32) -> Plan {
-        Plan { track: Track { id, model: 7, laps: 2, points: OVAL.to_vec() }, name: "Harbour run".into(), abreast: 4 }
+        Plan { track: Track { id, model: 7, laps: 2, points: OVAL.to_vec() }, name: "Harbour run".into(), abreast: 4, npcs: (0, 0) }
     }
     fn seat(id: Id) -> Seat {
         Seat { id, serial: 10 + u16::from(id) }
@@ -500,6 +552,21 @@ mod tests {
             r.run(6.0);
             assert!(r.all.iter().all(|l| !l.on()) && r.starts.len() == 1, "and it is over with that");
         }
+    }
+
+    #[test]
+    fn the_host_hears_how_many_opponents_a_guest_wants_and_everybody_sees_it() {
+        let mut r = Room::new(3, 30);
+        r.all[2].open(0.0, Plan { npcs: (3, 2), ..a_plan(9) });
+        r.run(6.0);
+        assert!((0..3).all(|i| r.all[i].view(&who(i as Id, 3)).map(|v| v.npcs) == Some((3, 2))));
+        let now = r.now;
+        r.all.iter_mut().for_each(|l| l.ready(now));
+        r.run(4.0);
+        assert_eq!(r.starts.iter().map(|s| s.1.npcs).collect::<Vec<_>>(), [(3, 2)]);
+        let p = encode_npcs(9, (3, 2));
+        assert_eq!(decode_npcs(&p[2..]), Some((9, (3, 2))));
+        assert!([encode_npcs(9, (6, 0)), encode_npcs(9, (1, 3)), p[..7].to_vec()].iter().all(|p| decode_npcs(&p[2..]).is_none()));
     }
 
     #[test]
@@ -583,9 +650,9 @@ mod tests {
             assert!((2..p.len()).all(|n| decode_word(&p[2..n]).is_none()));
         }
         // The biggest one still fits into one packet.
-        let big = Plan { track: Track { id: 1, model: 1, laps: 9, points: vec![[1.0; 3]; crate::referee::MOST_POINTS] }, name: "W".repeat(LONGEST_NAME), abreast: 6 };
+        let big = Plan { track: Track { id: 1, model: 1, laps: 9, points: vec![[1.0; 3]; crate::referee::MOST_POINTS] }, name: "W".repeat(LONGEST_NAME), abreast: 6, npcs: (0, 0) };
         assert!(encode_word(1, &Say::Open(big)).len() < 1000);
-        let valid: Vec<Vec<u8>> = words.iter().map(|w| w.0.clone()).chain([p]).collect();
+        let valid: Vec<Vec<u8>> = words.iter().map(|w| w.0.clone()).chain([p, encode_npcs(8, (2, 1))]).collect();
         let (mut host, mut guest) = (Lobby::default(), Lobby::default());
         let mut now = 0.0;
         crate::state::shaken(&valid, |bad| {
