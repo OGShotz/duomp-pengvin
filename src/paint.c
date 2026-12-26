@@ -66,6 +66,14 @@ int paint_busy(byte_t *base, const Ref *who) {
     } __except(EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
+// Where the car's parts are. 0 when there are none.
+Q paint_parts(byte_t *base, const Ref *who) {
+    __try {
+        byte_t *parts = parts_of(base, who);
+        return parts ? (Q)parts : 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
 // Pairs of slot and item. -1 means disable for the session. Zero means the car has no list now.
 int paint_read(byte_t *base, const Ref *who, U *pairs, U capacity) {
     __try {

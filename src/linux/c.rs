@@ -11,6 +11,7 @@ mod plain {
         pub fn paint_read(base: usize, who: &Entity, pairs: *mut u32, capacity: u32) -> i32;
         pub fn paint_options(base: usize, who: &Entity, place: u32, items: *mut u32, capacity: u32) -> i32;
         pub fn paint_busy(base: usize, who: &Entity) -> i32;
+        pub fn paint_parts(base: usize, who: &Entity) -> usize;
         pub fn paint_kit(base: usize, who: &Entity, kit_and_preset: *mut u32) -> i32;
         pub fn paint_change(base: usize, who: &Entity, commands: &ClothingCommands, item: u32, remove: i32) -> i32;
         pub fn starts_on(base: usize) -> i32;
@@ -49,6 +50,12 @@ kept! {
     wardrobe_change(base: usize, who: &Entity, commands: &ClothingCommands, item: u32, pack: u32, donor: u64, remove: i32, request: i32, extras: i32) or -1;
 }
 pub use plain::{starts_block, starts_seen};
+/// # Safety
+/// As for the C function of this name.
+pub unsafe fn paint_parts(base: usize, who: &Entity) -> usize {
+    // SAFETY: by the caller.
+    guarded(|| unsafe { plain::paint_parts(base, who) }).unwrap_or(0)
+}
 
 /// The three of safely.c, which calls the game's code by its address.
 pub mod safely {
